@@ -9,7 +9,8 @@
 # with openbox as its window manager) and Mesa's software Vulkan (lavapipe): the real GPU path, drawn by a software
 # driver. On macOS and Windows they run on the runner's own session: Metal in a virtual machine, and Direct3D 11's
 # software adapter. `funkgui_gallery_desktop --frames 120 --shot` writes the frame read back from the GPU as a PNG,
-# kept as funkgui-gallery-desktop-pictures-<platform>. What no runner shows (a real GPU, a real screen, a person
+# kept as funkgui-gallery-desktop-pictures-<platform>; each example of examples/ likewise, as
+# funkgui-examples-pictures-<platform> (v0.29.0). What no runner shows (a real GPU, a real screen, a person
 # dragging a window's edge) is proven by a person running the artifact.
 #
 # The order is for a person waiting on an artifact: the gallery is built and kept first, then the desktop host's own
@@ -453,6 +454,42 @@ jobs:
         with:
           name: funkgui-gallery-desktop-pictures-${{ matrix.platform }}
           path: ${{ runner.temp }}/pictures/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      # every example (examples/), each run hidden for 60 frames on the platform's GPU path, its last frame read back
+      # and kept as a PNG, so a person sees each one as macOS, Windows and Linux draw it; an example that does not open,
+      # draws a blank frame or writes no picture fails the job. They are found by their names, so a new example is run
+      # without being listed; `Build the rest` built them (funkgui_tools holds funkgui_examples).
+      - name: Run the examples
+        id: examples
+        if: ${{ !cancelled() && steps.rest.outcome == 'success' }}
+        env:
+          FG_PLATFORM: ${{ matrix.platform }}
+        run: |
+          out="$RUNNER_TEMP/example-pictures"
+          mkdir -p "$out"
+          ext=""; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          rc=0; n=0
+          for exe in "$BUILD"/examples/funkgui_example_*"$ext"; do
+            [ -f "$exe" ] || continue
+            name=$(basename "$exe" "$ext"); name=${name#funkgui_example_}
+            n=$((n + 1))
+            if ! "$exe" --hidden --frames 60 --shot "$out/$name-$FG_PLATFORM.png"; then
+              echo "::error::example $name failed"
+              rc=1
+            fi
+          done
+          [ "$n" -gt 0 ] || { echo "no example executable in $BUILD/examples"; rc=1; }
+          ls -l "$out" || true
+          exit $rc
+
+      - name: Keep the examples' pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: funkgui-examples-pictures-${{ matrix.platform }}
+          path: ${{ runner.temp }}/example-pictures/
           retention-days: 30
           if-no-files-found: ignore
 

@@ -1,0 +1,114 @@
+# FunkGui examples
+
+Small, complete desktop applications, one subject each. Every example is one C++ file to read top to bottom and copy
+from: a comment that says what it shows and which calls matter, then the `funkgui::Panel` that is the whole UI, then
+a `main()` that opens it in a window with `funkgui::desktop::App`. They need the `desktop` build of FunkGui (no
+JUCE; bgfx and SDL3).
+
+## Building and running
+
+```sh
+cmake --preset desktop
+cmake --build build-desktop --target funkgui_examples        # or the usual: all funkgui_tools funkgui_tests
+build-desktop/examples/funkgui_example_hello_window
+```
+
+The executables are in `build-desktop/examples/`, with `licences/` (the licences of what they hold) and `assets/`
+(the files an example reads) beside them. Each takes the same few options, which CI uses to run them unattended:
+
+```sh
+funkgui_example_canvas --theme 1                             # 0 graphite, 1 paper; default: the preference
+funkgui_example_canvas --hidden --frames 60 --shot canvas.png   # 60 frames on a pinned clock, then the last frame
+                                                                # read back from the GPU as a PNG, and exit
+```
+
+`examples/common/ExampleApp.h` is that command line: `examples::App` is `funkgui::desktop::App` with `--frames`,
+`--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;`; nothing else
+changes. To use FunkGui from your own project's CMake, see the main README's "Desktop (without JUCE)".
+
+## The examples
+
+### hello_window
+
+The smallest complete application, and the place to start: one resizable window with a title, a button that counts
+its clicks (its hover fading in and out), a cell that switches the theme, and the window's size. Look for
+`Panel::tick`/`draw`/`pointerDown`, `Canvas::rrect` and `Canvas::text`, and `App::open` / `App::run`.
+
+![hello_window](pictures/hello_window.png)
+
+### canvas
+
+A tour of `funkgui::Canvas`, the recorder every frame is drawn with: rounded rectangles (borders, a radius per corner,
+soft edges), discs and rings, hairlines, segments, dotted rules and polylines, arcs and cubic curves, an animated
+chart (`areaStrip`), text in several styles, aligned and cut to fit with an ellipsis, and nested clipping. Look for
+`rrect4`, `arc`, `cubic`, `areaStrip`, `text::fitEllipsis`, `Canvas::ClipScope`, and the eases (`ease::toward`,
+`ease::hover`) driven by `tick(dt)`.
+
+![canvas](pictures/canvas.png)
+
+### gradients
+
+Every gradient and the box shadow: linear at five angles, radial (centred and off centre), conic (smooth and with hard
+stops), diamond, hard stops, a translucent stop over stripes, the repeat, reflect and pad spreads, a radius per
+corner, a pill, a gradient clipped to half, two that turn with time, and five cards lifted by shadows of different
+offset, blur and spread (one floating). Look for `funkgui::Gradient::linear/radial/conic/diamond`, `withSpread`,
+`Canvas::gradient` and `Canvas::shadow`.
+
+![gradients](pictures/gradients.png)
+
+### images
+
+Pictures from files: a JPEG cropped to cover a box (with `uv`), letterboxed and stretched, rounded and at half opacity;
+a PNG with transparency; an animated GIF played by `tick(dt)`; SVG icons rasterised sharp at five sizes and tinted;
+a picture file dropped onto the window; and the reason, in words, for a file that is missing or corrupt. Look for
+`media::Picture::fromFile`, `media::AnimatedPicture`, `media::SvgPicture::idFor`, `Canvas::image` and
+`Panel::filesDropped`. The pictures are original, drawn by `images/make_assets.py`.
+
+![images](pictures/images.png)
+
+### windows
+
+An application with several windows and what it asks of its system: more windows, a tool window owned by the main
+one, a menu with a submenu, radio items and shortcuts, the system's open and save dialogs, the clipboard, the
+pointer's cursors, every key shown as it arrives (F1 to F12 too), fullscreen and maximise, a worker thread's progress,
+two timers, and a close that asks first while there are unsaved changes. Look for `HostServices::showMenu`,
+`chooseFiles`, `copyText`, `Panel::cursor`, and in `main()`: `App::open` with `WindowOptions::parent`, `App::post`,
+`App::every`, `App::after` and `Window::onCloseRequested`.
+
+![windows](pictures/windows.png)
+
+### plugin_widgets
+
+FunkGui's plug-in widgets in a desktop window, as they live in a plug-in's editor: rule sliders (continuous and
+stepped), dials, a segmented selector, a latch toggle, the theme cells, the hint line, and a code editor with syntax
+highlighting, each driven by a parameter kept in memory. Look for `ParamPort`, `ValueModel` (the least a product
+writes), `GestureController`, and how the Panel forwards `tick`, `draw` and input to each widget.
+
+![plugin_widgets](pictures/plugin_widgets.png)
+
+### custom_shader
+
+A fragment shader of your own (`custom_shader/plasma.main.sc`), compiled at build time by the build's shaderc
+(`funkgui_add_example(... SHADERS ...)` in `CMakeLists.txt`), registered at start with `shaders::set`, and drawn three
+times with different params, in order with the rest of the frame (text over it). Look for `Canvas::shader` and
+`funkgui::shaders::set`. Without a GPU (the headless tests' pictures) a shader draw is a striped placeholder; the
+picture below is the GPU's (Vulkan, Mesa's lavapipe).
+
+![custom_shader](pictures/custom_shader.png)
+
+## Adding an example
+
+1. Write `examples/<name>/<name>.cpp` in the shape of the others: the comment, the Panel, then `main()` inside
+   `#ifndef FUNKGUI_EXAMPLES_NO_MAIN` (the Panel must not need a window, so FunkGui's tests can run it headless).
+2. Add one line to `examples/CMakeLists.txt`: `funkgui_add_example(<name>)`, with `ASSETS <folder>` for files it
+   reads and `SHADERS <main.sc>` for shaders it compiles.
+3. Add it to `test/unit/examples.cpp` (an `#include` and one row of `examples()`), and its picture
+   (`examples-<name>.png` in that test's sandbox) to `pictures/` and to this file.
+
+CI runs every `funkgui_example_*` it finds (`.github/workflows/desktop.yml`), so the workflow needs no change.
+
+## The pictures
+
+`pictures/` holds each example's frame at rest in the graphite theme, drawn by FunkGui's CPU rasteriser (the
+`fg.examples` test writes them) and reduced to 256 colours; `custom_shader`'s is the GPU's. CI keeps each example's
+frame as macOS, Windows and Linux draw it as the artifact `funkgui-examples-pictures-<platform>`.

@@ -124,6 +124,14 @@ if(FUNKGUI_WITH_DESKTOP AND NOT FUNKGUI_HARNESS_ONLY)
 elseif(FUNKGUI_WITH_DESKTOP)
   set(FUNKGUI_WITH_DESKTOP OFF)                      # harness only: nothing else is defined
 endif()
+# FUNKGUI_BUILD_EXAMPLES (v0.29.0): examples/, small desktop applications over FunkGui::desktop (examples/README.md).
+# ON by default at top level where FunkGui::desktop is built (the `desktop` preset); a consumer never builds them.
+if(PROJECT_IS_TOP_LEVEL AND FUNKGUI_WITH_DESKTOP)
+  set(_fg_examples_default ON)
+else()
+  set(_fg_examples_default OFF)
+endif()
+option(FUNKGUI_BUILD_EXAMPLES "examples/ (needs FUNKGUI_WITH_DESKTOP)" ${_fg_examples_default})
 if(EMSCRIPTEN AND FUNKGUI_WITH_JUCE AND NOT FUNKGUI_HARNESS_ONLY)
   message(FATAL_ERROR "FunkGui: JUCE does not build with Emscripten: set FUNKGUI_WITH_JUCE=OFF (the JUCE-free "
                       "FunkGui::core) or FUNKGUI_HARNESS_ONLY=ON")
@@ -142,6 +150,15 @@ include(${PROJECT_SOURCE_DIR}/cmake/FunkGuiTargets.cmake)
 if(FUNKGUI_BUILD_TESTS)
   enable_testing()
   add_subdirectory(test)
+endif()
+
+# The examples (v0.29.0) after the tests, whose funkgui_tests they join (examples/CMakeLists.txt).
+if(FUNKGUI_BUILD_EXAMPLES)
+  if(TARGET FunkGuiDesktop)
+    add_subdirectory(examples)
+  else()
+    message(STATUS "FunkGui: FUNKGUI_BUILD_EXAMPLES needs FunkGui::desktop (FUNKGUI_WITH_DESKTOP); no examples")
+  endif()
 endif()
 
 set(_fg_summary "FunkGui::harness")
