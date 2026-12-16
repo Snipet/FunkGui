@@ -254,9 +254,22 @@ endfunction()
 # the VST3 bundle's Contents/Resources (the macOS layout, beside JUCE's moduleinfo.json), and into licences/ beside any
 # other target's executable (the Standalone, an app). PRE_LINK, not POST_BUILD: JUCE's COPY_PLUGIN_AFTER_BUILD step is a
 # POST_BUILD command registered by juce_add_plugin, before this call, and would install the bundle without them.
+#
+# It copies no font by itself: the bundled face is compiled in, and a face loaded at run time (text/Fonts.h) is the
+# application's to ship. v0.29.0 (additive; a call without these arguments does exactly what it did):
+#   funkgui_add_font(<target> [INTER] [FONTS <file>...])
+# INTER also ships FunkGui's Latin subset of Inter (fonts/Inter/Inter-Regular-Latin.ttf) as fonts/ beside the licences
+# (Resources/fonts/ in a macOS bundle, so App::basePath() + "fonts/Inter-Regular-Latin.ttf" names it everywhere), and
+# its OFL as licences/Inter-LICENSE.txt. FONTS copies the application's own files (faces and their licences; a
+# relative path is from the calling CMakeLists.txt's directory) into the same fonts/ folder.
 function(funkgui_add_font target)
   if(NOT TARGET ${target})
     message(FATAL_ERROR "funkgui_add_font: '${target}' is not a target")
+  endif()
+  cmake_parse_arguments(_af "INTER" "" "FONTS" ${ARGN})
+  if(_af_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "funkgui_add_font(${target}): unknown arguments ${_af_UNPARSED_ARGUMENTS} "
+                        "(usage: funkgui_add_font(<target> [INTER] [FONTS <file>...]))")
   endif()
   get_property(_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
   if(NOT _licences)
@@ -265,6 +278,22 @@ function(funkgui_add_font target)
   endif()
   get_property(_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
   set(_font_licence "${_root}/fonts/JetBrainsMono-LICENSE.txt")
+
+  # v0.29.0: the faces to ship (INTER, FONTS), and Inter's licence under a name of its own among the licences.
+  set(_faces "")
+  if(_af_INTER)
+    list(APPEND _faces "${_root}/fonts/Inter/Inter-Regular-Latin.ttf")
+    set(_inter_licence "${CMAKE_CURRENT_BINARY_DIR}/funkgui-fonts/${target}/Inter-LICENSE.txt")
+    configure_file("${_root}/fonts/Inter/LICENSE.txt" "${_inter_licence}" COPYONLY)
+    list(APPEND _licences "${_inter_licence}")
+  endif()
+  foreach(_f IN LISTS _af_FONTS)
+    get_filename_component(_f "${_f}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT EXISTS "${_f}")
+      message(FATAL_ERROR "funkgui_add_font(${target}): FONTS file ${_f} does not exist")
+    endif()
+    list(APPEND _faces "${_f}")
+  endforeach()
 
   set(_bundles "")
   foreach(_fmt AU VST3 Standalone)
@@ -289,6 +318,11 @@ function(funkgui_add_font target)
                                   PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
       set_source_files_properties(${_licences} TARGET_DIRECTORY ${_b}
                                   PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licences)
+      if(_faces)
+        target_sources(${_b} PRIVATE ${_faces})
+        set_source_files_properties(${_faces} TARGET_DIRECTORY ${_b}
+                                    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
+      endif()
     else()
       if(_b MATCHES "_VST3$")                        # <name>.vst3/Contents/<arch>-linux/<name>.so
         set(_font_dir "$<TARGET_FILE_DIR:${_b}>/../Resources")
@@ -302,6 +336,17 @@ function(funkgui_add_font target)
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_font_licence}" "${_font_dir}"
           COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_licences} "${_lic_dir}"
           VERBATIM)
+      if(_faces)
+        if(_b MATCHES "_VST3$")
+          set(_faces_dir "$<TARGET_FILE_DIR:${_b}>/../Resources/fonts")
+        else()
+          set(_faces_dir "$<TARGET_FILE_DIR:${_b}>/fonts")
+        endif()
+        add_custom_command(TARGET ${_b} PRE_LINK
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_faces_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_faces} "${_faces_dir}"
+            VERBATIM)
+      endif()
     endif()
   endforeach()
 endfunction()

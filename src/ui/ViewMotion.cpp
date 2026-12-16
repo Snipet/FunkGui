@@ -98,16 +98,30 @@ namespace funkgui::ui
                 const float secs = s.motion.seconds * scale, del = s.motion.delay * scale;
                 if (secs > 0.0f || del > 0.0f)
                 {
+                    // CONSUMER-FIX: what was still moving goes on moving from what shows (an appear()'s opacity,
+                    // which the element's own style does not set, used to jump to its end when :hover restyled it)
+                    T.props = T.running ? watch | T.props : watch;
                     T.from = T.running ? T.shown : T.to;   // from what shows now
-                    T.props = watch;
                     T.elapsed = 0.0;
                     T.seconds = secs > 0.0f ? secs : 0.0f;
                     T.delay = del > 0.0f ? del : 0.0f;
                     T.easing = s.motion.easing;
                     T.running = true;
                 }
-                else
-                    T.running = false;
+                else if (T.running && !T.to.motion.active())
+                {
+                    // CONSUMER-FIX: an element with no transition of its own that is appearing: what changed
+                    // switches at once, and the rest of the appear() goes on with its own clock. (One that had a
+                    // transition and loses it stops moving at once, as before and as CSS cancels a transition.)
+                    for (int word = 0; word < 2; ++word)
+                        for (uint64_t bits = watch.bits[word]; bits != 0; bits &= bits - 1)
+                        {
+                            const Prop p = static_cast<Prop>(word * 64 + std::countr_zero(bits));
+                            if (!s.equals(p, T.to))
+                                T.props.remove(p);
+                        }
+                    T.running = !T.props.empty();
+                }
                 T.to = s;                            // (equal in every watched property otherwise: kept)
             }
             T.ownMask = ownMask;

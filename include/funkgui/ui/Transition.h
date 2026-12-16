@@ -27,6 +27,9 @@
 // - Element::appear(seconds, from) is the enter transition: an element that is new in the tree (its identity was not
 //   in the last build) starts at its style refined by `from` (paint properties) and transitions to its style. Exit
 //   transitions (a removed element animating out) are not provided: a removed element is gone at the rebuild.
+//   v0.29.0: a restyle while a transition moves (a :hover over an element that is appearing) keeps what was moving
+//   moving, from the value shown: with a transition of the element's own, every property moving or changed restarts
+//   over that transition; without one, what changed switches at once and the rest goes on with its own clock.
 //
 // Imperative values: BuildContext::tween(key, target, seconds, easing) and spring(key, target, …) (ui/View.h) return
 // the animated value at each build and keep the View rebuilding while it moves.

@@ -114,6 +114,10 @@ only set of paths you may change.
   `JUCE-<tag>/` and `tools/shaderc-<tag>/shaderc` with its `shaderc.stamp`; release archives by URL are refused
   there, git clones work); for windows, Xvfb with a window manager (openbox) and Mesa's software Vulkan (lavapipe), the
   real GPU path on a software driver, through `DISPLAY` and the Vulkan loader's ICD; Emscripten and node for `web`.
+  On that Xvfb every `xdotool click` reaches SDL as two press/release pairs 0–2 ms apart (a click, then a double
+  click: a dialog that opens and closes, two windows, a word selected), which is the display's doing, not FunkGui's
+  (`AppOptions::rawEvent` shows SDL's events), so do not read a doubled or lost click there as a defect: test clicks
+  on `HeadlessHost`.
   The lead's environment script on the machine sets these: source it as the lead says, and never restart a shared X
   server. A compiler cache must not be given a base directory (`CCACHE_BASEDIR` unset): three tests read `__FILE__`.
   The tools, tests and examples are not in `all`: build `--target all funkgui_tools funkgui_tests`, with the job count
