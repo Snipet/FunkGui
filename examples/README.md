@@ -96,6 +96,23 @@ picture below is the GPU's (Vulkan, Mesa's lavapipe).
 
 ![custom_shader](pictures/custom_shader.png)
 
+### juce_plugin
+
+The one example that is not a desktop application: a JUCE audio plug-in (a gain with a bypass switch, Standalone and
+VST3) whose editor is a `ui::View` in FunkGui's `EditorHost`, as FunkGui's own plug-ins are hosted. The slider and
+the switch are elements bound to the processor's `AudioProcessorValueTreeState` parameters through
+`funkgui::JuceParamPort` and `funkgui::GestureController`, so a host records one automation gesture per drag, click
+or wheel burst, and `closeGestures()` ends one left open when the host closes the editor; the View follows automation
+by reading the parameters in `update(dt)`, on the editor's frame clock, and calling `invalidate()` when they moved (no
+timer, no listener). Look for `createEditor()`, `GainView::update`, `slider()` and `examples/juce_plugin/CMakeLists.txt`
+(`juce_add_plugin`, `FunkGui::core FunkGui::gpu` PRIVATE, `funkgui_configure_product`, `funkgui_compile_shaders`,
+`funkgui_add_font`, exactly as the main README's "Using FunkGui from CMake"). It needs a JUCE build with bgfx, not the
+`desktop` one: `cmake --preset agent-gui -DFUNKGUI_BUILD_EXAMPLES=ON`, then build `funkgui_example_juce_plugin_All`;
+the Standalone is `FunkGui Gain` in `build-agent-gui/examples/juce_plugin/funkgui_example_juce_plugin_artefacts/`
+`RelWithDebInfo/Standalone/`. The picture is its window captured from the X server (Linux, Vulkan on Mesa's lavapipe).
+
+![juce_plugin](pictures/juce_plugin.png)
+
 ## Adding an example
 
 1. Write `examples/<name>/<name>.cpp` in the shape of the others: the comment, the Panel, then `main()` inside
