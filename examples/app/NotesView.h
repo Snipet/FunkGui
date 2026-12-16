@@ -25,6 +25,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace notes
@@ -40,6 +41,12 @@ namespace notes
             s.insert(static_cast<size_t>(i), ",");
         return s;
     }
+
+    // The note's body, in both Views: the prose text area (ui/TextArea.h), one element (kBodyId) whose documentKey is the
+    // note's id, so each note keeps its own caret, scroll and undo history in it; styled by Theme.h's
+    // `textarea.note-body`.
+    inline constexpr std::string_view kBodyId = "body";
+    Element noteBody(BuildContext& cx, Model& model, uint64_t id, const std::string& body);
 
     // What the Views ask of the application (a stub in the test: every call may do nothing).
     class Shell
@@ -100,7 +107,6 @@ namespace notes
         bool asking() const noexcept { return confirmDelete_ != 0 || closing_; }
         int visibleCount();
         static std::string titleId(uint64_t id) { return "title/" + std::to_string(id); }
-        static std::string bodyId(uint64_t id) { return "body/" + std::to_string(id); }
 
     private:
         Element build(BuildContext& cx) override;

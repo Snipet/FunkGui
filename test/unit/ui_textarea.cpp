@@ -1,6 +1,6 @@
-// FUNKGUI_TEST name=fg.ui.multiline timeout=300 gpu=0
+// FUNKGUI_TEST name=fg.ui.textarea timeout=300 gpu=0
 //
-// fg.ui.multiline: ui::multilineInput (ui/MultilineInput.h) through HeadlessHost, in the bundled monospaced face (where
+// fg.ui.textarea: ui::textArea (ui/TextArea.h) through HeadlessHost, in the bundled monospaced face (where
 // line breaks are computable by hand) and in the embedded Inter subset (text_fixtures.h). Typing and the value
 // contract, UTF-8 (2-, 3-, 4-byte sequences, combining marks, invalid input), soft wrapping (spaces, long words,
 // hanging trailing spaces, tabs, resize, wrap off), visual-line navigation with a goal x, Home/End and the upstream
@@ -20,7 +20,7 @@
 #include <funkgui/text/Fonts.h>
 #include <funkgui/text/TextFit.h>
 #include <funkgui/ui/Components.h>
-#include <funkgui/ui/MultilineInput.h>
+#include <funkgui/ui/TextArea.h>
 
 #include <algorithm>
 #include <atomic>
@@ -167,14 +167,14 @@ namespace
         return m;
     }
 
-    MultilineInfo info(View& v, std::string_view id = "f", bool lines = false)
+    TextAreaInfo info(View& v, std::string_view id = "f", bool lines = false)
     {
-        MultilineInfo i;
-        multilineInfo(v, id, i, lines);
+        TextAreaInfo i;
+        textAreaInfo(v, id, i, lines);
         return i;
     }
 
-    std::string starts(const MultilineInfo& i)
+    std::string starts(const TextAreaInfo& i)
     {
         std::string s;
         for (int k : i.lineStarts)
@@ -187,16 +187,16 @@ namespace
     {
         std::string value;
         int changes = 0;
-        MultilineOptions opt;
+        TextAreaOptions opt;
         float width = 200.0f;
         bool disabled = false;
         std::function<void(Element&)> extra;
         FnView v;
-        One(std::string initial, MultilineOptions o, float w, int themeH = 300)
+        One(std::string initial, TextAreaOptions o, float w, int themeH = 300)
             : value(std::move(initial)), opt(std::move(o)), width(w),
               v([this](BuildContext& cx)
                 {
-                    Element f = multilineInput(cx, "f", value, [this](const std::string& s) { value = s; ++changes; }, opt);
+                    Element f = textArea(cx, "f", value, [this](const std::string& s) { value = s; ++changes; }, opt);
                     f.p(0).border(0.0f).w(width).minW(0).disabled(disabled);
                     if (extra)
                         extra(f);
@@ -413,7 +413,7 @@ namespace
 
 int main(int argc, char** argv)
 {
-    T::Probe P("fg.ui.multiline", "", argc, argv);
+    T::Probe P("fg.ui.textarea", "", argc, argv);
     std::string why;
     const uint16_t inter = funkgui::fonts::load({ fx::latinTtf, sizeof fx::latinTtf }, "inter-latin", &why);
     P.eq("font.loaded", inter != 0, 1);
@@ -426,7 +426,7 @@ int main(int argc, char** argv)
 
     // ---- typing, Enter, the reported value, a11y, the caret rect ----------------------------------------------------
     {
-        One o("", MultilineOptions{ .placeholder = "Write here", .label = "Body" }, 200.0f);
+        One o("", TextAreaOptions{ .placeholder = "Write here", .label = "Body" }, 200.0f);
         HeadlessHost host(o.v, 0, 1.0f);
         host.setCommandKeyIsMeta(false);
         host.tick(1);
@@ -441,7 +441,7 @@ int main(int argc, char** argv)
         type(o.v, U"World");
         P.eq("type.value", o.value == "Hello\nWorld", 1);
         P.eq("type.changes", o.changes, 11);
-        MultilineInfo i = info(o.v);
+        TextAreaInfo i = info(o.v);
         P.eq("type.caret", i.caret, 11);
         P.eq("type.lines", i.visualLines, 2);
         P.near("type.line_height", i.lineHeight, LH, 1e-3);
@@ -464,7 +464,7 @@ int main(int argc, char** argv)
         press(o.v, Key::enter, mods(false, true));
         P.eq("type.ctrl_enter_no_newline", o.value == "Hello\nWorld", 1);
         // the default style: the type's rule from StyleSheet::defaults()
-        FnView s([](BuildContext& cx) { return div().p(10).child(multilineInput(cx, "f", "x", nullptr)); },
+        FnView s([](BuildContext& cx) { return div().p(10).child(textArea(cx, "f", "x", nullptr)); },
                  ViewOptions{ 400, 200, 0, 0, true, 0.0f });
         HeadlessHost h2(s, 0, 1.0f);
         h2.tick(1);
@@ -476,7 +476,7 @@ int main(int argc, char** argv)
     // ---- placeholder, maxLength, submit ------------------------------------------------------------------------------
     {
         std::string submitted;
-        One o("", MultilineOptions{ .placeholder = "Say", .maxLength = 5,
+        One o("", TextAreaOptions{ .placeholder = "Say", .maxLength = 5,
                                     .onSubmit = [&](const std::string& s) { submitted = s; } },
               200.0f);
         HeadlessHost host(o.v, 0, 1.0f);
@@ -584,7 +584,7 @@ int main(int argc, char** argv)
         o.value = "aa bb\n\ncc dd ee ff";
         o.v.invalidate();
         host.tick(1);
-        MultilineInfo i = info(o.v, "f", true);
+        TextAreaInfo i = info(o.v, "f", true);
         P.eq("wrap.hard_breaks", starts(i) == "0,6,7,16", 1);
         P.eq("wrap.paragraphs", i.paragraphs, 3);
         // tabs: stops every 4 advances from the visual line's start
@@ -630,7 +630,7 @@ int main(int argc, char** argv)
         host.setCommandKeyIsMeta(false);
         host.tick(1);
         o.v.focus("f");
-        MultilineInfo i = info(o.v, "f", true);
+        TextAreaInfo i = info(o.v, "f", true);
         P.eq("nav.lines", starts(i) == "0,10,20,22,25", 1);
         press(o.v, Key::home, mods(false, true));
         press(o.v, Key::right);
@@ -749,7 +749,7 @@ int main(int argc, char** argv)
         P.eq("ptr.focus", o.v.isFocused("f"), 1);
         P.eq("ptr.click", info(o.v).caret, 7 + 2);          // line 1 starts at 7
         host.click(b.x + 4.0f * A, b.y + 2.5f * LH, mods(true));
-        MultilineInfo i = info(o.v);
+        TextAreaInfo i = info(o.v);
         P.eq("ptr.shift_click", i.anchor == 9 && i.caret == 18, 1);
         host.drag(b.x + 1.0f * A, b.y + 0.5f * LH, b.x + 3.0f * A, b.y + 3.5f * LH);
         i = info(o.v);
@@ -841,11 +841,11 @@ int main(int argc, char** argv)
             type(big.v, U"x");
             press(big.v, Key::left);
         }
-        MultilineInfo bi = info(big.v);
+        TextAreaInfo bi = info(big.v);
         P.eq("undo.deltas_steps", bi.undoSteps, 50);
         P.le("undo.deltas_bytes", static_cast<double>(bi.undoBytes), 50.0 * 64.0);
         // the bound: steps are dropped oldest first, the newest always kept
-        One small("", MultilineOptions{ .undoBytes = 400 }, 300.0f);
+        One small("", TextAreaOptions{ .undoBytes = 400 }, 300.0f);
         HeadlessHost hs(small.v, 0, 1.0f);
         hs.setCommandKeyIsMeta(false);
         hs.tick(1);
@@ -856,7 +856,7 @@ int main(int argc, char** argv)
             hs.setClipboard(chunk);
             chord(small.v, U'v');
         }
-        MultilineInfo si = info(small.v);
+        TextAreaInfo si = info(small.v);
         P.le("bound.bytes", static_cast<double>(si.undoBytes), 400.0);
         P.eq("bound.steps", si.undoSteps, 2);
         hs.setClipboard(std::string(1000, 'w'));
@@ -885,10 +885,10 @@ int main(int argc, char** argv)
         int keep = 16;
         FnView v([&](BuildContext& cx)
                  {
-                     MultilineOptions o;
+                     TextAreaOptions o;
                      o.documentKey = std::to_string(shown);
                      o.keepDocuments = keep;
-                     return div().p(10).child(multilineInput(cx, "body", docs[shown],
+                     return div().p(10).child(textArea(cx, "body", docs[shown],
                                                              [&](const std::string& s) { docs[shown] = s; }, o)
                                                   .w(300));
                  },
@@ -903,7 +903,7 @@ int main(int argc, char** argv)
         shown = 1;
         v.invalidate();
         host.tick(1);
-        MultilineInfo i = info(v, "body");
+        TextAreaInfo i = info(v, "body");
         P.eq("doc.switch_value", i.text == "second" && i.undoSteps == 0, 1);
         P.eq("doc.switch_caret_own", i.caret, 0);
         type(v, U"2nd ");
@@ -948,7 +948,7 @@ int main(int argc, char** argv)
         tc.cursor = 1;
         o.v.textComposition(tc);
         host.tick(1);
-        MultilineInfo i = info(o.v);
+        TextAreaInfo i = info(o.v);
         P.eq("ime.shown_not_value", i.composition == "xyz" && o.value == "ab", 1);
         const funkgui::PrimList& l = host.draw();
         const funkgui::Col ink = o.v.computedStyle("f")->text.color;
@@ -968,7 +968,7 @@ int main(int argc, char** argv)
 
     // ---- read-only and disabled ---------------------------------------------------------------------------------------
     {
-        One o("read only text", MultilineOptions{ .readOnly = true }, 300.0f);
+        One o("read only text", TextAreaOptions{ .readOnly = true }, 300.0f);
         HeadlessHost host(o.v, 0, 1.0f);
         host.setCommandKeyIsMeta(false);
         host.tick(1);
@@ -1004,12 +1004,12 @@ int main(int argc, char** argv)
         std::string val = "one";
         FnView v([&](BuildContext& cx)
                  {
-                     MultilineOptions o;
+                     TextAreaOptions o;
                      o.autoGrow = true;
                      o.minRows = 2;
                      o.maxRows = 5;
                      return div().p(10).gap(4)
-                         .child(multilineInput(cx, "f", val, [&](const std::string& s) { val = s; }, o).w(200).p(4))
+                         .child(textArea(cx, "f", val, [&](const std::string& s) { val = s; }, o).w(200).p(4))
                          .child(div().id("below").h(20));
                  },
                  ViewOptions{ 300, 400, 0, 0, true, 1.0f });
@@ -1031,25 +1031,25 @@ int main(int argc, char** argv)
         P.near("grow.capped", v.bounds("f").h, 5.0f * LH + 8.0f + 2.0f, 1.01);
         P.near("grow.caret_in_view", info(v).scrollY, 1.0f * LH, 1.01);
         // measure: the three questions, and the same height measured exactly at a width it returned
-        const Size mx = multilineMeasure(v, "f", INFINITY, MeasureMode::undefined);
-        const Size mn = multilineMeasure(v, "f", 0.0f, MeasureMode::atMost);
-        const Size ex = multilineMeasure(v, "f", 190.0f, MeasureMode::exactly);
+        const Size mx = textAreaMeasure(v, "f", INFINITY, MeasureMode::undefined);
+        const Size mn = textAreaMeasure(v, "f", 0.0f, MeasureMode::atMost);
+        const Size ex = textAreaMeasure(v, "f", 190.0f, MeasureMode::exactly);
         P.eq("measure.max_content", mx.w == 0.0f && mx.h == 2.0f * info(v).lineHeight, 1);
         P.eq("measure.min_content", mn.w == 0.0f && mn.h == mx.h, 1);
-        const Size back = multilineMeasure(v, "f", mx.w, MeasureMode::exactly);
+        const Size back = textAreaMeasure(v, "f", mx.w, MeasureMode::exactly);
         P.eq("measure.consistent_intrinsic", back.h == mx.h, 1);
-        const Size ex2 = multilineMeasure(v, "f", ex.w, MeasureMode::exactly);
+        const Size ex2 = textAreaMeasure(v, "f", ex.w, MeasureMode::exactly);
         P.eq("measure.consistent_exact", ex2.w == ex.w && ex2.h == ex.h, 1);
-        const Size am = multilineMeasure(v, "f", 190.0f, MeasureMode::atMost);
+        const Size am = textAreaMeasure(v, "f", 190.0f, MeasureMode::atMost);
         P.eq("measure.at_most_is_exact", am.w == 190.0f && am.h == ex.h, 1);
         // a narrow width wraps the long text: taller, still capped
         val = "a long line of words that will need to wrap at a narrow width";
         v.invalidate();
         host.tick(1);
-        const Size narrow = multilineMeasure(v, "f", 60.0f, MeasureMode::exactly);
-        const Size wide = multilineMeasure(v, "f", 1000.0f, MeasureMode::exactly);
+        const Size narrow = textAreaMeasure(v, "f", 60.0f, MeasureMode::exactly);
+        const Size wide = textAreaMeasure(v, "f", 1000.0f, MeasureMode::exactly);
         P.eq("measure.width_matters", narrow.h > wide.h && narrow.h <= 5.0f * info(v).lineHeight, 1);
-        const Size narrow2 = multilineMeasure(v, "f", 60.0f, MeasureMode::exactly);
+        const Size narrow2 = textAreaMeasure(v, "f", 60.0f, MeasureMode::exactly);
         P.eq("measure.repeatable", narrow2.h == narrow.h, 1);
         // shrinking back
         chord(v, U'a');
@@ -1070,7 +1070,7 @@ int main(int argc, char** argv)
         host.tick(1);
         o.v.focus("f");
         press(o.v, Key::end, mods(false, true));
-        MultilineInfo i = info(o.v);
+        TextAreaInfo i = info(o.v);
         P.near("scroll.to_end", i.scrollY, 21.0f * LH - 3.0f * LH, 1e-3);
         const Rect b = o.v.bounds("f");
         P.eq("scroll.caret_inside", i.caretRect.y >= b.y - 0.01f && i.caretRect.bottom() <= b.bottom() + 0.01f, 1);
@@ -1109,7 +1109,7 @@ int main(int argc, char** argv)
         std::string value;
         FnView v([&](BuildContext& cx)
                  {
-                     return div().p(10).child(multilineInput(cx, "f", value, [&](const std::string& s) { value = s; })
+                     return div().p(10).child(textArea(cx, "f", value, [&](const std::string& s) { value = s; })
                                                   .w(9.0f * A).minW(0).p(0).border(0.0f));
                  },
                  ViewOptions{ 300, 300, 0, 0, true, 0.0f });
@@ -1222,7 +1222,7 @@ int main(int argc, char** argv)
                 chord(v, U'v');
                 m.edit(m.lo(), m.hi(), s, Model::other);
             }
-            MultilineInfo i = info(v);
+            TextAreaInfo i = info(v);
             okUtf8 = okUtf8 && validUtf8(value) && value == i.text;
             okBoundary = okBoundary && onBoundary(i.text, i.caret) && onBoundary(i.text, i.anchor);
             const bool agree = utf8(m.t) == value && static_cast<int>(m.byteOf(m.caret)) == i.caret
@@ -1256,7 +1256,7 @@ int main(int argc, char** argv)
         std::string val = "The quick brown fox jumps over the lazy dog, again and again.";
         FnView v([&](BuildContext& cx)
                  {
-                     return div().p(10).child(multilineInput(cx, "f", val, [&](const std::string& s) { val = s; })
+                     return div().p(10).child(textArea(cx, "f", val, [&](const std::string& s) { val = s; })
                                                   .w(160).textSize(14).lineHeight(1.5f));
                  },
                  ViewOptions{ 300, 200, 0, 0, true, 1.0f });
@@ -1266,7 +1266,7 @@ int main(int argc, char** argv)
         host.tick(1);
         const funkgui::TextStyle ts = v.computedStyle("f")->textStyle();
         P.eq("inter.font", ts.font, inter);
-        MultilineInfo i = info(v, "f", true);
+        TextAreaInfo i = info(v, "f", true);
         P.near("inter.line_height", i.lineHeight, 21.0, 1e-3);
         P.ge("inter.wraps", i.visualLines, 3);
         bool fits = true;
@@ -1330,7 +1330,7 @@ int main(int argc, char** argv)
             FnView v([&](BuildContext& cx)
                      {
                          return div().sizeFull().p(10).child(
-                             multilineInput(cx, "f", val, [&](const std::string& s) { val = s; }).flex1()
+                             textArea(cx, "f", val, [&](const std::string& s) { val = s; }).flex1()
                                  .textSize(14).lineHeight(1.5f));
                      },
                      ViewOptions{ 640, 480, 0, 0, true, 1.0f });
@@ -1340,7 +1340,7 @@ int main(int argc, char** argv)
             host.tick(1);
             host.draw();
             const double open = msSince(t0);
-            const MultilineInfo iOpen = info(v);
+            const TextAreaInfo iOpen = info(v);
             P.eq((std::string("cost.") + names[si] + ".open_one_full_layout").c_str(),
                  static_cast<int64_t>(iOpen.fullLayouts), 1);
             P.eq((std::string("cost.") + names[si] + ".open_wrapped_all").c_str(),
@@ -1353,7 +1353,7 @@ int main(int argc, char** argv)
                 host.wheel(b.centreX(), b.centreY(), -0.5f, true);
             host.click(b.centreX(), b.centreY());
             host.draw();
-            MultilineInfo i0 = info(v);
+            TextAreaInfo i0 = info(v);
             const int n = 40;
             double best = 1e9, total = 0.0;
             for (int k = 0; k < n; ++k)
@@ -1365,7 +1365,7 @@ int main(int argc, char** argv)
                 best = std::min(best, ms);
                 total += ms;
             }
-            MultilineInfo i1 = info(v);
+            TextAreaInfo i1 = info(v);
             const uint64_t wrapped = i1.paragraphsWrapped - i0.paragraphsWrapped;
             P.eq((std::string("cost.") + names[si] + ".no_full_layout").c_str(),
                  static_cast<int64_t>(i1.fullLayouts - i0.fullLayouts), 0);
@@ -1386,7 +1386,7 @@ int main(int argc, char** argv)
                 allocs += gAllocs.load() - a0;
             }
             P.eq((std::string("cost.") + names[si] + ".rest_frame_allocs").c_str(), static_cast<int64_t>(allocs), 0);
-            const MultilineInfo i2 = info(v);
+            const TextAreaInfo i2 = info(v);
             P.eq((std::string("cost.") + names[si] + ".rest_no_rewrap").c_str(),
                  static_cast<int64_t>(i2.paragraphsWrapped - i1.paragraphsWrapped + i2.fullLayouts - i1.fullLayouts), 0);
             P.le((std::string("cost.") + names[si] + ".keystroke_ms").c_str(), best, 50.0);
@@ -1417,14 +1417,14 @@ int main(int argc, char** argv)
                 sheet.set("font", static_cast<float>(inter));
             FnView v([&](BuildContext& cx)
                      {
-                         MultilineOptions o;
+                         TextAreaOptions o;
                          o.rows = 7;
-                         MultilineOptions o2;
+                         TextAreaOptions o2;
                          o2.placeholder = "Empty: the placeholder";
                          o2.rows = 1;
                          return div().p(16).gap(10).sizeFull().bg(cx.theme().ground)
-                             .child(multilineInput(cx, "f", val, [&](const std::string& s) { val = s; }, o).w(300))
-                             .child(multilineInput(cx, "e", "", [](const std::string&) {}, o2).w(300));
+                             .child(textArea(cx, "f", val, [&](const std::string& s) { val = s; }, o).w(300))
+                             .child(textArea(cx, "e", "", [](const std::string&) {}, o2).w(300));
                      },
                      ViewOptions{ 340, 260, 0, 0, true, 1.0f });
             v.setStyleSheet(std::move(sheet));
@@ -1448,7 +1448,7 @@ int main(int argc, char** argv)
             }
             host.tick(1);
             const funkgui::PrimList& l = host.draw();
-            const std::string name = std::string("ui-multiline-") + (theme == 0 ? "graphite" : "paper")
+            const std::string name = std::string("ui-textarea-") + (theme == 0 ? "graphite" : "paper")
                                    + (useInter ? "-inter" : "-bundled") + ".png";
             P.eq(("png.wrote." + std::to_string(pass)).c_str(), host.writePng(name.c_str()), 1);
             P.eq(("png.missing." + std::to_string(pass)).c_str(), l.missingGlyphs, 0);
@@ -1467,7 +1467,7 @@ int main(int argc, char** argv)
                                "in this pane";
         FnView v([&](BuildContext& cx)
                  {
-                     MultilineOptions o;
+                     TextAreaOptions o;
                      o.placeholder = "Start writing...";
                      o.label = "Body";
                      o.documentKey = "42";
@@ -1480,7 +1480,7 @@ int main(int argc, char** argv)
                                     .child(textInput(cx, "title", title, [&](const std::string& s) { title = s; })
                                                .h(40).px(0).border(0.0f).bg(transparent()).textSize(22).bold())
                                     .child(std::move(tags)))
-                         .child(multilineInput(cx, "body", bodyText, [&](const std::string& s) { bodyText = s; }, o)
+                         .child(textArea(cx, "body", bodyText, [&](const std::string& s) { bodyText = s; }, o)
                                     .flex1().minH(120).mx(22).mb(8).textSize(14).lineHeight(1.5f));
                  },
                  ViewOptions{ 560, 420, 0, 0, true, 1.0f });
@@ -1500,11 +1500,11 @@ int main(int argc, char** argv)
         const Rect bb = v.bounds("body");
         P.ge("app.body_fills", bb.h, 420.0f - 120.0f);
         P.eq("app.no_missing", l.missingGlyphs, 0);
-        P.eq("app.png", host.writePng("ui-multiline-app-pane.png"), 1);
+        P.eq("app.png", host.writePng("ui-textarea-app-pane.png"), 1);
         host.resize(380, 420);
         host.tick(1);
         host.draw();
-        P.eq("app.png_narrow", host.writePng("ui-multiline-app-pane-narrow.png"), 1);
+        P.eq("app.png_narrow", host.writePng("ui-textarea-app-pane-narrow.png"), 1);
     }
 
     funkgui::fonts::unload(inter);

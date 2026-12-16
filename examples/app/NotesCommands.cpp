@@ -394,7 +394,7 @@ namespace notes
     void NotesView::onKey(const KeyboardEvent& e)
     {
         const std::string_view f = focusedId();
-        const bool typing = f.starts_with("title/") || f.starts_with("body/") || f == "new-tag";
+        const bool typing = f.starts_with("title/") || f == kBodyId || f == "new-tag";
         bool used = true;
         if (command(e.mods) && e.key == Key::character)
         {
@@ -423,7 +423,7 @@ namespace notes
         else if ((e.key == Key::del || e.key == Key::backspace) && (f == "list" || f.empty()))
             requestDelete();
         else if (e.key == Key::enter && f == "list" && model_.find(selected_) != nullptr)
-            focus(bodyId(selected_));
+            focus(kBodyId);
         else
             used = false;
         if (used)

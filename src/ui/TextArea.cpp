@@ -1,12 +1,12 @@
-// TEXTAREA: ui::multilineInput, a multi-line text field for prose (include/funkgui/ui/MultilineInput.h).
+// TEXTAREA: ui::textArea, a multi-line text field for prose (include/funkgui/ui/TextArea.h).
 //
 // One canvas() leaf: its measure function answers layout from the wrapped layout, its paint callback draws the visible
 // lines, the selection, the composition, the caret and the scrollbars, and its handlers edit the document. State per
 // element id (cx.state<Ctl>), per document key inside it (Doc). Only the public API of the View is used (no private
 // header of src/ui): bounds, computedStyle, state, time, tween, host.
 //
-// The UTF-8 stepping, the word classes and the derived colour tokens are copied from src/ui/ComponentText.cpp and
-// src/ui/ComponentStyles.cpp (named where they are); the lead shares them later.
+// The UTF-8 stepping, caret stops, word classes and the paste filter are TextUtil.h's (shared with the other text
+// components); the derived colour tokens are still copied from src/ui/ComponentStyles.cpp (below, named where they are).
 
 #include <funkgui/canvas/Canvas.h>
 #include <funkgui/core/Col.h>
@@ -15,9 +15,11 @@
 #include <funkgui/text/TextFit.h>
 #include <funkgui/text/TextStyle.h>
 #include <funkgui/ui/Color.h>
-#include <funkgui/ui/MultilineInput.h>
 #include <funkgui/ui/StyleSheet.h>
+#include <funkgui/ui/TextArea.h>
 #include <funkgui/widgets/Scroll.h>
+
+#include "TextUtil.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,274 +36,7 @@ namespace funkgui::ui
 {
     namespace
     {
-        // ---- UTF-8 (from ComponentText.cpp, with size_t offsets) --------------------------------------------------
-
-        bool cont(char c) noexcept { return (static_cast<uint8_t>(c) & 0xC0u) == 0x80u; }
-
-        size_t prevCp(const std::string& s, size_t i) noexcept
-        {
-            if (i == 0)
-                return 0;
-            if (i > s.size())
-                return s.size();
-            --i;
-            while (i > 0 && cont(s[i]))
-                --i;
-            return i;
-        }
-
-        size_t nextCp(const std::string& s, size_t i) noexcept
-        {
-            const size_t n = s.size();
-            if (i >= n)
-                return n;
-            ++i;
-            while (i < n && cont(s[i]))
-                ++i;
-            return i;
-        }
-
-        size_t boundary(const std::string& s, size_t i) noexcept
-        {
-            i = std::min(i, s.size());
-            while (i > 0 && i < s.size() && cont(s[i]))
-                --i;
-            return i;
-        }
-
-        uint32_t cpAt(const std::string& s, size_t i) noexcept
-        {
-            if (i >= s.size())
-                return 0;
-            const char* p = s.data() + i;
-            return funkgui::text::decodeUtf8(p);
-        }
-
-        size_t cpCount(std::string_view s) noexcept
-        {
-            size_t n = 0;
-            for (char c : s)
-                n += cont(c) ? 0 : 1;
-            return n;
-        }
-
-        // A code point that joins the one before it into one caret stop: combining marks, variation selectors, and a
-        // zero-width joiner (which also binds the code point after it).
-        bool extending(uint32_t c) noexcept
-        {
-            return (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF)
-                || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0xFE00 && c <= 0xFE0F)
-                || (c >= 0xE0100 && c <= 0xE01EF) || c == 0x200D;
-        }
-
-        bool isStop(const std::string& s, size_t i) noexcept
-        {
-            if (i == 0 || i >= s.size())
-                return true;
-            if (cont(s[i]))
-                return false;
-            if (s[i - 1] == '\n')
-                return true;
-            if (extending(cpAt(s, i)))
-                return false;
-            return cpAt(s, prevCp(s, i)) != 0x200D;
-        }
-
-        size_t nextStop(const std::string& s, size_t i) noexcept
-        {
-            i = nextCp(s, i);
-            while (i < s.size() && !isStop(s, i))
-                i = nextCp(s, i);
-            return i;
-        }
-
-        size_t prevStop(const std::string& s, size_t i) noexcept
-        {
-            i = prevCp(s, i);
-            while (i > 0 && !isStop(s, i))
-                i = prevCp(s, i);
-            return i;
-        }
-
-        size_t stopFloor(const std::string& s, size_t i) noexcept
-        {
-            i = boundary(s, i);
-            while (i > 0 && !isStop(s, i))
-                i = prevCp(s, i);
-            return i;
-        }
-
-        size_t stopCeil(const std::string& s, size_t i) noexcept
-        {
-            i = boundary(s, i);
-            while (i < s.size() && !isStop(s, i))
-                i = nextCp(s, i);
-            return i;
-        }
-
-        // 0 blank (space, tab), 1 word (letters, digits, '_', any non-ASCII), 2 punctuation, 3 a line feed (its own
-        // class, so word moves and a double press stop at line ends).
-        int classAt(const std::string& s, size_t i) noexcept
-        {
-            const unsigned char c = static_cast<unsigned char>(s[i]);
-            if (c == '\n')
-                return 3;
-            if (c == ' ' || c == '\t')
-                return 0;
-            if (c >= 0x80 || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
-                return 1;
-            return 2;
-        }
-
-        size_t wordLeft(const std::string& s, size_t i) noexcept
-        {
-            while (i > 0 && classAt(s, prevCp(s, i)) == 0)
-                i = prevCp(s, i);
-            if (i == 0)
-                return 0;
-            const int k = classAt(s, prevCp(s, i));
-            if (k == 3)
-                return prevCp(s, i);
-            while (i > 0 && classAt(s, prevCp(s, i)) == k)
-                i = prevCp(s, i);
-            return i;
-        }
-
-        size_t wordRight(const std::string& s, size_t i) noexcept
-        {
-            const size_t n = s.size();
-            while (i < n && classAt(s, i) == 0)
-                i = nextCp(s, i);
-            if (i >= n)
-                return n;
-            const int k = classAt(s, i);
-            if (k == 3)
-                return i + 1;
-            while (i < n && classAt(s, i) == k)
-                i = nextCp(s, i);
-            return i;
-        }
-
-        // The run of one class at offset i (a double press): [a, b); at a line's end, the run before it.
-        void wordAt(const std::string& s, size_t i, size_t& a, size_t& b) noexcept
-        {
-            const size_t n = s.size();
-            a = b = i;
-            if (n == 0)
-                return;
-            size_t at = i < n ? i : prevCp(s, i);
-            if (s[at] == '\n' && at > 0 && s[at - 1] != '\n')
-                at = prevCp(s, at);
-            const int k = classAt(s, at);
-            if (k == 3)
-                return;
-            a = at;
-            b = nextCp(s, at);
-            while (a > 0 && classAt(s, prevCp(s, a)) == k)
-                a = prevCp(s, a);
-            while (b < n && classAt(s, b) == k)
-                b = nextCp(s, b);
-        }
-
-        void appendUtf8(std::string& out, uint32_t c)
-        {
-            if (c < 0x80)
-                out.push_back(static_cast<char>(c));
-            else if (c < 0x800)
-            {
-                out.push_back(static_cast<char>(0xC0 | (c >> 6)));
-                out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-            }
-            else if (c < 0x10000)
-            {
-                out.push_back(static_cast<char>(0xE0 | (c >> 12)));
-                out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-            }
-            else
-            {
-                out.push_back(static_cast<char>(0xF0 | (c >> 18)));
-                out.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-                out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-            }
-        }
-
-        // The paste and adoption filter: keeps '\n' and '\t', turns "\r\n" and '\r' into '\n', drops the other C0
-        // controls and DEL, replaces each malformed sequence (a stray continuation, a truncated, overlong or surrogate
-        // sequence, > U+10FFFF) with U+FFFD. Returns whether anything changed.
-        bool sanitize(std::string_view in, std::string& out)
-        {
-            out.clear();
-            out.reserve(in.size());
-            bool changed = false;
-            const size_t n = in.size();
-            size_t i = 0;
-            while (i < n)
-            {
-                const unsigned char c = static_cast<unsigned char>(in[i]);
-                if (c < 0x80)
-                {
-                    ++i;
-                    if (c == '\r')
-                    {
-                        out.push_back('\n');
-                        if (i < n && in[i] == '\n')
-                            ++i;
-                        changed = true;
-                    }
-                    else if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7F)
-                        changed = true;
-                    else
-                        out.push_back(static_cast<char>(c));
-                    continue;
-                }
-                size_t len = 0;
-                uint32_t cp = 0, lo = 0;
-                if (c >= 0xC2 && c <= 0xDF)
-                {
-                    len = 2;
-                    cp = c & 0x1Fu;
-                    lo = 0x80;
-                }
-                else if (c >= 0xE0 && c <= 0xEF)
-                {
-                    len = 3;
-                    cp = c & 0x0Fu;
-                    lo = 0x800;
-                }
-                else if (c >= 0xF0 && c <= 0xF4)
-                {
-                    len = 4;
-                    cp = c & 0x07u;
-                    lo = 0x10000;
-                }
-                bool ok = len > 0 && i + len <= n;
-                for (size_t k = 1; ok && k < len; ++k)
-                {
-                    const unsigned char d = static_cast<unsigned char>(in[i + k]);
-                    if ((d & 0xC0u) != 0x80u)
-                        ok = false;
-                    else
-                        cp = (cp << 6) | (d & 0x3Fu);
-                }
-                ok = ok && cp >= lo && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
-                if (ok)
-                {
-                    out.append(in.data() + i, len);
-                    i += len;
-                }
-                else
-                {
-                    appendUtf8(out, 0xFFFD);
-                    changed = true;
-                    ++i;
-                    while (i < n && (static_cast<unsigned char>(in[i]) & 0xC0u) == 0x80u)
-                        ++i;
-                }
-            }
-            return changed;
-        }
+        using namespace textutil;
 
         bool blankByte(char c) noexcept { return c == ' ' || c == '\t' || c == '\n'; }
 
@@ -791,7 +526,9 @@ namespace funkgui::ui
             Align     align = Align::left;
         };
 
-        // The derived tokens, from ComponentStyles.cpp (dark, tok, border, borderHover, inputBg, radius).
+        // The derived tokens, copied from ComponentStyles.cpp (dark, tok, border, borderHover, inputBg, radius).
+        // TODO(lead): switch to the public derived-token helper FIX-UI-C adds beside ComponentStyles.cpp's rules (the
+        // `ui::componentTokens(const Tokens&)`-like reader of surface, border, inputBg, ...) and delete these copies.
         bool darkGround(const Tokens& t)
         {
             const Col g = t.color("ground");
@@ -813,19 +550,21 @@ namespace funkgui::ui
         }
 
         // The default rules. registerComponentStyles() (ComponentStyles.cpp) adds them with the other components'
-        // through registerMultilineStyles() below, when the first View is made: never from inside a build(), where a
+        // through registerTextAreaStyles() below, when the first View is made: never from inside a build(), where a
         // sheet refuses new rules (StyleSheet.h).
         void addStyles(StyleSheet& d)
         {
-            d.rule("multilineinput", [](Style& st, const Tokens& t)
+            d.rule("textarea", [](Style& st, const Tokens& t)
             {
-                st.p(8).minW(160).shrink0().rounded(t.number("radius", 6.0f)).bg(inputBgTok(t))
+                // minH(auto): ComponentStyles.cpp's older `textarea` rule (minH 96, the code editor's before it became
+                // `codeeditor`) comes first in the cascade until that line is dropped.
+                st.p(8).minW(160).minH(auto_()).shrink0().rounded(t.number("radius", 6.0f)).bg(inputBgTok(t))
                     .border(1.0f, borderTok(t)).textColor(t.color("ink100")).transition(0.12f);
             });
-            d.rule("multilineinput:hover", [](Style& st, const Tokens& t) { st.borderColor(borderHoverTok(t)); });
-            d.rule("multilineinput:focus", [](Style& st, const Tokens& t) { st.borderColor(t.color("accent")); });
-            d.rule("multilineinput:focus-visible").outlineNone();
-            d.rule("multilineinput:disabled").opacity(0.45f);
+            d.rule("textarea:hover", [](Style& st, const Tokens& t) { st.borderColor(borderHoverTok(t)); });
+            d.rule("textarea:focus", [](Style& st, const Tokens& t) { st.borderColor(t.color("accent")); });
+            d.rule("textarea:focus-visible").outlineNone();
+            d.rule("textarea:disabled").opacity(0.45f);
         }
 
         // ---- the controller: one per element id, kept in cx.state ---------------------------------------------------
@@ -838,7 +577,7 @@ namespace funkgui::ui
             // refreshed by every build (the handlers of a tree run before the next build)
             View*    view = nullptr;
             std::string id;
-            MultilineOptions opt;
+            TextAreaOptions opt;
             std::function<void(const std::string&)> onChange;
             Colors   col;
 
@@ -2014,12 +1753,19 @@ namespace funkgui::ui
         }
     }
 
-    // ---- multilineInput --------------------------------------------------------------------------------------------
+    // ---- textArea --------------------------------------------------------------------------------------------
 
-    void registerMultilineStyles(StyleSheet& defaults) { addStyles(defaults); }   // declared in ComponentStyles.cpp
+    void registerCodeEditorStyles(StyleSheet& defaults);   // CodeEditor.cpp
 
-    Element multilineInput(BuildContext& cx, std::string_view id, std::string_view value,
-                           std::function<void(const std::string&)> onChange, MultilineOptions options)
+    // Declared in ComponentStyles.cpp: the two multi-line fields' rules (textarea, codeeditor).
+    void registerTextAreaStyles(StyleSheet& defaults)
+    {
+        addStyles(defaults);
+        registerCodeEditorStyles(defaults);
+    }
+
+    Element textArea(BuildContext& cx, std::string_view id, std::string_view value,
+                     std::function<void(const std::string&)> onChange, TextAreaOptions options)
     {
         Ctl& ctl = cx.state<Ctl>(id);
         ctl.view = &cx.view();
@@ -2065,7 +1811,7 @@ namespace funkgui::ui
         }
 
         Element e = canvas([cp](Canvas& c, const Rect& r, const PaintInfo& info) { cp->paint(c, r, info); });
-        e.id(id).type("multilineinput").cursor(Cursor::text).role(a11yrole::editableText);
+        e.id(id).type("textarea").cursor(Cursor::text).role(a11yrole::editableText);
         if (ctl.opt.readOnly)
             e.focusable();
         else
@@ -2139,13 +1885,13 @@ namespace funkgui::ui
 
     // ---- reading back ------------------------------------------------------------------------------------------------
 
-    bool multilineInfo(View& view, std::string_view id, MultilineInfo& out, bool withLineStarts)
+    bool textAreaInfo(View& view, std::string_view id, TextAreaInfo& out, bool withLineStarts)
     {
         Ctl* ctl = findCtl(view, id);
         if (ctl == nullptr)
             return false;
         Doc& d = ctl->doc();
-        out = MultilineInfo{};
+        out = TextAreaInfo{};
         out.text = d.text;
         out.caret = static_cast<int>(d.caret);
         out.anchor = static_cast<int>(d.anchor);
@@ -2190,7 +1936,7 @@ namespace funkgui::ui
         return true;
     }
 
-    Size multilineMeasure(View& view, std::string_view id, float availW, MeasureMode wMode)
+    Size textAreaMeasure(View& view, std::string_view id, float availW, MeasureMode wMode)
     {
         Ctl* ctl = findCtl(view, id);
         return ctl != nullptr ? ctl->measure(availW, wMode) : Size{};

@@ -4,7 +4,7 @@
 // a11y press); checkbox, toggle, radio groups (callbacks, :checked, arrow keys moving the selection and the focus, one
 // Tab stop); the slider (press, drag with capture, keys, wheel, a11y range and actions, snapping); progress bars;
 // focus traversal across a form; the text input (typing, caret and selection by keys and pointer, word moves, clipboard,
-// undo/redo, maxLength, password, submit, composition, caret rect, text-input request, cursor); the text area (a
+// undo/redo, maxLength, password, submit, composition, caret rect, text-input request, cursor); the code editor (a
 // TextEditor: typing, Tab); select through the host's pending menu, Up/Down; context menus; tabs; tooltip timing and
 // placement; popovers' light dismiss; modals (scrim, focus trap and restore, Escape); the virtual list (windowing,
 // keyed rows, scrolling, cost independent of the count); a 2,000-element rebuild built of components (a perf note).
@@ -379,18 +379,18 @@ int main(int argc, char** argv)
         (void)kept;
     }
 
-    // ---- text area -------------------------------------------------------------------------------------------------
+    // ---- code editor -----------------------------------------------------------------------------------------------
     {
         std::string code = "int x;", plain;
         FnView v([&](BuildContext& cx)
                  {
-                     TextAreaOptions o;
+                     CodeEditorOptions o;
                      o.tabMovesFocus = false;
-                     TextAreaOptions o2;
+                     CodeEditorOptions o2;
                      o2.tabMovesFocus = true;
                      return div().p(10).gap(8)
-                         .child(textArea(cx, "code", code, [&](const std::string& s) { code = s; }, o).h(120))
-                         .child(textArea(cx, "notes", plain, [&](const std::string& s) { plain = s; }, o2).h(80))
+                         .child(codeEditor(cx, "code", code, [&](const std::string& s) { code = s; }, o).h(120))
+                         .child(codeEditor(cx, "notes", plain, [&](const std::string& s) { plain = s; }, o2).h(80))
                          .child(button("After").id("after"));
                  },
                  ViewOptions{ 400, 300, 0, 0, false, 1.0f });
@@ -398,8 +398,8 @@ int main(int argc, char** argv)
         const Rect b = v.bounds("code");
         host.click(b.right() - 10, b.y + 10);
         P.eq("area.focused", v.isFocused("code") && v.wantsTextInput(), 1);
-        P.eq("area.editor", textAreaEditor(v.context(), "code") != nullptr
-                                && textAreaEditor(v.context(), "code")->focused(), 1);
+        P.eq("area.editor", codeEditorWidget(v.context(), "code") != nullptr
+                                && codeEditorWidget(v.context(), "code")->focused(), 1);
         host.keys("end,space,y");
         P.eq("area.typed", code == "int x; y", 1);
         host.keys("tab");
@@ -408,7 +408,7 @@ int main(int argc, char** argv)
         code = "replaced";
         v.invalidate();
         host.tick(1);
-        P.eq("area.value_adopted", textAreaEditor(v.context(), "code")->text() == "replaced", 1);
+        P.eq("area.value_adopted", codeEditorWidget(v.context(), "code")->text() == "replaced", 1);
         const Rect n = v.bounds("notes");
         host.click(n.x + 20, n.y + 10);
         host.keys("h,i,tab");

@@ -1,17 +1,18 @@
 #pragma once
 
-// ui::multilineInput (v0.29.0, TEXTAREA): a plain multi-line text field for prose. Any face (text/Fonts.h), UTF-8,
-// soft wrapping, styled by the sheets like every other element. Working name: it becomes ui::textArea at integration
-// (today's code-editor host becomes ui::codeEditor); include this header directly until then.
+// ui::textArea (v0.29.0): the multi-line text field for prose. Any face (text/Fonts.h), UTF-8, soft wrapping, styled
+// by the sheets like every other element: notes, descriptions, messages, a document's body. For source code use
+// ui::codeEditor (ui/CodeEditor.h): the monospaced code editor (highlighting, line numbers, find, a minimap), which is
+// ASCII-only today. Both come with <funkgui/ui/Ui.h>.
 //
-//   multilineInput(cx, "body", note.body, [this](const std::string& s) { note.body = s; },
-//                  { .placeholder = "Start writing...", .documentKey = std::to_string(note.id) })
+//   textArea(cx, "body", note.body, [this](const std::string& s) { note.body = s; },
+//            { .placeholder = "Start writing...", .documentKey = std::to_string(note.id) })
 //       .flex1();
 //
 // Conventions (ui/Components.h): the value is controlled (the application's string is the truth; onChange gets the
 // whole text after each edit); internal state (caret, selection, scroll, undo, composition, blink) lives in
 // cx.state(id), per document (documentKey below). The returned Element is the field itself: a canvas() leaf of type
-// `multilineinput` (role editableText, Cursor::text, focusable, Element::textInput() unless read-only, a caretRect for
+// `textarea` (role editableText, Cursor::text, focusable, Element::textInput() unless read-only, a caretRect for
 // the input method's candidate window). Chain .disabled(), .w(), .flex1(), .id()-free styles on it as on any element.
 //
 // The value contract
@@ -76,15 +77,15 @@
 // types. A height that layout gives it (h(), flex, stretch) wins over both. Its intrinsic width is 0: size it with w(),
 // flex or stretch (the default rule's minW is 160).
 //
-// Styles (registered in StyleSheet::defaults() on first use): `multilineinput` (inputBg, border, radius tokens; p 8,
-// minW 160), :hover (borderHover), :focus (accent border, no focus ring), :disabled (opacity 0.45). Paint tokens:
-// `caret` (else accent), `selection` (else accentDim) and `selectionInactive` (else ink16), `placeholder` (else
-// ink32). Nothing reads the host's Theme.
+// Styles (StyleSheet::defaults(), registered with the other components' when the first View is made): `textarea`
+// (inputBg, border, radius tokens; p 8, minW 160), :hover (borderHover), :focus (accent border, no focus ring),
+// :disabled (opacity 0.45). Paint tokens: `caret` (else accent), `selection` (else accentDim) and `selectionInactive`
+// (else ink16), `placeholder` (else ink32). Nothing reads the host's Theme.
 //
 // Cost: the wrapped layout is cached per document for (width, face, size, spacing, weight, tab size, wrap) and an edit
 // re-wraps only the paragraphs it touched; painting walks only the visible lines. A keystroke's cost is the paragraph's
 // re-wrap plus a few copies or compares of the whole text that the value contract implies (the string the
-// application stores and passes back): about memcpy speed. Measured in fg.ui.multiline.
+// application stores and passes back): about memcpy speed. Measured in fg.ui.textarea.
 
 #include <funkgui/ui/Element.h>
 #include <funkgui/ui/View.h>
@@ -98,7 +99,7 @@
 
 namespace funkgui::ui
 {
-    struct MultilineOptions
+    struct TextAreaOptions
     {
         std::string placeholder{};                   // shown while the text is empty
         std::string label{};                         // the a11y title (else the placeholder)
@@ -117,14 +118,14 @@ namespace funkgui::ui
         std::function<void(const std::string&)> onSubmit{};   // Ctrl/Cmd+Enter
     };
 
-    Element multilineInput(BuildContext& cx, std::string_view id, std::string_view value,
-                           std::function<void(const std::string&)> onChange, MultilineOptions options = {});
+    Element textArea(BuildContext& cx, std::string_view id, std::string_view value,
+                     std::function<void(const std::string&)> onChange, TextAreaOptions options = {});
 
     // ---- reading the field back (tests, tools) --------------------------------------------------------------------
 
     // The current document's state of the field `id` as its last event or build left it (false when no field with
     // that id was built in the View). Offsets are bytes into the text, on code-point boundaries.
-    struct MultilineInfo
+    struct TextAreaInfo
     {
         std::string text;
         int    caret = 0, anchor = 0;                // the selection is [min, max)
@@ -144,8 +145,8 @@ namespace funkgui::ui
         // Work counters (since the field's state was made): full layouts and paragraphs wrapped.
         uint64_t fullLayouts = 0, paragraphsWrapped = 0;
     };
-    bool multilineInfo(View& view, std::string_view id, MultilineInfo& out, bool withLineStarts = false);
+    bool textAreaInfo(View& view, std::string_view id, TextAreaInfo& out, bool withLineStarts = false);
 
     // The field's measure function as layout calls it (ui/Layout.h's questions), for consistency checks.
-    Size multilineMeasure(View& view, std::string_view id, float availW, MeasureMode wMode);
+    Size textAreaMeasure(View& view, std::string_view id, float availW, MeasureMode wMode);
 }

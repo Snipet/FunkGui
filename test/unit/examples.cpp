@@ -14,12 +14,14 @@
 // example also takes a dropped picture and refuses a missing one (images.drop.*), and its assets are found in
 // examples/images/assets beside this source (its own path, __FILE__) (the animation example's GIF too); the fonts,
 // controls and animation examples' faces likewise in fonts/.
+// The ui examples (controls, animation, flexbox, the Notes view) rebuild with no deep copy (<name>.deep_copies_per_build).
 // Each example's frame at rest, theme 0, dpi 1, is written to examples-<name>.png in the sandbox: the pictures in
 // examples/pictures/.
 // The Notes application (examples/app, several files) is also driven through a whole session on an in-memory model
-// with a stub Shell (app.*): create, type, tag, search, the arrows, delete through its dialog, a row's context menu,
-// save/open through the scripted file dialogs, drops, copy, export, two Views over one model, the close veto, the
-// sliding sidebar, the narrow layout, 10,000 notes (its rebuild time is a note) and nothing built or drawn while idle;
+// with a stub Shell (app.*): create, type, the body's per-note caret and undo (one textArea with a documentKey), tag,
+// search, the arrows, delete through its dialog, a row's context menu, save/open through the scripted file dialogs,
+// drops, copy, export, two Views over one model (the title and the body), the close veto, the sliding sidebar, the
+// narrow layout, 10,000 notes (its rebuild time is a note) and nothing built or drawn while idle;
 // it writes examples-app-{dialog,window,narrow,narrow-editor,10k,light}.png.
 
 #define FUNKGUI_EXAMPLES_NO_MAIN
@@ -227,6 +229,24 @@ int main(int argc, char** argv)
                 }
             }
 
+        // ---- The ui examples build without deep copies (Element::deepCopies; idioms that move) ------------------
+        if (name == "controls" || name == "animation" || name == "flexbox" || name == "app")
+        {
+            const std::unique_ptr<funkgui::Panel> panel = ex.make();
+            funkgui::HeadlessHost host(*panel, 0, 1.0f);
+            run(host, ex.animated);
+            auto* view = dynamic_cast<funkgui::ui::View*>(panel.get());
+            const uint64_t c0 = funkgui::ui::Element::deepCopies(), b0 = view != nullptr ? view->stats().builds : 0;
+            for (int i = 0; i < 3 && view != nullptr; ++i)
+            {
+                view->invalidate();
+                view->flush();
+                host.draw();
+            }
+            P.eq(name + ".rebuilt", view != nullptr && view->stats().builds >= b0 + 3, 1);
+            P.eq(name + ".deep_copies_per_build", static_cast<int64_t>(funkgui::ui::Element::deepCopies() - c0), 0);
+        }
+
         // ---- After input ------------------------------------------------------------------------------------------
         const std::unique_ptr<funkgui::Panel> panel = ex.make();
         funkgui::HeadlessHost host(*panel, 0, 2.0f);
@@ -302,9 +322,38 @@ int main(int argc, char** argv)
         P.eq("app.new.title_typed", m.find(id)->title == "Shopping list", 1);
         host.keys("return");
         host.tick(2);
-        P.eq("app.new.body_focused", app.isFocused(NotesView::bodyId(id)), 1);
+        P.eq("app.new.body_focused", app.isFocused(notes::kBodyId), 1);
         host.keys("m,i,l,k,space,a,n,d,space,e,g,g,s");
         P.eq("app.new.body_typed", m.find(id)->body == "milk and eggs", 1);
+
+        // One body field, a document per note (documentKey): another note starts fresh, and coming back finds the
+        // caret and the undo history as they were left; undo and redo there leave the model as it was.
+        {
+            ui::TextAreaInfo info;
+            const uint64_t other = byTitle("Welcome to Notes")->id;
+            app.select(other);
+            app.flush();
+            P.eq("app.body.other_note", ui::textAreaInfo(app, notes::kBodyId, info) && info.text == m.find(other)->body
+                                            && info.undoSteps == 0 && info.caret == 0, 1);
+            app.select(id);
+            app.flush();
+            P.eq("app.body.back_kept", ui::textAreaInfo(app, notes::kBodyId, info) && info.text == "milk and eggs"
+                                           && info.caret == 13 && info.undoSteps > 0, 1);
+            app.focus(notes::kBodyId);
+            host.tick(2);
+            host.keys("ctrl+z");
+            P.eq("app.body.undo", m.find(id)->body != "milk and eggs", 1);
+            host.keys("ctrl+shift+z");
+            P.eq("app.body.redo", m.find(id)->body == "milk and eggs", 1);
+            app.select(other);
+            app.focus(notes::kBodyId);
+            host.tick(2);
+            host.keys("ctrl+z");
+            P.eq("app.body.no_undo_across_notes", m.find(other)->body.rfind("This is a small", 0) == 0, 1);
+            app.select(id);
+            app.focus(notes::kBodyId);
+            host.tick(2);
+        }
         host.tick(1);
         P.eq("app.new.title_shows_unsaved", app.shell.title.rfind("\xE2\x80\xA2 ", 0) == 0, 1);
 
@@ -437,6 +486,22 @@ int main(int argc, char** argv)
             for (const funkgui::A11yItem& it : h2.accessibility())
                 shown = shown || it.value == "Imported heading!?";
             P.eq("app.window.second_shows_edit", shown, 1);
+            // The body too: typed in the second window, adopted by the main one (a new document there, no undo step);
+            // undone in the second, and the main one follows back.
+            const std::string body = m.find(sel)->body;
+            const funkgui::Rect b2 = second.bounds(notes::kBodyId);
+            h2.click(b2.centreX(), b2.y + 10.0f);
+            h2.keys("ctrl+end,!");
+            P.eq("app.window.body_edit_reaches_model", m.find(sel)->body == body + "!", 1);
+            host.tick(1);
+            ui::TextAreaInfo mainBody;
+            P.eq("app.window.main_body_follows", ui::textAreaInfo(app, notes::kBodyId, mainBody)
+                                                     && mainBody.text == body + "!" && mainBody.undoSteps == 0, 1);
+            h2.keys("ctrl+z");
+            host.tick(1);
+            P.eq("app.window.body_undone", m.find(sel)->body == body
+                                               && ui::textAreaInfo(app, notes::kBodyId, mainBody) && mainBody.text == body,
+                 1);
             h2.settle(600);
             checkFrame(P, "app.window", h2.draw());
             P.eq("app.window.png", h2.writePng("examples-app-window.png", 2), 1);

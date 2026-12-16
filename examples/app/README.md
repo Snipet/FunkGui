@@ -15,7 +15,8 @@ split into files is the way we suggest you split yours.
 
 What it does: a toolbar (new, delete, search, theme, a "..." menu); a sidebar of tags that slides away; a list of notes
 that stays fast at 10,000 (the menu can generate them); an editor with a title, tags (removable badges and a popover
-to add one), an attached picture and the body; a status bar with the counts and the saved state. Keys: Ctrl+N (Cmd+N
+to add one), an attached picture and the body (prose in Inter: `ui::textArea`, which wraps, takes any UTF-8 text and an
+input method's composition); a status bar with the counts and the saved state. Keys: Ctrl+N (Cmd+N
 on a Mac) makes a note, Ctrl+F searches, the arrows move through the list, Delete deletes (it asks), Escape backs out,
 Ctrl+S saves, Ctrl+O opens, Ctrl+E exports. A right click on a row opens its menu; a double click opens the note in a
 window of its own. Drop a `.txt` or `.md` file on the window to import it, or a picture to attach it. Closing with
@@ -41,7 +42,10 @@ note's own window is named after the note and follows its title as it is typed i
 **State lives in two places.** The notes live in the `Model`, which every window shares and which knows nothing about
 windows. What only one window cares about (which note is selected, the search text, which dialog is open, whether the
 sidebar is shown) lives in that View's members. Anything the library keeps for you lives in the View by element id:
-hover, focus, scroll offsets, a text field's caret and undo history. No widget holds a copy of a note.
+hover, focus, scroll offsets, a text field's caret and undo history. The body is one `textArea` element whose
+`documentKey` is the note's id, so it keeps a caret, a scroll position and an undo history per note: switching notes
+and back finds each as it was left, and Ctrl+Z never brings one note's text into another. No widget holds a copy of
+a note.
 
 **`build()` describes the window for the current state**, from scratch, every time something changed. It is plain C++:
 `if` for what is shown (`if (narrow) ... else ...`), loops for lists, small functions that return `Element`s
@@ -62,7 +66,7 @@ shows the model's title and reports edits; it does not keep the title. The same 
 The main window and each one-note window are separate Views. Each registers an observer with the model in its
 constructor, `observer_ = model_.observe([this] { invalidate(); })`, and removes it in its destructor. When either
 edits a note, the model notifies both; each rebuilds at its next tick and shows the new text (a text field adopts a
-value that changed elsewhere). That is the whole mechanism: no messages between windows, no shared widgets.
+value that changed elsewhere; the body takes it as a new document, with no undo step). That is the whole mechanism: no messages between windows, no shared widgets.
 
 Two rules make it safe. Every change to the model happens on the UI thread (the worker below never touches it), so the
 observers run there too. And the model outlives every View: `main()` declares it before the App, so the windows the
@@ -97,9 +101,6 @@ per place and colour (see below).
 
 ## What the library lacks (found while writing this)
 
-- The text area (`ui::textArea`, `TextEditor`) draws in the bundled monospaced face whatever `TextStyle::font` says,
-  takes printable ASCII only (anything else becomes `?`), always draws its own frame, and takes its colours from the
-  window's `Theme`, not the View's tokens. The body is therefore monospaced and framed.
 - A `focus(id)` asked from a handler for an element that the coming rebuild creates is dropped unless something else
   already asked for the rebuild; `NotesView::tagsRow` calls `invalidate()` first.
 - An `SvgPicture` shown in two colours shows the last one, hence one picture per place and colour in `Icons`.

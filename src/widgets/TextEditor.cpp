@@ -2077,6 +2077,7 @@ namespace funkgui
     {
         if (bounds_.isEmpty())
             return;
+        if (options_.frame)
         {
             const Canvas::Scope sc(c, tags::editFrame, false);
             c.rrect(bounds_.x, bounds_.y, bounds_.w, bounds_.h, kRadius, th.ink16.withAlpha(0.0f), kBorder, th.ink16);

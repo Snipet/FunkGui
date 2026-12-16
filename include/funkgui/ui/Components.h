@@ -33,8 +33,9 @@
 //
 // Styles (StyleSheet::defaults(), registered by the first ui::View made; override in global() or a View's sheet,
 // whose rules come later in the cascade: `sheet.rule("button.primary").bg(rgb(0x2563eb))`)
-// - Types: button, checkbox, radio, radiogroup, toggle, slider, progress, textinput, textarea, select, tabs, tabbar,
-//   tab, tabpanel, separator, badge, virtuallist, tooltip, popover, modal (the scrim), dialog.
+// - Types: button, checkbox, radio, radiogroup, toggle, slider, progress, textinput, textarea (TextArea.h), codeeditor
+//   (CodeEditor.h), select, tabs, tabbar, tab, tabpanel, separator, badge, virtuallist, tooltip, popover, modal (the
+//   scrim), dialog.
 // - Parts (classes): button-icon, checkbox-box, checkbox-mark, radio-ring, radio-dot, toggle-track, toggle-thumb,
 //   slider-track, slider-fill, slider-thumb, progress-fill, textinput-field, select-value, select-chevron,
 //   dialog-title, dialog-body, dialog-footer, virtuallist-content, modal-content.
@@ -156,21 +157,8 @@ namespace funkgui::ui
     Element textInput(BuildContext& cx, std::string_view id, const std::string& value,
                       std::function<void(const std::string&)> onChange, TextInputOptions options = {});
 
-    struct TextAreaOptions
-    {
-        TextEditorOptions editor{};                  // font, wrapping, line numbers, … (widgets/TextEditor.h)
-        // Made once, when the editor is: a syntax highlighter (text/Highlighter.h), or none.
-        std::function<std::unique_ptr<text::Highlighter>()> highlighter{};
-        bool tabMovesFocus = false;                  // Tab leaves the editor (else it indents, as a code editor)
-    };
-    // The library's multi-line editor (funkgui::TextEditor) inside a View: a canvas() element (type `textarea`, id
-    // `id`) that keeps the editor in cx.state(id), forwards the pointer, the wheel, the keys and the focus to it, and
-    // draws it. The editor's own keys, undo, clipboard and highlighting apply (TextEditor.h). value is adopted when it
-    // differs from the editor's text (one undoable step); onChange gets the text after each edit. No input-method
-    // composition (TextEditor has none). textAreaEditor() reaches the editor itself (nullptr before the first build).
-    Element textArea(BuildContext& cx, std::string_view id, const std::string& value,
-                     std::function<void(const std::string&)> onChange, TextAreaOptions options = {});
-    TextEditor* textAreaEditor(BuildContext& cx, std::string_view id);
+    // The multi-line fields have headers of their own (both in ui/Ui.h): ui/TextArea.h's textArea for prose (any
+    // face, UTF-8, wrapping) and ui/CodeEditor.h's codeEditor, the monospaced code editor (funkgui::TextEditor).
 
     // ---- menus ---------------------------------------------------------------------------------------------------
     // A dropdown (type `select`, role comboBox) showing options[value]. A click, Enter, Space or the a11y showMenu opens
