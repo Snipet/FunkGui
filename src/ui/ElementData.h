@@ -115,6 +115,7 @@ namespace funkgui::ui::detail
         A11yRole    role = A11yRole::staticText;
         std::string label, a11yValue;
         std::function<std::string()> a11yValueFn;   // FIX-UI-C: asked for only by View::accessibility()
+        bool        a11yReadOnly = false;           // FIX-UI-D: A11yItem::readOnly
         bool        hasRange = false;
         double      v = 0.0, lo = 0.0, hi = 1.0, step = 0.0;
         // content

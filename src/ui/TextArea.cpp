@@ -1963,6 +1963,7 @@ namespace funkgui::ui
             e.focusable();
         else
             e.textInput();
+        e.a11yReadOnly(ctl.opt.readOnly);            // FIX-UI-D (REVIEW-E F7): announced as not editable
         e.label(!ctl.opt.label.empty() ? ctl.opt.label : ctl.opt.placeholder);
         e.a11yValueFn([cp] { return cp->doc().text; });   // read when accessibility asks, not copied per build
         e.measure([cp](float availW, MeasureMode mode) { return cp->measure(availW, mode); });

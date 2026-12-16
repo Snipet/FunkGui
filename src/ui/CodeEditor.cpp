@@ -104,22 +104,6 @@ namespace funkgui::ui
             return th;
         }
 
-        // FIX-TEXT (REVIEW-E F9): the editor's box is the element's content box (what the paint callback is given),
-        // from its border box and computed style as the layout makes it (border, then padding against the width).
-        Rect contentBox(const View& v, std::string_view id, const Rect& b)
-        {
-            const Style* s = v.computedStyle(id);
-            if (s == nullptr)
-                return b;
-            const Edges<float>& bw = s->layout.border;
-            const Edges<Length>& pd = s->layout.padding;
-            const float l = bw.left + std::max(0.0f, pd.left.resolve(b.w, 0.0f));
-            const float r = bw.right + std::max(0.0f, pd.right.resolve(b.w, 0.0f));
-            const float t = bw.top + std::max(0.0f, pd.top.resolve(b.w, 0.0f));
-            const float bo = bw.bottom + std::max(0.0f, pd.bottom.resolve(b.w, 0.0f));
-            return { b.x + l, b.y + t, std::max(0.0f, b.w - l - r), std::max(0.0f, b.h - t - bo) };
-        }
-
         // The editor's box from the View's current layout (a build, an event, a tick: never draw()), and a layout
         // again when the fonts changed (F4).
         void syncEditor(CodeEditorState& st, const View& v, std::string_view id, const Rect& border)
@@ -131,7 +115,9 @@ namespace funkgui::ui
             }
             if (!(border.w > 0.0f))
                 return;
-            const Rect cb = contentBox(v, id, border);
+            // FIX-TEXT (REVIEW-E F9), FIX-UI-D: the element's content box as the layout resolved it (what the paint
+            // callback is given), exactly
+            const Rect cb = v.contentBounds(id);
             if (!sameRect(cb, st.ed->bounds()))
                 st.ed->setBounds(cb);
         }
@@ -284,6 +270,7 @@ namespace funkgui::ui
         e.id(id).type("codeeditor").textInput().cursor(Cursor::text).role(a11yrole::editableText);
         e.a11yValueFn([sp] { return sp->value; });   // read when accessibility asks, not copied per build
         const TextEditorOptions& eo = ed->options();
+        e.a11yReadOnly(eo.readOnly);                 // FIX-UI-D (REVIEW-E F7): announced as not editable
         const bool blinks = focused && eo.blinkCaret && eo.blinkPeriod > 0.0f && std::isfinite(eo.blinkPeriod);
         if (blinks)
             e.animate(eo.blinkPeriod * 0.5f, st.blinkOrigin);

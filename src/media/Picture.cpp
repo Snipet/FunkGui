@@ -395,6 +395,50 @@ namespace funkgui::media
         }
 
         bool sameCol(const Col& a, const Col& b) noexcept { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
+
+        // FIX-UI-D: SvgPicture::pinVariant's table, (id, pins); never destroyed (a View may unpin at exit).
+        std::vector<std::pair<uint32_t, uint32_t>>& variantPins()
+        {
+            static auto* t = new std::vector<std::pair<uint32_t, uint32_t>>();
+            return *t;
+        }
+
+        bool pinned(uint32_t id) noexcept
+        {
+            for (const auto& p : variantPins())
+                if (p.first == id)
+                    return true;
+            return false;
+        }
+    }
+
+    void SvgPicture::pinVariant(uint32_t id)
+    {
+        if (id == 0)
+            return;
+        auto& t = variantPins();
+        for (auto& p : t)
+            if (p.first == id)
+            {
+                ++p.second;
+                return;
+            }
+        t.push_back({ id, 1u });
+    }
+
+    void SvgPicture::unpinVariant(uint32_t id) noexcept
+    {
+        auto& t = variantPins();
+        for (size_t i = 0; i < t.size(); ++i)
+            if (t[i].first == id)
+            {
+                if (--t[i].second == 0)
+                {
+                    t[i] = t.back();
+                    t.pop_back();
+                }
+                return;
+            }
     }
 
     uint32_t SvgPicture::idFor(float logicalW, float logicalH, float dpi, const Col* tint, Tint mode)
@@ -414,12 +458,13 @@ namespace funkgui::media
                 v.pass = pass_;
                 return v.id;
             }
-        // trim to make room: the least recently used variants not pinned by this pass
+        // trim to make room: the least recently used variants not pinned by this pass nor by a consumer (FIX-UI-D)
         while (variants_.size() >= static_cast<size_t>(kMaxVariants))
         {
             size_t victim = variants_.size();
             for (size_t i = 0; i < variants_.size(); ++i)
-                if (variants_[i].pass != pass_ && (victim == variants_.size() || variants_[i].used < variants_[victim].used))
+                if (variants_[i].pass != pass_ && (victim == variants_.size() || variants_[i].used < variants_[victim].used)
+                    && !pinned(variants_[i].id))
                     victim = i;
             if (victim == variants_.size())
                 break;                                   // all pinned: grow past the bound for now

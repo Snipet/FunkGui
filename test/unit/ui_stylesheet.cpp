@@ -48,10 +48,16 @@ int main(int argc, char** argv)
     HeadlessHost host(v, 0, 1.0f);
 
     // A rule `selector { margin-top: 7 }` in the View's sheet alone: which of `ids` it reaches.
-    const auto reaches = [&](const char* selector, std::initializer_list<const char*> ids)
+    // FIX-UI-D (REVIEW-F #7): `paint` sets a background instead, for the :hover rows: a margin under :hover moves the
+    // hovered boxes from under the pointer, and the View now hit-tests the hover again after such a layout.
+    const auto reaches = [&](const char* selector, std::initializer_list<const char*> ids, bool paint = false)
     {
+        const Col mark{ 1, 2, 3, 255 };
         v.styleSheet().clear();
-        v.styleSheet().rule(selector).mt(7);
+        if (paint)
+            v.styleSheet().rule(selector).bg(mark);
+        else
+            v.styleSheet().rule(selector).mt(7);
         host.tick(1);
         const char* all[] = { "root", "list", "i1", "i2", "i3", "i4", "side", "b1", "deep", "deeper", "t" };
         for (const char* id : all)
@@ -59,7 +65,9 @@ int main(int argc, char** argv)
             bool want = false;
             for (const char* w : ids)
                 want = want || std::string(w) == id;
-            const bool got = v.computedStyle(id)->layout.margin.top == Length(7);
+            const Col bg = v.computedStyle(id)->visual.background;
+            const bool got = paint ? (bg.r == mark.r && bg.g == mark.g && bg.b == mark.b && bg.a == mark.a)
+                                   : v.computedStyle(id)->layout.margin.top == Length(7);
             if (got != want)
             {
                 std::printf("NOTE     %s: %s %s\n", selector, id, got ? "matched, not expected" : "expected, not matched");
@@ -101,8 +109,8 @@ int main(int argc, char** argv)
     P.eq("sel.focus_visible", reaches("#b1:focus-visible", { "b1" }), 1);
     v.blur();
     host.move(5, 5);
-    P.eq("sel.hover_chain", reaches("div:hover", { "root", "list", "i1" }), 1);
-    P.eq("sel.hover_descendant", reaches(".list:hover .item", { "i1", "i2", "i3", "i4" }), 1);
+    P.eq("sel.hover_chain", reaches("div:hover", { "root", "list", "i1" }, true), 1);
+    P.eq("sel.hover_descendant", reaches(".list:hover .item", { "i1", "i2", "i3", "i4" }, true), 1);
     v.styleSheet().clear();                          // the rules above moved the items: back to the plain layout
     host.tick(1);
     host.press(5, 15);

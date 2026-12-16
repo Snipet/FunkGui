@@ -357,6 +357,16 @@ namespace funkgui::ui
         std::vector<uint32_t> chainOld, chainNew, focusStops, tabScratch;
         std::vector<uint32_t> mediaNodes;            // image (animated) and svg nodes
         std::vector<const void*> mediaSeen;
+        // FIX-UI-D
+        bool     staleTree = false;                  // invalidate() came from outside the View's own dispatch, build
+                                                     // or refresh (a timer, another window): until the rebuild, no
+                                                     // callback stored on an element of this tree runs
+        bool     dirtyLayout = false;                // fonts::generation() moved since the last layout (#4)
+        uint64_t layoutFonts = 0;                    // fonts::generation() at the last layout
+        bool     hoverStaleLayout = false;           // a layout or paint-geometry restyle moved content (#7)
+        int      focusDepth = 0;                     // setFocus() runs its handlers: focus commands wait (#5)
+        std::vector<std::pair<uint32_t, uint32_t>> svgPins;   // (variant id, nodes showing it): pinned (#2, #6)
+        std::unordered_map<uint64_t, std::string> a11yValues; // a11yValueFn's last answer by identity (#1)
         Style    rootBase{};
         uint32_t focusOutlineNode = kNone;           // draw(): the focused node, whose outline paints after its layer                         // what the root inherits from
 
@@ -394,6 +404,9 @@ namespace funkgui::ui
         void     growUp(uint32_t i);                 // ancestors' sub grown by i's
         void     syncMedia();                        // every media node's id (svg rasters for its box and tint)
         void     syncMediaNode(uint32_t i);
+        void     pinSvg(uint32_t oldId, uint32_t newId);   // FIX-UI-D: svgPins follow a node's variant
+        void     unpinAllSvg();
+        const Col* svgTint(uint32_t i) const;        // FIX-UI-D (#6): the tint its raster is made with
         bool     styleNode(uint32_t i, bool afterBuild);   // the cascade for one node; true when its layout changed
         void     restyleSome();                      // the queued nodes, and what depends on them
         void     queueChain(uint32_t from);          // from and its ancestors into styleQueue

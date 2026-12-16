@@ -140,7 +140,10 @@ namespace funkgui::ui
         Rule&  rule(std::string_view selectors, RuleFn fn);
         // Removes every rule of the group (and their selector errors); the sheet's revision moves when there was one.
         // A removed rule stays allocated as an inert object (a Rule& kept from it stays valid and does nothing) until
-        // the sheet's clear().
+        // the sheet's next rule(): FIX-UI-D (REVIEW-F #8), a removed rule's slot serves the next rule the sheet adds
+        // (any group's, or none), so re-registering a group (clear(), then rule()) any number of times keeps the
+        // sheet's memory and the cost of a clear() to its live rules; a Rule& kept from a removed rule then names
+        // that later rule. Keep Rule& only for rules not removed.
         void   clear();
         size_t size() const;                         // rules in the group now
 
@@ -162,7 +165,7 @@ namespace funkgui::ui
         StyleSheet& operator=(const StyleSheet&) = delete;
 
         // A rule for a selector list; chain Styled's setters on the result. The reference stays valid for the sheet's
-        // life (until clear()).
+        // life (until clear()), or, for a rule of a group, until the group is cleared (RuleGroup::clear()).
         // Refused while a ui::View's build() runs on this thread (it would add a rule each build): the call returns a
         // scratch rule that belongs to no sheet, and the View counts it (ViewStats::refusedRules). Add rules before
         // attaching, in onAttach() or update(), or keep them in a group().

@@ -51,7 +51,9 @@ namespace funkgui::ui::detail
         std::vector<Compound> parts;                 // left to right
         std::vector<uint8_t>  child;                 // child[i]: parts[i] and parts[i + 1] joined by '>' (else ' ')
         uint32_t              specificity = 0;       // ids << 20 | (classes + pseudo-classes) << 10 | types
-        uint32_t              rule = 0;              // the rule's index in its sheet (source order)
+        uint32_t              rule = 0;              // the rule's slot in its sheet (SheetState::rules)
+        uint32_t              order = 0;             // FIX-UI-D (#8): the rule's source order among the sheet's live
+                                                     // rules (the cascade's tie-break; a reused slot keeps no order)
     };
 
     // Parses a selector list; false with `why` and `at` on an error.
@@ -112,6 +114,14 @@ namespace funkgui::ui::detail
         uint64_t                 tokenSeen = 0;      // the tokens' own revision when last looked at
         uint64_t                 tokenRev = nextRevision();   // FIX-UI-B (#7): the sheet's own token revision
 
+        // FIX-UI-D (#8): a cleared group's slots are reused by later rules (the deque does not grow with each
+        // re-registration), and each rule's parsed selectors are kept, so reindex() parses nothing again.
+        std::vector<uint64_t>              seq;      // per slot: when its rule was added (source order)
+        std::vector<std::vector<Selector>> parsed;   // per slot: its selectors (empty: removed or invalid)
+        std::vector<uint32_t>              freeSlots;
+        uint64_t                           nextSeq = 1;
+        uint32_t                           nextOrder = 0;   // the order the next rule gets
+
         void touch() noexcept { rulesRevision = nextRevision(); }
         // Moves whenever the tokens' revision differs from the one last seen (backwards too: an assignment of an older
         // Tokens), so a View notices every token change made through tokens().
@@ -124,6 +134,6 @@ namespace funkgui::ui::detail
             }
             return tokenRev;
         }
-        void reindex();                              // the index again from the rules not removed
+        void reindex();                              // the index again from the rules not removed (source order)
     };
 }

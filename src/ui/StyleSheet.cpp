@@ -5,6 +5,7 @@
 
 #include <funkgui/ui/StyleSheet.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 
@@ -636,20 +637,43 @@ namespace funkgui::ui
             return scratch;
         }
         auto& st = *state_;
-        const uint32_t index = static_cast<uint32_t>(st.rules.size());
-        st.rules.emplace_back(&st, std::string(selectors), std::move(fn));
-        Rule& r = st.rules.back();
+        // FIX-UI-D (#8): a slot a cleared group left, else a new one
+        uint32_t index;
+        if (!st.freeSlots.empty())
+        {
+            index = st.freeSlots.back();
+            st.freeSlots.pop_back();
+            Rule& old = st.rules[index];
+            old.style_ = Style();
+            old.fn_ = std::move(fn);
+            old.text_.assign(selectors.data(), selectors.size());
+            old.valid_ = false;
+            old.removed_ = false;
+        }
+        else
+        {
+            index = static_cast<uint32_t>(st.rules.size());
+            st.rules.emplace_back(&st, std::string(selectors), std::move(fn));
+            st.seq.push_back(0);
+            st.parsed.emplace_back();
+        }
+        Rule& r = st.rules[index];
         r.group_ = group;
+        st.seq[index] = st.nextSeq++;
+        st.parsed[index].clear();
         std::vector<detail::Selector> parsed;
         std::string why;
         size_t at = 0;
         if (detail::parseSelectors(selectors, parsed, why, at))
         {
             r.valid_ = true;
-            for (auto& s : parsed)
+            const uint32_t order = st.nextOrder++;
+            for (auto& sel : parsed)
             {
-                s.rule = index;
-                st.index.add(std::move(s));
+                sel.rule = index;
+                sel.order = order;
+                st.parsed[index].push_back(sel);
+                st.index.add(std::move(sel));
             }
         }
         else
@@ -667,24 +691,30 @@ namespace funkgui::ui
         return r;
     }
 
+    // FIX-UI-D (#8): from the kept parsed selectors, in source order (the order each live rule was added), the orders
+    // dense again.
     void detail::SheetState::reindex()
     {
         index.clear();
-        std::vector<detail::Selector> parsed;
-        std::string why;
+        std::vector<uint32_t> live;
+        live.reserve(rules.size());
         for (size_t i = 0; i < rules.size(); ++i)
+            if (!rules[i].removed_ && rules[i].valid_)
+                live.push_back(static_cast<uint32_t>(i));
+        std::sort(live.begin(), live.end(), [this](uint32_t a, uint32_t b) { return seq[a] < seq[b]; });
+        uint32_t order = 0;
+        for (uint32_t i : live)
         {
-            const Rule& r = rules[i];
-            if (r.removed_ || !r.valid_)
-                continue;
-            size_t at = 0;
-            if (detail::parseSelectors(r.text_, parsed, why, at))
-                for (auto& sel : parsed)
-                {
-                    sel.rule = static_cast<uint32_t>(i);
-                    index.add(std::move(sel));
-                }
+            for (const detail::Selector& p : parsed[i])
+            {
+                detail::Selector sel = p;
+                sel.rule = i;
+                sel.order = order;
+                index.add(std::move(sel));
+            }
+            ++order;
         }
+        nextOrder = order;
     }
 
     // ---- RuleGroup ----------------------------------------------------------------------------------------------------
@@ -701,14 +731,21 @@ namespace funkgui::ui
     {
         auto& st = sheet_->state();
         bool any = false;
-        for (Rule& r : st.rules)
+        for (size_t i = 0; i < st.rules.size(); ++i)
+        {
+            Rule& r = st.rules[i];
             if (r.group_ == hash_ && !r.removed_)
             {
+                // FIX-UI-D (#8): inert, and its slot (memory, parsed selectors) free for the sheet's next rule
                 r.removed_ = true;
                 r.style_ = Style();
                 r.fn_ = nullptr;
+                std::string().swap(r.text_);
+                st.parsed[i].clear();
+                st.freeSlots.push_back(static_cast<uint32_t>(i));
                 any = true;
             }
+        }
         if (!any)
             return;
         std::vector<std::string> kept;              // the errors of the rules that remain
@@ -761,6 +798,10 @@ namespace funkgui::ui
         st.rules.clear();
         st.index.clear();
         st.errors.clear();
+        st.seq.clear();                              // FIX-UI-D (#8)
+        st.parsed.clear();
+        st.freeSlots.clear();
+        st.nextOrder = 0;
         st.tokens.clear();
         st.touch();
     }

@@ -288,6 +288,9 @@ namespace funkgui::ui
         // draw. It lives in the tree like a handler (until the next rebuild) and must only read: it may not change the
         // View or the application's model. Set, it is the value (a11yValue() is ignored).
         FUNKGUI_UI_FLUENT(Element, a11yValueFn, (std::function<std::string()> fn), (std::move(fn)));
+        // FIX-UI-D (REVIEW-E F7): listed with A11yItem::readOnly (an editable role that cannot be edited now: a read-only
+        // text field or editor). A text() without a role is read-only whatever this says.
+        FUNKGUI_UI_FLUENT(Element, a11yReadOnly, (bool on = true), (on));
         FUNKGUI_UI_FLUENT(Element, a11yRange, (double v, double lo, double hi, double step = 0.0), (v, lo, hi, step));   // A11yItem's value interface
 
         // ---- UI-COMPONENTS: tooltips, enter transitions, animation ----------------------------------------------------
