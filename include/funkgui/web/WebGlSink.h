@@ -59,7 +59,9 @@
 // draw call at its place (drawSteps), with FunkGui's gradient program as GLSL ES 3.00 text generated from
 // shaders/vs_custom.sc and fs_gradient.sc (<funkgui/shaders/ui.es300.h> vs_custom_es300, fs_gradient_es300), the same
 // uniforms (canvas/Expand.h gradientShading) and scissor (gradientPixels) as BgfxSink, no texture. A frame of gradient
-// draws alone is `submitted`; lastVertexCount() counts their vertices too.
+// draws alone is `submitted`; lastVertexCount() counts their vertices too. The gradient program is optional: when it
+// does not compile or link, the sink is still ok() and draws every frame, each gradient draw drawing nothing and
+// counted (gradientsNotDrawn()), and gradientError() says why.
 //
 // Text runs (v0.29.0, Canvas::text in a loaded face; canvas/PrimList.h TextRun): drawn as on the native sink: each
 // run's glyphs are the text primitives canvas/Expand.h glyphPrim makes, after the gradient draws' vertices in the one
@@ -67,7 +69,8 @@
 // clamped, no mips; brought up to date with fonts::syncAtlas at each submit(): made again when the atlas grew or was
 // rebuilt, else the rectangle that changed uploaded with texSubImage2D; deleted with the sink and with a lost
 // context), in funkgui::coalesceText's order, one draw call per text step. A run of another atlas generation draws
-// nothing. A frame of text runs alone is `submitted`; lastVertexCount() counts their vertices too.
+// nothing, and is counted (staleTextRuns(); text/Fonts.h generation() tells a host to record it again). A frame of
+// text runs alone is `submitted`; lastVertexCount() counts their vertices too.
 //
 // This header is plain C++ (it compiles on every host); the class is defined only in FunkGui::web. Main thread only.
 // No pacing, no input and no canvas sizing policy here: those are the web host's.
@@ -130,6 +133,17 @@ namespace funkgui
         uint32_t restoreCount() const noexcept { return restores_; }
         uint32_t lastVertexCount() const noexcept { return lastVertices_; }
 
+        // v0.29.0: what the sink could not draw, over its life. gradientError: why the gradient program is missing
+        // ("" when it was built; the sink is ok() either way). gradientsNotDrawn: gradient draws that drew nothing for
+        // want of it. staleTextRuns: text runs drawn as nothing because their atlas generation was not the atlas's.
+        const char* gradientError() const noexcept { return gradientError_.c_str(); }
+        uint32_t gradientsNotDrawn() const noexcept { return gradientsNotDrawn_; }
+        uint32_t staleTextRuns() const noexcept { return staleTextRuns_; }
+
+        // For tests: sinks built (or rebuilt after a restore) from now on give the gradient program a fragment shader
+        // that does not compile, as a browser that refused it would; false stops. Main thread.
+        static void refuseGradientProgramForTesting(bool on) noexcept;
+
         // For tests: the drawing buffer as an Image (canvas/SoftRaster.h: RGBA8 rows from the top-left; alpha is 255,
         // the canvas is opaque) at the size of the last submit(). Call it in the task that called submit(): the
         // browser clears an unpreserved drawing buffer once it has presented it. An Image with w == 0 when nothing was
@@ -176,6 +190,9 @@ namespace funkgui
         uint32_t gradientVertexArray_ = 0;
         int      uGradViewSize_ = -1, uGradRect_ = -1, uGradRadii_ = -1, uGradGeom_ = -1, uGradParams_ = -1,
                  uGradRange_ = -1, uGradPos_ = -1, uGradCol_ = -1;
+        std::string gradientError_;                  // v0.29.0: why gradientProgram_ is 0 ("" when built)
+        uint32_t gradientsNotDrawn_ = 0;
+        uint32_t staleTextRuns_ = 0;
         // v0.29.0: the dynamic glyph atlas's texture (0 = none yet), what it holds, and the GPU plan.
         uint32_t textTexture_ = 0;
         fonts::AtlasUpload textUpload_;

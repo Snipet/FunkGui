@@ -5,6 +5,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <atomic>
 #include <cstdint>
 
 // The GPU half of the dynamic glyph atlas (v0.29.0; TextGpu.h). Never destroyed (as ImageGpu.cpp's state): a plug-in is
@@ -22,6 +23,8 @@ namespace funkgui::fonts::gpu
             bgfx::TextureHandle texture = BGFX_INVALID_HANDLE;
             int side = 0;
         };
+
+        std::atomic<bool> gRefuse{ false };          // v0.29.0: refuseForTesting
 
         State& state()
         {
@@ -44,7 +47,7 @@ namespace funkgui::fonts::gpu
         State& st = state();
         generation = 0;
         side = 0;
-        if (!BgfxContext::get().valid())
+        if (!BgfxContext::get().valid() || gRefuse.load(std::memory_order_relaxed))
             return BGFX_INVALID_HANDLE;
         AtlasUpload& u = st.upload;
         if (syncAtlas(u))
@@ -73,4 +76,6 @@ namespace funkgui::fonts::gpu
     }
 
     void releaseGpu() { drop(state()); }
+
+    void refuseForTesting(bool on) noexcept { gRefuse.store(on, std::memory_order_relaxed); }
 }

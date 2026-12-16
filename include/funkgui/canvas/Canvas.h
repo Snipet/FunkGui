@@ -218,6 +218,25 @@ namespace funkgui
         void shadow(const Rect& box, float rTL, float rTR, float rBR, float rBL, float dx, float dy, float blur,
                     float spread, Col colour);
 
+        // ---- v0.29.0 addition: values that are not finite (the recorder as the last line of defence) ----------------
+        // No call records a primitive, a side draw or a glyph with a coordinate, size or varying that is not finite,
+        // and none hands a sink a clip that is not. A call with finite arguments that records only finite numbers
+        // records exactly what it always did, bit for bit. Otherwise the call records nothing at all (a composite
+        // call such as polyline, areaStrip, dotted, disc, the curves, hairlines or shadow: none of its pieces) and
+        // counts one in PrimList::rejected (rejected() here), when
+        // - a coordinate, size, radius, width, softness, the text's px, tracking or weight, a curve's angle or
+        //   tolerance, a shader draw's parameter, a polyline or area point is NaN or infinite; or
+        // - what it would record is not finite although its arguments are (a float overflow near FLT_MAX: a quad's
+        //   edge x + w; text whose px is 0, whose feather 1 / px is infinite).
+        // Kept as they were, because they are stated above and record finite numbers: image()'s and gradient()'s
+        // radius and opacity and image()'s uv, gradient()'s sanitised geometry, shadow()'s radii, area()'s stroke
+        // width that is NaN (no stroke). A text call that is refused still counts the codepoints it found missing.
+        // pushClip() of a rectangle that is not finite (or whose right or bottom edge overflows) pushes an empty clip
+        // (everything until its popClip is dropped, as a NaN clip always did) and counts one. begin() takes a dpi or a
+        // textGamma that is not finite as 1. Finite but huge values (1e30) are recorded: every sink bounds its work by
+        // the frame, never by a primitive (SoftRaster's loops run over the frame's samples only).
+        uint32_t rejected() const noexcept;            // this frame's refused calls (PrimList::rejected)
+
     protected:
         // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind (K3 #16): the HR
         // primitives (Canvas.cpp, G3) and the new ones (CanvasShapes.cpp, G4) both append through it.
@@ -230,6 +249,22 @@ namespace funkgui
 
         // v0.29.0: Canvas::text for a style whose font is not 0 (src/canvas/CanvasText.cpp).
         void textRun(const char* utf8, float x, float yTop, const TextStyle&, Col, Align);
+
+        // v0.29.0: one public record call, outermost only (a call made by another, such as rrect by dotted, belongs to
+        // it): at its end, when reject() was called during it or a primitive it recorded is not finite, every
+        // primitive it recorded is removed and PrimList::rejected counts one.
+        struct Call
+        {
+            explicit Call(Canvas&) noexcept;
+            ~Call();
+            Call(const Call&) = delete;
+            Call& operator=(const Call&) = delete;
+
+            Canvas&     c;
+            std::size_t first;                         // list_.prims.size() when the outermost call began
+            bool        outer;
+        };
+        void reject() noexcept;                        // inside a Call: refuse it whole; outside: count one
 
         // Private state: completed by the implementing card (G3); not part of the frozen API.
         const FontAtlasSdf& atlas_;
@@ -246,5 +281,9 @@ namespace funkgui
         };
         std::array<Clip, kMaxClips> clips_{};
         int clipDepth_ = 0;
+
+        int  callDepth_ = 0;                           // v0.29.0: open Calls
+        bool refused_ = false;                         // v0.29.0: reject() inside the outermost open Call
+
     };
 }

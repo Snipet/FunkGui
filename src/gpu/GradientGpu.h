@@ -29,4 +29,9 @@ namespace funkgui::gradients::gpu
     // Destroys the program, its shaders and uniforms. Called by BgfxContext::destroyResources() while bgfx is still up;
     // the program is built again at the first gradient draw after bgfx starts again.
     void releaseGpu();
+
+    // v0.29.0: for tests (BgfxSink::setTestRefusals): program() answers invalid while set, as when bgfx refused it.
+    void refuseForTesting(bool on) noexcept;
+    // Whether the program exists and is not refused for a test.
+    bool ready() noexcept;
 }

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "Finite.h"
+
 // v0.29.0: gradients (Canvas::gradient, a side draw beside the primitives as image draws are) and box shadows
 // (Canvas::shadow, one soft rrect in the main batch). canvas/Canvas.h states both; canvas/PrimList.h GradientDraw
 // has the colour rule.
@@ -12,11 +14,6 @@ namespace funkgui
 {
     namespace
     {
-        bool finite(const Rect& r) noexcept
-        {
-            return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h);
-        }
-
         // canvas/Gradient.h's sanitising: false when there is nothing to draw.
         bool sanitise(const Gradient& in, Gradient& g) noexcept
         {
@@ -105,7 +102,12 @@ namespace funkgui
 
     void Canvas::gradient(const Rect& r, const Gradient& g, float rTL, float rTR, float rBR, float rBL, float opacity)
     {
-        if (!finite(r) || r.isEmpty())
+        if (!detail::finiteRect(r))
+        {
+            reject();                                    // v0.29.0: counted (canvas/Canvas.h)
+            return;
+        }
+        if (r.isEmpty())
             return;
         GradientDraw d;
         if (!sanitise(g, d.gradient))
@@ -135,8 +137,13 @@ namespace funkgui
     void Canvas::shadow(const Rect& box, float rTL, float rTR, float rBR, float rBL, float dx, float dy, float blur,
                         float spread, Col colour)
     {
-        if (!finite(box) || !std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(blur)
-            || !std::isfinite(spread) || !(blur >= 0.0f) || colour.a == 0)
+        const Call call(*this);
+        if (!detail::finiteRect(box) || !detail::allFinite(dx, dy, blur, spread))
+        {
+            reject();                                    // v0.29.0: counted (canvas/Canvas.h)
+            return;
+        }
+        if (!(blur >= 0.0f) || colour.a == 0)
             return;
         const float x = box.x - spread + dx, y = box.y - spread + dy;
         const float w = box.w + 2.0f * spread, h = box.h + 2.0f * spread;

@@ -212,6 +212,9 @@ namespace funkgui
         // decrease), and their glyphs, run after run (each run's `first` is the glyphs recorded before it).
         std::vector<TextRun>  textRuns;
         std::vector<RunGlyph> runGlyphs;
+        // v0.29.0: Canvas calls refused because a value was not finite (canvas/Canvas.h, "values that are not
+        // finite"); each recorded nothing. A "rejected N" line in the dump when not 0, after the "images" line.
+        uint32_t rejected = 0;
 
         void clear();                         // empties everything, keeps the vectors' capacity
         // Dump v2 (§3.8); false on a write error. v0.19.0: each shader draw is a line before the "p" line of prims[at]

@@ -3,6 +3,7 @@
 #include <funkgui/text/TextFit.h>
 
 #include "../text/FontsDetail.h"
+#include "Finite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,6 +64,21 @@ namespace funkgui
         r.atlas = fonts::detail::layout(s, x, y, st, glyphs, &countMissing, &list_);
         if (glyphs.size() == first)
             return;                                      // nothing drawn (blank, or every codepoint missing)
+        // v0.29.0: a glyph or a feather that is not finite (an overflow, px 0) refuses the call (canvas/Canvas.h).
+        const float scale = st.px / FontAtlasSdf::kBasePx;
+        const float aa = 1.0f / (list_.info.dpi * 2.0f * static_cast<float>(FontAtlasSdf::kSpread) * scale);
+        bool finite = detail::allFinite(aa, st.weight, list_.info.textGamma);
+        for (std::size_t i = first; i < glyphs.size() && finite; ++i)
+        {
+            const RunGlyph& g = glyphs[i];
+            finite = detail::allFinite(g.x0, g.y0, g.x1, g.y1, g.u0, g.v0, g.u1, g.v1);
+        }
+        if (!finite)
+        {
+            glyphs.resize(first);
+            reject();
+            return;
+        }
 
         // The clip in force: the innermost one that took effect (each is already the intersection of those around it).
         if (clipDepth_ > 0)
@@ -116,7 +132,12 @@ namespace funkgui
             bx1 = std::max(bx1, glyphs[i].x1);
             by1 = std::max(by1, glyphs[i].y1);
         }
-        const float scale = st.px / FontAtlasSdf::kBasePx;
+        if (!detail::allFinite(bx1 - bx0, by1 - by0))
+        {
+            glyphs.resize(first);                        // v0.29.0: bounds that overflow (canvas/Canvas.h)
+            reject();
+            return;
+        }
         r.at = static_cast<uint32_t>(list_.prims.size());
         r.shaderAt = static_cast<uint32_t>(list_.shaders.size());
         r.imageAt = static_cast<uint32_t>(list_.images.size());
@@ -126,7 +147,7 @@ namespace funkgui
         r.font = st.font;
         r.colour = pack(c);
         r.weight = st.weight;
-        r.aa = 1.0f / (list_.info.dpi * 2.0f * static_cast<float>(FontAtlasSdf::kSpread) * scale);
+        r.aa = aa;
         r.gamma = list_.info.textGamma;
         r.bounds = { bx0, by0, bx1 - bx0, by1 - by0 };
         r.live = live_;
