@@ -39,7 +39,9 @@ if(FUNKGUI_WITH_JUCE)
 endif()
 
 # The licences of what every example holds, once, in licences/ beside them: the bundled face's, bgfx's, bx's, bimg's
-# and bgfx.cmake's, and SDL's when FunkGui fetched it (as tools/GalleryDesktop does).
+# and bgfx.cmake's, stb's and nanosvg's (FUNKGUI_LICENCE_FILES: the decoders FunkGui::core compiles in), and SDL's when
+# FunkGui fetched it (as tools/GalleryDesktop does). The fonts example ships Inter, whose OFL (fonts/Inter/LICENSE.txt)
+# its ASSETS copy puts beside the font, in assets/fonts/.
 get_property(_fg_example_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
 list(APPEND _fg_example_licences ${PROJECT_SOURCE_DIR}/fonts/JetBrainsMono-LICENSE.txt)
 set(_fg_example_licence_copy

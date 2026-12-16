@@ -34,7 +34,8 @@ target_include_directories(FunkGuiGalleryApp PRIVATE ${FUNKGUI_GENERATED_DIR})
 funkgui_configure_product(FunkGuiGalleryApp PRODUCT FunkGuiGallery OBJC_PREFIX FunkGuiGallery ENV_PREFIX FUNKGUI_
                           PREFS_FOLDER FunkGui)
 funkgui_compile_shaders(FunkGuiGalleryApp)
-funkgui_add_font(FunkGuiGalleryApp)                  # the OFL and bgfx licences as bundle resources (02 §1.6)
+funkgui_add_font(FunkGuiGalleryApp)                  # the OFL, bgfx's and (v0.29.0) stb's and nanosvg's licences as
+                                                     # bundle resources (02 §1.6)
 _funkgui_internal_target(FunkGuiGalleryApp ${CMAKE_CURRENT_SOURCE_DIR}/GalleryApp.cpp ${_fg_gallery_sections})
 set_property(GLOBAL APPEND PROPERTY FUNKGUI_TOOL_TARGETS FunkGuiGalleryApp)   # built by funkgui_tools
 

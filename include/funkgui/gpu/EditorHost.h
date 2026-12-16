@@ -100,6 +100,29 @@
 //   focus target across bridge syncs (HostServices.h says when it grabs again and when it lets go). On Linux the same
 //   code runs: JUCE moves its own focused-handler pointer and no assistive technology hears of it.
 //
+// Keys (v0.29.0, additive; panel/Input.h, panel/Panel.h):
+// - F1..F12 and Insert reach Panel::key as Key::f1..f12 and Key::insert (with the modifiers held), as every other key
+//   does: key()'s answer is keyPressed()'s, so a Panel that returns false for them (every widget, TextEditor and a
+//   ui::View with no handler that takes them) leaves them to the host exactly as before, when keyPressed() answered
+//   false for them without asking. macOS has no Insert key (JUCE's insertKey is -1 there).
+// - Panel::keyUp: keyPressed() remembers each key it hands the Panel (by JUCE key code). JUCE calls keyStateChanged
+//   when a key is released (false) or pressed (true; on macOS also after a modifier change, which is when a key
+//   released while cmd was held, of which macOS reports no release, is found up); at each, every remembered key that
+//   juce::KeyPress::isKeyCurrentlyDown no longer reports gets one keyUp with the KeyEvent of its last press (key, mods,
+//   ch; repeat false), in the order pressed, and is forgotten. As the desktop hosts do, keyUp gets keys, not typed text: a Key::character without cmd or ctrl (AltGr,
+//   ctrl and alt on Windows and Linux, is text) is remembered but sends no keyUp. A press of a key already remembered
+//   is the system's auto-repeat: its KeyEvent::repeat is true, and it is released once. keyStateChanged returns true
+//   only for a release (false) of a key that sends a keyUp and a press of which the Panel consumed (key() true), and
+//   false otherwise (it always did), so a host (Logic, Live) keeps every key whose press it got.
+//   Focus loss (focusLost), leaving the window (parentHierarchyChanged with no peer) and ~EditorHost forget every
+//   held key and send no keyUp. Keys replayed by UI_KEYS are not remembered (HeadlessHost sends no keyUp either).
+// - Input methods: EditorHost is no juce::TextInputTarget and never calls Panel::wantsTextInput, textInputRect or
+//   textComposition. Text arrives through keyPressed() alone, one Key::character per character the system delivers
+//   (an input method's committed text included, where the platform delivers it as key presses); no composition in
+//   progress reaches the Panel and no candidate window is placed. Becoming a TextInputTarget would change how JUCE
+//   routes every typed character on macOS (through insertTextAtCaret, not keyPressed) for every existing plug-in, so
+//   it is left out; the desktop hosts (desktop/App.h, desktop/DesktopHost.h) serve these calls.
+//
 // Message thread only.
 
 #include <funkgui/canvas/Canvas.h>
@@ -197,12 +220,21 @@ namespace funkgui
         void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;   // F1: Panel::magnify
         bool keyPressed(const juce::KeyPress&) override;   // Panel::key's result: true keeps Logic/Live from eating keys
+        // v0.29.0 ("Keys" above): Panel::keyUp for the held keys JUCE no longer reports down; true only for a release
+        // of a key whose press the Panel consumed. focusLost forgets the held keys and sends no ups.
+        bool keyStateChanged(bool isKeyDown) override;
+        void focusLost(FocusChangeType) override;
         bool isInterestedInFileDrag(const juce::StringArray&) override;
         void filesDropped(const juce::StringArray&, int, int) override;
         // G7b (v0.7.1): Panel::filesDragEnter / filesDragMove / filesDragExit, each followed by a full-rate nudge.
         void fileDragEnter(const juce::StringArray&, int, int) override;
         void fileDragMove(const juce::StringArray&, int, int) override;
         void fileDragExit(const juce::StringArray&) override;
+
+    protected:
+        // v0.29.0: whether JUCE reports the key down, juce::KeyPress::isKeyCurrentlyDown(juceKeyCode). Virtual only so
+        // that a test (fg.editorhost.keys) can hold and release keys without a keyboard; a product never overrides it.
+        virtual bool keyCurrentlyDown(int juceKeyCode) const;
 
     private:
         // FrameClient
@@ -334,6 +366,19 @@ namespace funkgui
 
         // v0.29.0: the dpi of the frame in progress, from step 4 to the end of submitFrame (dpi()); 0 outside one.
         float framingDpi_ = 0.0f;
+
+        // v0.29.0 ("Keys"): each key keyPressed() delivered and JUCE has not yet reported released, in the order
+        // pressed: its JUCE key code, the last KeyEvent sent for it, whether its release reaches Panel::keyUp (not for
+        // typed text) and whether the Panel consumed a press of it. UI_KEYS' replay (replaying_) remembers nothing.
+        struct HeldKey
+        {
+            int      code = 0;
+            KeyEvent ev{};
+            bool     sendsUp = false;
+            bool     consumed = false;
+        };
+        std::vector<HeldKey> heldKeys_;
+        bool replaying_ = false;
 
         // Web Sprint B: the menus, the chooser and their pending callbacks. ~EditorHost lets them go before anything
         // else, and so does an editor that leaves its window (parentHierarchyChanged with no peer).
