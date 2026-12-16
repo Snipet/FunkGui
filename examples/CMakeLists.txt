@@ -133,3 +133,6 @@ funkgui_add_example(custom_shader SHADERS custom_shader/plasma.main.sc)
 funkgui_add_example(styling)
 funkgui_add_example(flexbox)
 funkgui_add_example(stylesheet)
+
+# ---- The package: every example, its assets, the licences and a README.txt, in one folder to download and run -------
+include(${CMAKE_CURRENT_SOURCE_DIR}/Package.cmake)   # funkgui_examples_package (examples/Package.cmake)

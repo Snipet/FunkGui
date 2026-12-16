@@ -13,6 +13,11 @@
 # funkgui-examples-pictures-<platform> (v0.29.0). What no runner shows (a real GPU, a real screen, a person
 # dragging a window's edge) is proven by a person running the artifact.
 #
+# The examples themselves are kept too (v0.29.0), as funkgui-examples-<platform>: every funkgui_example_* executable
+# with the assets it reads, the licences of what it holds and a README.txt, staged by the build's own
+# funkgui_examples_package target (examples/Package.cmake), not here, so the folder is the same wherever it is made
+# and a new example is in it with no edit. One download a platform runs every example on a machine of one's own.
+#
 # The order is for a person waiting on an artifact: the gallery is built and kept first, then the desktop host's own
 # tests (fg.desktop.*) are built and run, then the rest of the preset and all its tests. Each fails the job on every
 # platform. Windows builds what does not need POSIX (FunkGui's gallery probe and six of its older tests do, and are
@@ -492,6 +497,45 @@ jobs:
           path: ${{ runner.temp }}/example-pictures/
           retention-days: 30
           if-no-files-found: ignore
+
+      # every example as a person runs it, staged by the build (examples/Package.cmake: the executables, their assets,
+      # the licences and a README.txt), so a new example is packaged without being listed. Whatever the examples' run
+      # said (one that failed there is still worth downloading), but never an empty package.
+      - name: The examples' package
+        id: examples-package
+        if: ${{ !cancelled() && steps.rest.outcome == 'success' }}
+        env:
+          FG_PLATFORM: ${{ matrix.platform }}
+        run: |
+          cmake --build "$BUILD" --target funkgui_examples_package
+          name="funkgui-examples-$FG_PLATFORM"
+          dir="$BUILD/examples-package/$name"
+          [ -d "$dir" ] || { echo "no $dir: the build named its platform otherwise (FUNKGUI_EXAMPLES_PLATFORM)"; exit 1; }
+          n=0
+          for exe in "$dir"/funkgui_example_*; do [ -f "$exe" ] && n=$((n + 1)); done
+          [ "$n" -gt 0 ] || { echo "no example executable in $dir"; exit 1; }
+          ls -lR "$dir"
+          cat "$dir/README.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "path=$(cygpath -m "$dir")" >> "$GITHUB_OUTPUT"
+          else
+            # as the gallery's: a tar inside the artifact's zip keeps the executable bit
+            out="$RUNNER_TEMP/examples-artifact"
+            mkdir -p "$out"
+            tar -czf "$out/$name.tar.gz" -C "$BUILD/examples-package" "$name"
+            ls -l "$out"
+            echo "path=$out/$name.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the examples
+        if: ${{ !cancelled() && steps.examples-package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.examples-package.outputs.name }}
+          path: ${{ steps.examples-package.outputs.path }}
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Keep the test log
         if: failure()
