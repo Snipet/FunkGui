@@ -135,6 +135,7 @@ namespace funkgui::ui
             role = A11yRole::staticText;
             clearBuffer(label);
             clearBuffer(a11yValue);
+            a11yValueFn = nullptr;
             hasRange = false;
             v = lo = step = 0.0;
             hi = 1.0;
@@ -183,6 +184,7 @@ namespace funkgui::ui
             role = o.role;
             label = o.label;
             a11yValue = o.a11yValue;
+            a11yValueFn = o.a11yValueFn;
             hasRange = o.hasRange;
             v = o.v;
             lo = o.lo;
@@ -513,6 +515,14 @@ namespace funkgui::ui
         return *this;
     }
 
+    Element& Element::on(Slot s, std::function<void(const TickEvent&)> f)
+    {
+        auto& h = mut().h();
+        h.tick = std::move(f);
+        h.mask = h.tick ? (h.mask | bit(s)) : (h.mask & ~bit(s));
+        return *this;
+    }
+
     Element& Element::tooltip(std::string text) &
     {
         mut().tooltip = std::move(text);
@@ -589,6 +599,7 @@ namespace funkgui::ui
 
     Element& Element::label(std::string text) & { mut().label = std::move(text); return *this; }
     Element& Element::a11yValue(std::string text) & { mut().a11yValue = std::move(text); return *this; }
+    Element& Element::a11yValueFn(std::function<std::string()> fn) & { mut().a11yValueFn = std::move(fn); return *this; }
 
     Element& Element::a11yRange(double v, double lo, double hi, double step) &
     {

@@ -97,10 +97,5 @@ clipboard are not in the Shell: they are `HostServices`, which every host (`Head
 the toolbar's sun/moon button sets the machine-wide theme preference (`UiPreferences::setTheme`), every window follows
 it, and each View's `update()` swaps its tokens. Inter (`fonts/Inter/`, copied beside the executable) is the face; when
 the file is missing the bundled face is used. Icons are tiny SVGs that stroke with `currentColor`, one `SvgPicture`
-per place and colour (see below).
+per place and colour (one picture could serve every colour: each `svg()` element gets its own tinted raster).
 
-## What the library lacks (found while writing this)
-
-- A `focus(id)` asked from a handler for an element that the coming rebuild creates is dropped unless something else
-  already asked for the rebuild; `NotesView::tagsRow` calls `invalidate()` first.
-- An `SvgPicture` shown in two colours shows the last one, hence one picture per place and colour in `Icons`.

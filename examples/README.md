@@ -186,8 +186,9 @@ while it is off; a list of 100,000 rows filtered by a search field, of which onl
 context menu on each row; badges, a large button and an update check with an indeterminate then a determinate bar.
 Around them: icon buttons made from SVG text, tooltips, a popover anchored to Share and a confirmation dialog whose
 focus is trapped until Escape or a button closes it. Everything is keyboard-operable (Tab, arrows in groups, Enter and
-Space, Escape). Inter (`fonts/Inter/`, copied beside the executable) is the View's face through the sheet's `font`
-token; without the file it falls back to the bundled face. Look for `checkbox`, `slider` with `SliderRange`,
+Space, Escape). Inter (`fonts/Inter/`, copied beside the executable) is the View's default face
+(`View::setDefaultFont`); without the file it falls back to the bundled face. The tabs keep every panel mounted, so a
+field keeps its caret and undo across a switch. Look for `checkbox`, `slider` with `SliderRange`,
 `radioGroup<E>`, `textInput` with `TextInputOptions`, `textArea` with `autoGrow`, `codeEditor`, `tabs`, `select`, `contextMenu`, `virtualList`,
 `popover`, `dialog`, `Element::tooltip` and `disabled`.
 

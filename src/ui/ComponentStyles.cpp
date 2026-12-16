@@ -61,6 +61,10 @@ namespace funkgui::ui
         }
         Col scrim(const Tokens& t) { return tok(t, "scrim", dark(t) ? Col{ 0, 0, 0, 150 } : Col{ 24, 22, 20, 96 }); }
         Col shadowCol(const Tokens& t) { return dark(t) ? Col{ 0, 0, 0, 120 } : Col{ 30, 25, 20, 46 }; }
+        Col caret(const Tokens& t) { return tok(t, "caret", t.color("accent")); }
+        Col selection(const Tokens& t) { return tok(t, "selection", t.color("accentDim")); }
+        Col selectionInactive(const Tokens& t) { return tok(t, "selectionInactive", t.color("ink16")); }
+        Col placeholder(const Tokens& t) { return tok(t, "placeholder", t.color("ink32")); }
         float radius(const Tokens& t) { return t.number("radius", 6.0f); }
         float controlH(const Tokens& t) { return t.number("controlHeight", 28.0f); }
 
@@ -169,7 +173,6 @@ namespace funkgui::ui
             s.rule("textinput:focus", [](Style& st, const Tokens& t) { st.borderColor(t.color("accent")); });
             s.rule("textinput:focus-visible, textarea:focus-visible").outlineNone();
             s.rule(".textinput-field").flex1();
-            s.rule("textarea").minH(96).minW(160);
             s.rule("select", [](Style& st, const Tokens& t)
             {
                 st.flex().itemsCenter().gap(8).h(controlH(t)).pl(10).pr(8).minW(120).shrink0().rounded(radius(t))
@@ -233,6 +236,41 @@ namespace funkgui::ui
         }
 
         bool gRegistered = false;                    // defaults() is process-wide by design (StyleSheet.h)
+    }
+
+    // FIX-UI-C (B2a #3): the derived tokens, one definition (the rules above read the same functions).
+    void addComponentTokens(Tokens& t)
+    {
+        struct Derived
+        {
+            const char* name;
+            Col (*fn)(const Tokens&);
+        };
+        // in dependency order: a later one may read an earlier one (surfaceHover reads surface)
+        static constexpr Derived kDerived[] = {
+            { "surface", &surface }, { "surfaceHover", &surfaceHover }, { "surfaceActive", &surfaceActive },
+            { "border", &border }, { "borderHover", &borderHover }, { "accentHover", &accentHover },
+            { "onAccent", &onAccent }, { "danger", &danger }, { "dangerHover", &dangerHover },
+            { "onDanger", &onDanger }, { "inputBg", &inputBg }, { "popoverBg", &popoverBg }, { "scrim", &scrim },
+            { "caret", &caret }, { "selection", &selection }, { "selectionInactive", &selectionInactive },
+            { "placeholder", &placeholder },
+        };
+        for (const Derived& d : kDerived)
+            if (!t.has(d.name))
+                t.set(d.name, d.fn(t));
+        if (!t.has("radius"))
+            t.set("radius", 6.0f);
+        if (!t.has("controlHeight"))
+            t.set("controlHeight", 28.0f);
+        if (!t.has("tooltipDelay"))
+            t.set("tooltipDelay", 0.5f);
+    }
+
+    Tokens componentTokens(const Tokens& t)
+    {
+        Tokens r = t;
+        addComponentTokens(r);
+        return r;
     }
 
     void registerTextAreaStyles(StyleSheet& defaults);    // TextArea.cpp: the textarea and codeeditor rules

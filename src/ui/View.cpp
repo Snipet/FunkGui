@@ -242,7 +242,7 @@ namespace funkgui::ui
         hoverStale = true;
         animFull = false;
         for (uint32_t i : animNodes)
-            animFull = animFull || (nodes[i].visible() && !(nodes[i].el->animPeriod > 0.0f));
+            animFull = animFull || (!(nodes[i].el->animPeriod > 0.0f) && seen(i));
         paintDirty = true;
     }
 
@@ -255,6 +255,7 @@ namespace funkgui::ui
         hasSvg = false;
         animNodes.clear();
         scrollWatch.clear();
+        tickNodes.clear();
         mediaNodes.clear();
         stats.tooDeep = 0;
         uint64_t rootSeed = 0x726f6f74ull;
@@ -279,6 +280,7 @@ namespace funkgui::ui
             n.parent = parent;
             n.index = index;
             n.idHash = n.el->idHash;
+            n.disabled = n.el->disabled || (parent != kNone && nodes[parent].disabled);   // FIX-UI-C (#5): inherited
 
             n.layer = layerNow;
             const uint64_t parentIdent = parent == kNone ? rootSeed : nodes[parent].ident;
@@ -308,6 +310,8 @@ namespace funkgui::ui
                 animNodes.push_back(i);
             if (nodes[i].el->hasHandlers && nodes[i].el->handlers && nodes[i].el->handlers->has(Element::Slot::scroll))
                 scrollWatch.push_back(i);
+            if (nodes[i].el->hasHandlers && nodes[i].el->handlers && nodes[i].el->handlers->has(Element::Slot::tick))
+                tickNodes.push_back(i);
 
             if (nodes[i].el->kind != ElementKind::div)
             {
@@ -315,7 +319,7 @@ namespace funkgui::ui
                 return i;                            // leaves: children are ignored
             }
             const auto& kids = nodes[i].el->children;
-            if (depth >= kViewMaxDepth && !kids.empty())
+            if (depth + 1 >= kViewMaxDepth && !kids.empty())   // FIX-UI-C: the layout's levels, 0 .. kMaxDepth - 1
             {
                 stats.tooDeep += static_cast<uint32_t>(kids.size());   // FIX-UI-B (#15): left out, with subtrees
                 nodes[i].end = static_cast<uint32_t>(nodes.size());
@@ -346,7 +350,7 @@ namespace funkgui::ui
         {
             rootSeed = detail::mix(0x6f7665726c6179ull, static_cast<uint64_t>(k));
             layerNow = static_cast<uint16_t>(k + 1);
-            overlays[k].node = add(add, overlays[k].el.data(), kNone, 0, 0, 0);
+            overlays[k].node = add(add, overlays[k].el.data(), kNone, 0, 0, 1);   // under the overlay layout's root
         }
         // each node's children in paint order go at order[orderFirst ..): the child counts of the nodes before it
         order.resize(nodes.size());
@@ -377,6 +381,7 @@ namespace funkgui::ui
         t.merge(StyleSheet::defaults().tokens());
         t.merge(StyleSheet::global().tokens());
         t.merge(sheet.tokens());
+        addComponentTokens(t);                       // FIX-UI-C (B2a #3): the derived ones answer too
         merged = std::move(t);
     }
 
@@ -406,7 +411,7 @@ namespace funkgui::ui
     {
         const Node& d = nodes[n];
         uint32_t s = 0;
-        if (d.el->disabled) s |= stateBit(State::disabled);
+        if (d.disabled) s |= stateBit(State::disabled);
         if (d.el->checked) s |= stateBit(State::checked);
         if (d.el->selected) s |= stateBit(State::selected);
         if (chainHas(hoverIdent, n)) s |= stateBit(State::hover);
@@ -494,7 +499,7 @@ namespace funkgui::ui
         for (Node& n : nodes)
         {
             n.states = 0;
-            if (n.el->disabled) n.states |= stateBit(State::disabled);
+            if (n.disabled) n.states |= stateBit(State::disabled);
             if (n.el->checked) n.states |= stateBit(State::checked);
             if (n.el->selected) n.states |= stateBit(State::selected);
         }
@@ -508,8 +513,11 @@ namespace funkgui::ui
 
         rootBase = Style();
         rootBase.text.color = theme_.ink100;
-        rootBase.text.fontId = static_cast<uint16_t>(merged.number("font", 0.0f));   // the View's default face
+        // the View's default face: the `font` token when set, else ViewOptions::font (FIX-UI-C, B2a #2)
+        const float face = merged.has("font") ? merged.number("font", 0.0f) : static_cast<float>(opt.font);
+        rootBase.text.fontId = static_cast<uint16_t>(clampf(face, 0.0f, 65535.0f));
         transitioning = false;
+        transitionMoving = false;
         styleQueue.clear();
 
         for (uint32_t i = 0; i < nodes.size(); ++i)
@@ -833,6 +841,86 @@ namespace funkgui::ui
     void View::Impl::placeShifts(uint32_t first, uint32_t end)
     {
         end = std::min(end, static_cast<uint32_t>(nodes.size()));
+        // FIX-UI-C (REVIEW-C #2): the tree first, then the overlays in dependency order (an overlay anchored to an
+        // element of another overlay is placed after that one), so an anchor inside an overlay has its place
+        if (overlayPlaced.size() != overlays.size())
+            overlayPlaced.assign(overlays.size(), 0);
+        const uint32_t mainEnd = std::min(end, mainCount);
+        if (first < mainEnd)
+            placeRange(first, mainEnd);
+        uint32_t o = std::max(first, mainCount);
+        if (o < end)
+        {
+            if (nodes[o].parent != kNone)            // a range that starts inside an overlay: that part as it is
+            {
+                const uint32_t oroot = overlays[nodes[o].layer - 1u].node;
+                const uint32_t stop = std::min(end, nodes[oroot].end);
+                placeRange(o, stop);
+                o = stop;
+            }
+            std::vector<uint32_t>& todo = sortScratch2;
+            todo.clear();
+            for (size_t k = 0; k < overlays.size(); ++k)
+                if (overlays[k].node >= o && overlays[k].node < end)
+                {
+                    todo.push_back(static_cast<uint32_t>(k));
+                    overlayPlaced[k] = 0;
+                }
+            // each overlay depends on at most one other (its anchor's); a cycle is cut where it is found
+            std::vector<uint8_t>& mark = overlayMark;
+            mark.assign(overlays.size(), 0);         // 0 new, 1 on the path, 2 placed
+            const auto anchorLayer = [&](size_t k) -> int
+            {
+                const OverlayRec& r = overlays[k];
+                uint32_t an = kNone;
+                if (r.anchorIdent != 0)
+                    an = nodeByIdent(r.anchorIdent);
+                else if (!r.opt.anchorId.empty())
+                    an = nodeById(r.opt.anchorId);
+                if (an == kNone || an < mainCount || r.opt.placement == Placement::none)
+                    return -1;
+                const int l = static_cast<int>(nodes[an].layer) - 1;
+                return l == static_cast<int>(k) ? -1 : l;
+            };
+            for (uint32_t k0 : todo)
+            {
+                uint32_t chain[64];
+                int depth = 0;
+                for (int k = static_cast<int>(k0); k >= 0 && mark[static_cast<size_t>(k)] == 0 && depth < 64;
+                     k = anchorLayer(static_cast<size_t>(k)))
+                {
+                    mark[static_cast<size_t>(k)] = 1;
+                    chain[depth++] = static_cast<uint32_t>(k);
+                }
+                for (int d = depth; d > 0; --d)     // the deepest dependency first
+                {
+                    const uint32_t k = chain[d - 1];
+                    mark[k] = 2;
+                    const uint32_t oroot = overlays[k].node;
+                    if (oroot >= o && oroot < end)
+                        placeRange(oroot, std::min(end, nodes[oroot].end));
+                    overlayPlaced[k] = 1;
+                }
+            }
+        }
+        // sub bounds, children before parents
+        for (uint32_t i = end; i > first; --i)
+        {
+            Node& n = nodes[i - 1];
+            n.sub = n.ink;
+            if (!n.displayed)
+                continue;
+            if (n.clipsChildren() && n.childCount > 0)
+                n.sub.add(Ink::of({ n.padding.x - n.shift.x, n.padding.y - n.shift.y, n.padding.w, n.padding.h }));
+            else
+                for (uint32_t c = n.firstChild; c != kNone; c = nodes[c].next)
+                    n.sub.add(nodes[c].sub);
+        }
+        paintDirty = true;
+    }
+
+    void View::Impl::placeRange(uint32_t first, uint32_t end)
+    {
         for (uint32_t i = first; i < end; ++i)
         {
             Node& n = nodes[i];
@@ -905,20 +993,6 @@ namespace funkgui::ui
                     n.ink = Ink{};
             }
         }
-        // sub bounds, children before parents
-        for (uint32_t i = end; i > first; --i)
-        {
-            Node& n = nodes[i - 1];
-            n.sub = n.ink;
-            if (!n.displayed)
-                continue;
-            if (n.clipsChildren() && n.childCount > 0)
-                n.sub.add(Ink::of({ n.padding.x - n.shift.x, n.padding.y - n.shift.y, n.padding.w, n.padding.h }));
-            else
-                for (uint32_t c = n.firstChild; c != kNone; c = nodes[c].next)
-                    n.sub.add(nodes[c].sub);
-        }
-        paintDirty = true;
     }
 
     void View::Impl::growUp(uint32_t i)
@@ -935,8 +1009,8 @@ namespace funkgui::ui
     {
         placeShifts(n, nodes[n].end);
         growUp(n);
-        if (mainCount < nodes.size() && n < mainCount)
-            placeShifts(mainCount, static_cast<uint32_t>(nodes.size()));   // overlays may be anchored inside
+        if (mainCount < nodes.size())                // overlays may be anchored inside (FIX-UI-C: in overlays too)
+            placeShifts(mainCount, static_cast<uint32_t>(nodes.size()));
         hoverStale = true;
     }
 
@@ -1187,6 +1261,18 @@ namespace funkgui::ui
 
     StyleSheet& View::styleSheet() { return impl_->sheet; }
 
+    void View::setDefaultFont(uint16_t faceId)
+    {
+        auto& im = *impl_;
+        if (im.opt.font == faceId)
+            return;
+        im.opt.font = faceId;
+        im.dirtyBuild = true;                        // (text measures with it: a rebuild restyles and lays out)
+        im.paintDirty = true;
+    }
+
+    uint16_t View::defaultFont() const noexcept { return impl_->opt.font; }
+
     void View::setStyleSheet(StyleSheet sheet)
     {
         impl_->sheet = std::move(sheet);
@@ -1377,6 +1463,7 @@ namespace funkgui::ui
         im.advance(dt);
         im.inTick = true;
         ++im.dispatchDepth;                          // update() may call invalidate(): one rebuild after it
+        im.runTickHandlers(dt);                      // FIX-UI-C: Element::onTick
         update(dt);
         --im.dispatchDepth;
         im.inTick = false;
@@ -1397,7 +1484,8 @@ namespace funkgui::ui
     bool View::wantsFullRate() const
     {
         const auto& im = *impl_;
-        return im.frameRequested || im.animating || im.transitioning || im.tweening || im.animFull;
+        // FIX-UI-C (#14): a transition that only waits out its delay does not ask (the idle ticks advance it)
+        return im.frameRequested || im.animating || im.transitionMoving || im.tweening || im.animFull;
     }
     bool View::needsDraw() const { return impl_->paintDirty || impl_->frameRequested; }
 
@@ -1461,7 +1549,7 @@ namespace funkgui::ui
                 it.title = n.el->text;
             else
                 gatherText(im.nodes, i, it.title);
-            it.value = n.el->a11yValue;
+            it.value = n.el->a11yValueFn ? n.el->a11yValueFn() : n.el->a11yValue;   // FIX-UI-C: asked here only
             if (n.el->hasRange)
             {
                 it.v = n.el->v;
@@ -1469,7 +1557,7 @@ namespace funkgui::ui
                 it.hi = n.el->hi;
                 it.step = n.el->step;
             }
-            it.enabled = !n.el->disabled;
+            it.enabled = !n.disabled;
             it.readOnly = n.el->kind == ElementKind::text && !n.el->hasRole;
             it.visible = n.visible() && (!n.clipped || (it.bounds.right() > n.clip.x && it.bounds.x < n.clip.right()
                                                         && it.bounds.bottom() > n.clip.y

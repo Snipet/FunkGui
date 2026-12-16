@@ -22,9 +22,9 @@ namespace funkgui::ui
 {
     inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 
-    // FIX-UI-B (#15): elements nested deeper than this are not flattened (nor laid out, painted or hit-tested); the
-    // same value as ui::kMaxDepth (FIX-UI-A's Layout.h), local until the two branches meet.
-    inline constexpr int kViewMaxDepth = 256;
+    // FIX-UI-B (#15): elements nested deeper than this are not flattened (nor laid out, painted or hit-tested).
+    // FIX-UI-C: the layout engine's own limit (ui::kMaxDepth, Layout.h), so the View and the layout agree.
+    inline constexpr int kViewMaxDepth = kMaxDepth;
 
     // How far a canvas() callback is assumed to draw outside its element's border box (culling; View.h).
     inline constexpr float kCanvasInk = 32.0f;
@@ -111,7 +111,7 @@ namespace funkgui::ui
     {
         float    value = 0.0f, from = 0.0f, to = 0.0f, vel = 0.0f;
         float    seconds = 0.0f, k = 0.0f, c = 0.0f;
-        double   elapsed = 0.0;
+        double   elapsed = 0.0;                      // a tween's time; a spring's age (FIX-UI-C: its lifetime cap)
         Easing   easing = Easing::easeInOut;
         bool     running = false, spring = false;
         uint32_t used = 0;                           // the generation that last asked for it
@@ -151,6 +151,7 @@ namespace funkgui::ui
         NodeId   lay = kNoNode;
         bool     displayed = false;
         bool     fresh = false;                      // UI-COMPONENTS: its identity is new in this build
+        bool     disabled = false;                   // FIX-UI-C (REVIEW-C #5): its own disabled or an ancestor's
         uint16_t layer = 0;                          // UI-COMPONENTS: 0 the tree, k + 1 overlays[k]
         bool     blockLike = false;                  // no layer set its display or flex-direction
         Rect     border{}, padding{}, content{};    // view px, before any scrolling
@@ -316,10 +317,14 @@ namespace funkgui::ui
         std::vector<OverlayRec> overlays, pendingOverlays;
         LayoutTree overlayLayout;
         uint32_t mainCount = 0;                      // nodes [0, mainCount) are the tree, the rest overlays
-        bool     transitioning = false;              // a transition runs
+        bool     transitioning = false;              // a transition runs (or waits out its delay)
+        bool     transitionMoving = false;           // FIX-UI-C (REVIEW-C #14): one moves now (not only delays)
+        uint64_t wheelIdent = 0;                     // FIX-UI-C: the element the smooth wheel sums are for
+        float    wheelAccY = 0.0f, wheelAccX = 0.0f;
         std::unordered_map<uint64_t, TweenRec> tweens;
         bool     tweening = false;
         std::vector<uint32_t> animNodes, scrollWatch;
+        std::vector<uint32_t> tickNodes;             // FIX-UI-C: elements with onTick
         bool     animFull = false;                   // an animate(0) element is displayed
         uint64_t tipIdent = 0;                       // the hovered element whose tooltip is pending or shown
         double   tipElapsed = 0.0;
@@ -347,7 +352,9 @@ namespace funkgui::ui
         std::vector<uint32_t> styleQueue;            // nodes whose states changed: restyleSome()
         std::vector<uint8_t>  styleFlags;
         std::vector<uint32_t> geomScratch, sortScratch, svgScratch;
-        std::vector<uint32_t> chainOld, chainNew, focusStops;
+        std::vector<uint32_t> sortScratch2;          // FIX-UI-C: overlays to place
+        std::vector<uint8_t>  overlayPlaced, overlayMark;   // FIX-UI-C: placed in this placement (dependency order)
+        std::vector<uint32_t> chainOld, chainNew, focusStops, tabScratch;
         std::vector<uint32_t> mediaNodes;            // image (animated) and svg nodes
         std::vector<const void*> mediaSeen;
         Style    rootBase{};
@@ -380,6 +387,7 @@ namespace funkgui::ui
         void     relayout();
         void     placeBoxes();                       // after a layout: boxes, text lines, paint order, then the rest
         void     placeShifts(uint32_t first, uint32_t end);   // shifts, clamps, opacity, clips, bounds, ink, overlays
+        void     placeRange(uint32_t first, uint32_t end);    // placeShifts' first pass over a preorder range
         void     afterScroll(uint32_t n);            // placeShifts for a scrolled container and the overlays
         void     sortChildren(uint32_t n);           // n's children in paint order
         void     computeInk(uint32_t i);
@@ -395,12 +403,18 @@ namespace funkgui::ui
         Style    transitionOf(Node& n, const Style& s, const PropSet& ownMask, bool afterBuild);
         void     advance(float dt);                  // transitions, tweens, tooltip, animate()d elements
         void     checkScroll();
+        bool     seen(uint32_t i) const;             // FIX-UI-C: its paint can show (in view, not transparent)
+        void     runTickHandlers(float dt);          // FIX-UI-C: Element::onTick
         void     trapFocus();
         int      topOverlay(bool (*pred)(const OverlayOptions&)) const;   // the topmost overlay matching, or -1
         bool     inOverlayAnchor(const OverlayRec& r, uint32_t n) const;
         Point    placeOverlay(const OverlayRec& r, const Rect& laidOut) const;   // the offset that places it
+        void     wheelNotches(uint32_t target, MouseWheelEvent& we);   // FIX-UI-C: MouseWheelEvent::notches
         void     hideTip();                          // a press, a key, the wheel: hidden until the hover moves on
         void     dismissOutside(uint32_t target);    // a press at target: light-dismiss the overlays it is outside of
+        bool     pressInside(uint32_t target, size_t layer) const;   // FIX-UI-C: target counts as inside that layer
+        uint32_t overlayAnchor(size_t k) const;      // FIX-UI-C: overlays[k]'s anchor node (kNone: none)
+        void     tabOrder(std::vector<uint32_t>& out) const;   // FIX-UI-C: nodes in Tab order (overlays after anchors)
         void     mergeTokens();
         const Style& layerStyle(int layer, const detail::SheetState& st, uint32_t rule);
         uint32_t nodeById(std::string_view id) const;
@@ -462,5 +476,6 @@ namespace funkgui::ui
     // UI-COMPONENTS (src/ui/ComponentStyles.cpp): the components' default rules in StyleSheet::defaults(), once per
     // process (again after a clear()); every View's constructor calls it. And the tooltip's element.
     void registerComponentStyles();
+    void addComponentTokens(Tokens& t);              // FIX-UI-C: the derived tokens not set (ui::componentTokens)
     Element tooltipElement(const std::string& text);
 }

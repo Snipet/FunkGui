@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -98,13 +99,17 @@ namespace funkgui::ui
 
         // ---- the field's state ----------------------------------------------------------------------------------
 
-        struct Snap
-        {
-            std::string text;
-            int caret = 0, anchor = 0;
-        };
+        enum class EditKind : uint8_t { none, typing, back, fwd, other };
 
-        enum class EditKind : uint8_t { none, typing, deleting, other };
+        // FIX-UI-C (REVIEW-C #6): undo stores what each edit removed and inserted (not the whole text), bounded in
+        // bytes as well as in steps.
+        struct Step
+        {
+            int at = 0;
+            std::string removed, inserted;
+            int caretBefore = 0, anchorBefore = 0;
+            size_t bytes() const noexcept { return removed.size() + inserted.size() + 32; }
+        };
 
         struct TextInputState
         {
@@ -114,61 +119,75 @@ namespace funkgui::ui
             std::string comp;                        // an input method's composition in progress
             int    compCursor = -1;
             double blinkOrigin = 0.0;
-            std::vector<Snap> undo, redo;
+            std::deque<Step> undo;
+            std::vector<Step> redo;
+            size_t undoBytes = 0;
             EditKind last = EditKind::none;
             bool   init = false;
+            // scratch kept between builds (no allocation per build once warm)
+            std::string shown;
+            std::vector<float> pens;
         };
 
-        constexpr size_t kMaxUndo = 100;
+        constexpr size_t kMaxUndo = 100;             // steps
+        constexpr size_t kUndoBytes = 4u << 20;      // FIX-UI-C: bytes of removed + inserted text the steps keep
+        constexpr size_t kCutBytes = 512;            // FIX-UI-C: a longer shown text is painted from its visible part
         constexpr const char* kBullet = "\xE2\x80\xA2";   // U+2022, in the bundled atlas
 
-        // What the field shows: the text (bullets for a password), with a composition at the caret. Fills the byte
-        // offsets into it of text offset `at` (and the composition's span).
+        // What the field shows: the text (bullets for a password), with a composition at the caret (bullets too for a
+        // password: FIX-UI-C, REVIEW-C #13), into `out`. compFrom/compTo: the composition's bytes in it.
         struct Shown
         {
-            std::string s;
             int compFrom = -1, compTo = -1;
         };
 
-        int shownIndex(const TextInputState& st, bool password, int at)
-        {
-            int d = password ? 3 * cpCount(st.text, 0, at) : at;
-            if (!st.comp.empty() && at > st.caret)
-                d += static_cast<int>(st.comp.size());
-            return d;
-        }
-
-        Shown makeShown(const TextInputState& st, bool password, bool composing)
+        Shown makeShown(const std::string& text, int caret, const std::string& comp, bool password, bool composing,
+                        std::string& out)
         {
             Shown sh;
-            const auto put = [&](int from, int to)
+            out.clear();
+            const auto put = [&](const std::string& src, int from, int to)
             {
                 if (!password)
-                    sh.s.append(st.text, static_cast<size_t>(from), static_cast<size_t>(to - from));
+                    out.append(src, static_cast<size_t>(from), static_cast<size_t>(to - from));
                 else
-                    for (int k = cpCount(st.text, from, to); k > 0; --k)
-                        sh.s += kBullet;
+                    for (int k = cpCount(src, from, to); k > 0; --k)
+                        out += kBullet;
             };
-            if (composing && !st.comp.empty())
+            if (composing && !comp.empty())
             {
-                put(0, st.caret);
-                sh.compFrom = static_cast<int>(sh.s.size());
-                sh.s += st.comp;
-                sh.compTo = static_cast<int>(sh.s.size());
-                put(st.caret, static_cast<int>(st.text.size()));
+                put(text, 0, caret);
+                sh.compFrom = static_cast<int>(out.size());
+                put(comp, 0, static_cast<int>(comp.size()));
+                sh.compTo = static_cast<int>(out.size());
+                put(text, caret, static_cast<int>(text.size()));
             }
             else
-                put(0, static_cast<int>(st.text.size()));
+                put(text, 0, static_cast<int>(text.size()));
             return sh;
         }
 
-        // The pen position after `bytes` bytes of s (the caret's x there).
-        float penAt(const std::string& s, int bytes, const TextStyle& ts, std::string& scratch)
+        // The shown byte offset of text offset `at`.
+        int shownIndex(const TextInputState& st, bool password, int at, int compShownBytes)
         {
-            if (bytes <= 0)
+            int d = password ? 3 * cpCount(st.text, 0, at) : at;
+            if (compShownBytes > 0 && at > st.caret)
+                d += compShownBytes;
+            return d;
+        }
+
+        // The pen after `bytes` bytes of the shown text, from its pens (text::positions, one per code point): the
+        // width of that prefix plus the tracking (what text::width(prefix) + tracking gives).
+        float penAt(const std::string& shown, const std::vector<float>& pens, size_t cps, int bytes,
+                    const TextStyle& ts)
+        {
+            if (bytes <= 0 || cps == 0)
                 return 0.0f;
-            scratch.assign(s, 0, static_cast<size_t>(std::min<int>(bytes, static_cast<int>(s.size()))));
-            return text::width(textAtlas(), scratch.c_str(), ts) + ts.tracking;
+            const size_t k = std::min(static_cast<size_t>(cpCount(shown, 0, std::min<int>(bytes,
+                                                                     static_cast<int>(shown.size())))), cps);
+            if (k == 0)
+                return 0.0f;
+            return std::max(pens[k - 1] - ts.tracking, 0.0f) + ts.tracking;
         }
 
         // ---- the controller the handlers share ------------------------------------------------------------------
@@ -180,8 +199,6 @@ namespace funkgui::ui
             std::string id, fieldId;
             TextInputOptions opt;
             std::function<void(const std::string&)> onChange;
-            std::string scratch;
-            std::vector<float> pens;
 
             TextStyle style() const
             {
@@ -197,15 +214,12 @@ namespace funkgui::ui
                 const Rect fb = view->bounds(fieldId);
                 const float x = viewX - fb.x + st->scrollX;
                 const TextStyle ts = style();
-                const bool pw = opt.password;
-                TextInputState noComp;               // the text alone, without a composition
-                noComp.text = st->text;
-                noComp.caret = st->caret;
-                const Shown sh = makeShown(noComp, pw, false);
+                std::string shownText;               // the text alone, without a composition
+                makeShown(st->text, st->caret, std::string(), opt.password, false, shownText);
                 // the pen after each shown code point, in one pass (text::positions: any face, proportional too)
-                std::vector<float>& xs = pens;
-                xs.resize(sh.s.size() + 1);
-                const size_t cps = text::positions(textAtlas(), sh.s.c_str(), ts, xs.data(), xs.size());
+                std::vector<float>& xs = st->pens;
+                xs.resize(shownText.size() + 1);
+                const size_t cps = text::positions(textAtlas(), shownText.c_str(), ts, xs.data(), xs.size());
                 int best = 0;
                 float bestD = std::fabs(x);
                 size_t k = 0;                        // code points of the text passed
@@ -238,17 +252,72 @@ namespace funkgui::ui
             int selFrom() const { return std::min(st->caret, st->anchor); }
             int selTo() const { return std::max(st->caret, st->anchor); }
 
-            void snapshot(EditKind kind)
+            void selectAll()
             {
-                const bool coalesce = kind != EditKind::other && kind == st->last && !hasSel();
-                if (!coalesce)
+                st->anchor = 0;
+                st->caret = static_cast<int>(st->text.size());
+                st->last = EditKind::none;
+                touch();
+            }
+
+            void enforceBound()
+            {
+                while (!st->undo.empty() && (st->undo.size() > kMaxUndo
+                                             || (st->undoBytes > kUndoBytes && st->undo.size() > 1)))
                 {
-                    st->undo.push_back(Snap{ st->text, st->caret, st->anchor });
-                    if (st->undo.size() > kMaxUndo)
-                        st->undo.erase(st->undo.begin());
+                    st->undoBytes -= st->undo.front().bytes();
+                    st->undo.pop_front();
                 }
+                while (st->undoBytes > kUndoBytes && !st->redo.empty())
+                {
+                    st->undoBytes -= st->redo.front().bytes();
+                    st->redo.erase(st->redo.begin());
+                }
+            }
+
+            // The undo step for replacing [from, to) with ins (before the text changes): typing extends the typing
+            // step it continues, Backspace and Delete the deletion they continue.
+            void record(int from, int to, const std::string& ins, EditKind kind)
+            {
+                for (const Step& r : st->redo)
+                    st->undoBytes -= r.bytes();
                 st->redo.clear();
-                st->last = kind;
+                Step* top = st->undo.empty() ? nullptr : &st->undo.back();
+                if (top != nullptr && !hasSel() && kind == st->last)
+                {
+                    if (kind == EditKind::typing && from == to
+                        && top->at + static_cast<int>(top->inserted.size()) == from)
+                    {
+                        top->inserted += ins;
+                        st->undoBytes += ins.size();
+                        enforceBound();
+                        return;
+                    }
+                    if (kind == EditKind::back && ins.empty() && to == top->at && top->inserted.empty())
+                    {
+                        top->removed.insert(0, st->text, static_cast<size_t>(from), static_cast<size_t>(to - from));
+                        top->at = from;
+                        st->undoBytes += static_cast<size_t>(to - from);
+                        enforceBound();
+                        return;
+                    }
+                    if (kind == EditKind::fwd && ins.empty() && from == top->at && top->inserted.empty())
+                    {
+                        top->removed.append(st->text, static_cast<size_t>(from), static_cast<size_t>(to - from));
+                        st->undoBytes += static_cast<size_t>(to - from);
+                        enforceBound();
+                        return;
+                    }
+                }
+                Step s;
+                s.at = from;
+                s.removed.assign(st->text, static_cast<size_t>(from), static_cast<size_t>(to - from));
+                s.inserted = ins;
+                s.caretBefore = st->caret;
+                s.anchorBefore = st->anchor;
+                st->undoBytes += s.bytes();
+                st->undo.push_back(std::move(s));
+                enforceBound();
             }
 
             void changed()
@@ -276,9 +345,10 @@ namespace funkgui::ui
                 }
                 if (ins.empty() && from == to)
                     return false;
-                snapshot(kind);
+                record(from, to, ins, kind);
                 st->text.replace(static_cast<size_t>(from), static_cast<size_t>(to - from), ins);
                 st->caret = st->anchor = from + static_cast<int>(ins.size());
+                st->last = kind == EditKind::other ? EditKind::none : kind;
                 changed();
                 return true;
             }
@@ -290,16 +360,29 @@ namespace funkgui::ui
 
             bool undoRedo(bool isUndo)
             {
-                auto& from = isUndo ? st->undo : st->redo;
-                auto& to = isUndo ? st->redo : st->undo;
-                if (from.empty())
-                    return false;
-                to.push_back(Snap{ st->text, st->caret, st->anchor });
-                const Snap s = from.back();
-                from.pop_back();
-                st->text = s.text;
-                st->caret = s.caret;
-                st->anchor = s.anchor;
+                if (isUndo)
+                {
+                    if (st->undo.empty())
+                        return false;
+                    Step s = std::move(st->undo.back());
+                    st->undo.pop_back();
+                    const size_t at = std::min(static_cast<size_t>(s.at), st->text.size());
+                    st->text.replace(at, std::min(s.inserted.size(), st->text.size() - at), s.removed);
+                    st->caret = boundary(st->text, s.caretBefore);
+                    st->anchor = boundary(st->text, s.anchorBefore);
+                    st->redo.push_back(std::move(s));
+                }
+                else
+                {
+                    if (st->redo.empty())
+                        return false;
+                    Step s = std::move(st->redo.back());
+                    st->redo.pop_back();
+                    const size_t at = std::min(static_cast<size_t>(s.at), st->text.size());
+                    st->text.replace(at, std::min(s.removed.size(), st->text.size() - at), s.inserted);
+                    st->caret = st->anchor = boundary(st->text, static_cast<int>(at + s.inserted.size()));
+                    st->undo.push_back(std::move(s));
+                }
                 st->last = EditKind::none;
                 changed();
                 return true;
@@ -337,8 +420,10 @@ namespace funkgui::ui
                         int to;
                         if (lineMod)
                             to = right ? n : 0;
-                        else if (wordMod)
+                        else if (wordMod && !opt.password)    // FIX-UI-C (#13): no word stops in a password
                             to = right ? wordRight(st->text, st->caret) : wordLeft(st->text, st->caret);
+                        else if (wordMod)
+                            to = right ? n : 0;
                         else
                             to = right ? nextCp(st->text, st->caret) : prevCp(st->text, st->caret);
                         place(to, m.shift);
@@ -362,16 +447,17 @@ namespace funkgui::ui
                         }
                         const bool back = e.key == Key::backspace;
                         int to;
-                        if (lineMod)
+                        if (lineMod || (wordMod && opt.password))
                             to = back ? 0 : n;
                         else if (wordMod)
                             to = back ? wordLeft(st->text, st->caret) : wordRight(st->text, st->caret);
                         else
                             to = back ? prevCp(st->text, st->caret) : nextCp(st->text, st->caret);
+                        const EditKind k = wordMod || lineMod ? EditKind::other : (back ? EditKind::back : EditKind::fwd);
                         if (back)
-                            replace(to, st->caret, {}, wordMod || lineMod ? EditKind::other : EditKind::deleting);
+                            replace(to, st->caret, {}, k);
                         else
-                            replace(st->caret, to, {}, wordMod || lineMod ? EditKind::other : EditKind::deleting);
+                            replace(st->caret, to, {}, k);
                         return true;
                     }
                     case Key::enter:
@@ -385,9 +471,7 @@ namespace funkgui::ui
                         const char32_t c = e.ch >= U'A' && e.ch <= U'Z' ? e.ch + (U'a' - U'A') : e.ch;
                         if (c == U'a')
                         {
-                            st->anchor = 0;
-                            st->caret = n;
-                            touch();
+                            selectAll();
                             return true;
                         }
                         if (c == U'c')
@@ -406,14 +490,20 @@ namespace funkgui::ui
                         }
                         if (c == U'v')
                         {
-                            std::string t = h != nullptr ? h->clipboardText() : std::string();
+                            // FIX-UI-C: what typing refuses is refused here too: a line break or a tab becomes a
+                            // space, every other C0 control and DEL is dropped
+                            const std::string t = h != nullptr ? h->clipboardText() : std::string();
                             std::string one;
+                            one.reserve(t.size());
                             for (size_t i = 0; i < t.size(); ++i)
                             {
-                                const char ch = t[i];
+                                const unsigned char ch = static_cast<unsigned char>(t[i]);
                                 if (ch == '\r' && i + 1 < t.size() && t[i + 1] == '\n')
                                     continue;
-                                one.push_back(ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : ch);
+                                if (ch == '\n' || ch == '\r' || ch == '\t')
+                                    one.push_back(' ');
+                                else if (ch >= 0x20 && ch != 0x7F)
+                                    one.push_back(static_cast<char>(ch));
                             }
                             if (!one.empty())
                                 insert(one, EditKind::other);
@@ -436,6 +526,66 @@ namespace funkgui::ui
                 }
             }
         };
+
+        // FIX-UI-C: a value the application changed (not an edit of the field): one undoable step over the part that
+        // differs (common prefix and suffix kept), so Cmd-Z still brings back what was there.
+        void adopt(TextInputState& st, const std::string& value)
+        {
+            // the application refused the last edit (its value is the text before it): that edit leaves the history
+            if (!st.undo.empty())
+            {
+                const Step& top = st.undo.back();
+                const size_t at = static_cast<size_t>(top.at);
+                if (at + top.inserted.size() <= st.text.size()
+                    && value.size() == st.text.size() - top.inserted.size() + top.removed.size()
+                    && st.text.compare(0, at, value, 0, at) == 0
+                    && value.compare(at, top.removed.size(), top.removed) == 0
+                    && st.text.compare(at + top.inserted.size(), std::string::npos, value, at + top.removed.size(),
+                                       std::string::npos) == 0)
+                {
+                    st.undoBytes -= top.bytes();
+                    st.caret = top.caretBefore;
+                    st.anchor = top.anchorBefore;
+                    st.undo.pop_back();
+                    st.text = value;
+                    st.caret = boundary(st.text, st.caret);
+                    st.anchor = boundary(st.text, st.anchor);
+                    st.last = EditKind::none;
+                    return;
+                }
+            }
+            const size_t a = st.text.size(), b = value.size();
+            size_t pre = 0;
+            while (pre < a && pre < b && st.text[pre] == value[pre])
+                ++pre;
+            size_t suf = 0;
+            while (suf < a - pre && suf < b - pre && st.text[a - 1 - suf] == value[b - 1 - suf])
+                ++suf;
+            while (suf > 0 && cont(st.text[a - suf]))   // both cuts on code-point boundaries (the bytes are equal)
+                --suf;
+            const size_t from = static_cast<size_t>(boundary(st.text, static_cast<int>(pre)));
+            for (const Step& r : st.redo)
+                st.undoBytes -= r.bytes();
+            st.redo.clear();
+            Step s;
+            s.at = static_cast<int>(from);
+            s.removed.assign(st.text, from, a - suf - from);
+            s.inserted.assign(value, from, b - suf - from);
+            s.caretBefore = st.caret;
+            s.anchorBefore = st.anchor;
+            st.undoBytes += s.bytes();
+            st.undo.push_back(std::move(s));
+            while (!st.undo.empty()
+                   && (st.undo.size() > kMaxUndo || (st.undoBytes > kUndoBytes && st.undo.size() > 1)))
+            {
+                st.undoBytes -= st.undo.front().bytes();
+                st.undo.pop_front();
+            }
+            st.text = value;                         // the application's value wins
+            st.caret = boundary(st.text, st.caret);
+            st.anchor = boundary(st.text, st.anchor);
+            st.last = EditKind::none;
+        }
     }
 
     // ---- textInput ------------------------------------------------------------------------------------------------
@@ -451,11 +601,7 @@ namespace funkgui::ui
             st.init = true;
         }
         else if (value != st.text)
-        {
-            st.text = value;                         // the application's value wins
-            st.caret = boundary(st.text, st.caret);
-            st.anchor = boundary(st.text, st.anchor);
-        }
+            adopt(st, value);
 
         auto f = std::make_shared<Field>();
         f->view = &cx.view();
@@ -470,10 +616,16 @@ namespace funkgui::ui
             st.comp.clear();
         const bool pw = f->opt.password;
         const TextStyle ts = f->style();
-        const Shown sh = makeShown(st, pw, focused);
-        std::string& scratch = f->scratch;
+        std::string& shown = st.shown;
+        const Shown sh = makeShown(st.text, st.caret, st.comp, pw, focused, shown);
+        const int compShown = sh.compFrom >= 0 ? sh.compTo - sh.compFrom : 0;
+        // the pen after each shown code point, once (FIX-UI-C: every x below reads it; no prefix is measured again)
+        st.pens.resize(shown.size() + 1);
+        const size_t cps = shown.empty() ? 0
+                                         : text::positions(textAtlas(), shown.c_str(), ts, st.pens.data(), st.pens.size());
+        const auto pen = [&](int bytes) { return penAt(shown, st.pens, cps, bytes, ts); };
         // the caret: in a composition, where the input method puts it (else after it)
-        int caretShown = shownIndex(st, pw, st.caret);
+        int caretShown = shownIndex(st, pw, st.caret, compShown);
         if (sh.compFrom >= 0)
         {
             caretShown = sh.compTo;
@@ -481,23 +633,23 @@ namespace funkgui::ui
             {
                 int k = sh.compFrom;
                 for (int c = 0; c < st.compCursor && k < sh.compTo; ++c)
-                    k = nextCp(sh.s, k);
+                    k = nextCp(shown, k);
                 caretShown = k;
             }
         }
-        const float caretX = penAt(sh.s, caretShown, ts, scratch);
+        const float caretX = pen(caretShown);
         float selX0 = 0.0f, selX1 = 0.0f, compX0 = 0.0f, compX1 = 0.0f;
         if (st.caret != st.anchor && sh.compFrom < 0)
         {
-            selX0 = penAt(sh.s, shownIndex(st, pw, std::min(st.caret, st.anchor)), ts, scratch);
-            selX1 = penAt(sh.s, shownIndex(st, pw, std::max(st.caret, st.anchor)), ts, scratch);
+            selX0 = pen(shownIndex(st, pw, std::min(st.caret, st.anchor), compShown));
+            selX1 = pen(shownIndex(st, pw, std::max(st.caret, st.anchor), compShown));
         }
         if (sh.compFrom >= 0)
         {
-            compX0 = penAt(sh.s, sh.compFrom, ts, scratch);
-            compX1 = penAt(sh.s, sh.compTo, ts, scratch);
+            compX0 = pen(sh.compFrom);
+            compX1 = pen(sh.compTo);
         }
-        const float textW = sh.s.empty() ? 0.0f : text::width(textAtlas(), sh.s.c_str(), ts);
+        const float textW = cps == 0 ? 0.0f : std::max(st.pens[cps - 1] - ts.tracking, 0.0f);
         const Rect fb = cx.bounds(f->fieldId), rb = cx.bounds(id);
         if (fb.w > 0.0f)
         {
@@ -511,21 +663,58 @@ namespace funkgui::ui
         else
             st.scrollX = 0.0f;
 
+        // FIX-UI-C (REVIEW-C #6): a long text is painted from the code points in view only (with a margin), so a
+        // repaint (a caret blink, a transition's frame) costs what the field shows, not the text's length
+        size_t from = 0, to = shown.size();
+        float fromX = 0.0f;
+        if (shown.size() > kCutBytes && fb.w > 0.0f)
+        {
+            const float x0 = st.scrollX - 16.0f, x1 = st.scrollX + fb.w + 16.0f;
+            size_t k = 0;                            // code points before byte i
+            bool started = false;
+            for (size_t i = 0; i < shown.size(); i = static_cast<size_t>(nextCp(shown, static_cast<int>(i))), ++k)
+            {
+                const float before = k == 0 ? 0.0f : st.pens[std::min(k, cps) - 1];
+                if (!started)
+                {
+                    const float after = st.pens[std::min(k + 1, cps) - 1];
+                    if (after >= x0)
+                    {
+                        started = true;
+                        from = i;
+                        fromX = before;
+                    }
+                }
+                if (started && before > x1)
+                {
+                    to = i;
+                    break;
+                }
+            }
+            if (!started)
+                from = to;
+        }
+
+        const Tokens& tk = cx.tokens();
         struct Paint
         {
             std::string shown, placeholder;
-            float caretX, selX0, selX1, compX0, compX1, scroll;
+            float shownX, caretX, selX0, selX1, compX0, compX1, scroll;
             bool focused;
             double origin;
+            Col caret, selection, placeholderCol;
         };
-        auto pd = std::make_shared<Paint>(Paint{ sh.s, st.text.empty() && sh.compFrom < 0 ? f->opt.placeholder
-                                                                                            : std::string(),
-                                                 caretX, selX0, selX1, compX0, compX1, st.scrollX, focused,
-                                                 st.blinkOrigin });
+        auto pd = std::make_shared<Paint>(Paint{ shown.substr(from, to - from),
+                                                 st.text.empty() && sh.compFrom < 0 ? f->opt.placeholder : std::string(),
+                                                 fromX, caretX, selX0, selX1, compX0, compX1, st.scrollX, focused,
+                                                 st.blinkOrigin,
+                                                 // FIX-UI-C (B2b #5): the sheets' tokens, not the frame's Theme
+                                                 tk.has("caret") ? tk.color("caret") : tk.color("accent"),
+                                                 tk.has("selection") ? tk.color("selection") : tk.color("accentDim"),
+                                                 tk.has("placeholder") ? tk.color("placeholder") : tk.color("ink32") });
         Element field = canvas([pd](Canvas& c, const Rect& r, const PaintInfo& info)
         {
             const Paint& p = *pd;
-            const Theme& th = *info.theme;
             const TextStyle tst = info.style->textStyle();
             const FontMetrics fm = fontMetrics(tst);
             const float lineH = info.style->usedLineHeight(fm.lineHeight);
@@ -533,19 +722,19 @@ namespace funkgui::ui
             const float yTop = c.snapY(r.y + (r.h - (fm.ascent + fm.descent)) * 0.5f + fm.ascent) - fm.ascent;
             const float x0 = r.x - p.scroll;
             c.pushClip(r);
-            if (p.selX1 > p.selX0)
-                c.rrect(x0 + p.selX0, top, p.selX1 - p.selX0, lineH, 0.0f,
-                        faded(p.focused ? th.accentDim : th.ink16, info.opacity));
+            // FIX-UI-C (B2a #6): the selection shows while the field has the focus (it is kept when it loses it)
+            if (p.focused && p.selX1 > p.selX0)
+                c.rrect(x0 + p.selX0, top, p.selX1 - p.selX0, lineH, 0.0f, faded(p.selection, info.opacity));
             if (!p.shown.empty())
-                c.text(p.shown.c_str(), x0, yTop, tst, faded(info.style->text.color, info.opacity));
+                c.text(p.shown.c_str(), x0 + p.shownX, yTop, tst, faded(info.style->text.color, info.opacity));
             else if (!p.placeholder.empty())
-                c.text(p.placeholder.c_str(), r.x, yTop, tst, faded(th.ink32, info.opacity));
+                c.text(p.placeholder.c_str(), r.x, yTop, tst, faded(p.placeholderCol, info.opacity));
             if (p.compX1 > p.compX0)
                 c.rrect(x0 + p.compX0, yTop + fm.ascent + fm.descent, p.compX1 - p.compX0, 1.0f, 0.0f,
                         faded(info.style->text.color, info.opacity));
             if (p.focused && std::fmod(info.time - p.origin, 1.0) < 0.5)
                 c.rrect(std::round((x0 + p.caretX) * info.dpi) / info.dpi - 0.75f, top, 1.5f, lineH, 0.0f,
-                        faded(th.accent, info.opacity));
+                        faded(p.caret, info.opacity));
             c.popClip();
         });
         field.id(f->fieldId).cls("textinput-field");
@@ -555,7 +744,11 @@ namespace funkgui::ui
         Element e = div();
         e.id(id).type("textinput").textInput().cursor(Cursor::text).role(a11yrole::editableText);
         e.label(!f->opt.label.empty() ? f->opt.label : f->opt.placeholder);
-        e.a11yValue(pw ? std::string() : st.text);
+        if (!pw)                                     // FIX-UI-C: read when asked, not copied per build
+        {
+            const TextInputState* sp = &st;
+            e.a11yValueFn([sp] { return sp->text; });
+        }
         if (fb.w > 0.0f && rb.w > 0.0f)
             e.caretRect({ fb.x - rb.x + caretX - st.scrollX, fb.y - rb.y, 2.0f, fb.h });
         e.onMouseDown([f](const MouseEvent& m)
@@ -563,12 +756,8 @@ namespace funkgui::ui
             if (m.button != Button::left || m.popup)
                 return;
             const int i = f->indexAt(m.view.x);
-            if (m.clicks >= 3)
-            {
-                f->st->anchor = 0;
-                f->st->caret = static_cast<int>(f->st->text.size());
-                f->touch();
-            }
+            if (m.clicks >= 3 || (m.clicks == 2 && f->opt.password))
+                f->selectAll();                      // FIX-UI-C (#13): a password has no words to find
             else if (m.clicks == 2)
             {
                 const std::string& s = f->st->text;
@@ -587,6 +776,7 @@ namespace funkgui::ui
                 }
                 f->st->anchor = a;
                 f->st->caret = b;
+                f->st->last = EditKind::none;
                 f->touch();
             }
             else
@@ -619,10 +809,7 @@ namespace funkgui::ui
         e.onFocus([f](const FocusEvent& fe)
         {
             if (fe.keyboard)
-            {
-                f->st->anchor = 0;
-                f->st->caret = static_cast<int>(f->st->text.size());
-            }
+                f->selectAll();
             f->touch();
         });
         e.onBlur([f] { f->st->comp.clear(); });

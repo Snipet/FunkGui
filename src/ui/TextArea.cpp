@@ -3,7 +3,7 @@
 // One canvas() leaf: its measure function answers layout from the wrapped layout, its paint callback draws the visible
 // lines, the selection, the composition, the caret and the scrollbars, and its handlers edit the document. State per
 // element id (cx.state<Ctl>), per document key inside it (Doc). Only the public API of the View is used (no private
-// header of src/ui): bounds, computedStyle, state, time, tween, host.
+// header of src/ui): bounds, computedStyle, state, time, onTick, requestFrame, host.
 //
 // The UTF-8 stepping, caret stops, word classes and the paste filter are TextUtil.h's (shared with the other text
 // components); the derived colour tokens are still copied from src/ui/ComponentStyles.cpp (below, named where they are).
@@ -526,28 +526,8 @@ namespace funkgui::ui
             Align     align = Align::left;
         };
 
-        // The derived tokens, copied from ComponentStyles.cpp (dark, tok, border, borderHover, inputBg, radius).
-        // TODO(lead): switch to the public derived-token helper FIX-UI-C adds beside ComponentStyles.cpp's rules (the
-        // `ui::componentTokens(const Tokens&)`-like reader of surface, border, inputBg, ...) and delete these copies.
-        bool darkGround(const Tokens& t)
-        {
-            const Col g = t.color("ground");
-            return 0.2126f * g.r + 0.7152f * g.g + 0.0722f * g.b < 128.0f;
-        }
-        Col tok(const Tokens& t, std::string_view name, Col fallback)
-        {
-            return t.has(name) ? t.color(name, fallback) : fallback;
-        }
-        Col borderTok(const Tokens& t)
-        {
-            return tok(t, "border", mix(t.color("ink16"), t.color("ink32"), darkGround(t) ? 0.45f : 0.55f));
-        }
-        Col borderHoverTok(const Tokens& t) { return tok(t, "borderHover", t.color("ink32")); }
-        Col inputBgTok(const Tokens& t)
-        {
-            return tok(t, "inputBg", darkGround(t) ? mix(t.color("ground"), black(), 0.25f)
-                                                  : mix(t.color("ground"), white(), 0.8f));
-        }
+        // The derived tokens (border, borderHover, inputBg) are ui::componentTokens' (Components.h): the View's
+        // merged tokens, which the rules are given, already hold them.
 
         // The default rules. registerComponentStyles() (ComponentStyles.cpp) adds them with the other components'
         // through registerTextAreaStyles() below, when the first View is made: never from inside a build(), where a
@@ -556,12 +536,10 @@ namespace funkgui::ui
         {
             d.rule("textarea", [](Style& st, const Tokens& t)
             {
-                // minH(auto): ComponentStyles.cpp's older `textarea` rule (minH 96, the code editor's before it became
-                // `codeeditor`) comes first in the cascade until that line is dropped.
-                st.p(8).minW(160).minH(auto_()).shrink0().rounded(t.number("radius", 6.0f)).bg(inputBgTok(t))
-                    .border(1.0f, borderTok(t)).textColor(t.color("ink100")).transition(0.12f);
+                st.p(8).minW(160).shrink0().rounded(t.number("radius", 6.0f)).bg(t.color("inputBg"))
+                    .border(1.0f, t.color("border")).textColor(t.color("ink100")).transition(0.12f);
             });
-            d.rule("textarea:hover", [](Style& st, const Tokens& t) { st.borderColor(borderHoverTok(t)); });
+            d.rule("textarea:hover", [](Style& st, const Tokens& t) { st.borderColor(t.color("borderHover")); });
             d.rule("textarea:focus", [](Style& st, const Tokens& t) { st.borderColor(t.color("accent")); });
             d.rule("textarea:focus-visible").outlineNone();
             d.rule("textarea:disabled").opacity(0.45f);
@@ -1518,7 +1496,7 @@ namespace funkgui::ui
                 d.dragging = d.barDrag = d.autoScroll = false;
             }
 
-            // One auto-scroll step (from build(), which a running tween calls every tick while it lasts).
+            // One auto-scroll step (from the field's onTick while the drag holds the pointer past an edge).
             void autoStep(const Geo& g)
             {
                 Doc& d = doc();
@@ -1773,10 +1751,10 @@ namespace funkgui::ui
         ctl.opt = std::move(options);
         ctl.onChange = std::move(onChange);
         const Tokens& t = cx.tokens();
-        ctl.col.caret = tok(t, "caret", t.color("accent"));
-        ctl.col.sel = tok(t, "selection", t.color("accentDim"));
-        ctl.col.selInactive = tok(t, "selectionInactive", t.color("ink16"));
-        ctl.col.placeholder = tok(t, "placeholder", t.color("ink32"));
+        ctl.col.caret = t.color("caret");            // derived tokens: ui::componentTokens (cx.tokens() has them)
+        ctl.col.sel = t.color("selection");
+        ctl.col.selInactive = t.color("selectionInactive");
+        ctl.col.placeholder = t.color("placeholder");
         ctl.col.bar = t.color("ink32");
         ctl.col.barHot = t.color("ink52");
         ctl.select(value);
@@ -1789,14 +1767,6 @@ namespace funkgui::ui
         const Geo g = ctl.geo();
         if (g.ok)
         {
-            if (d.dragging && d.autoScroll)
-            {
-                ctl.autoStep(g);
-                // a running tween rebuilds the View every tick while the auto-scroll lasts
-                const std::string key = ctl.id + "/autoscroll";
-                cx.tween(key, 0.0f, 1e6f, Easing::linear);
-                cx.tween(key, 1.0f, 1e6f, Easing::linear);
-            }
             if (d.reveal)
             {
                 ctl.reveal(g);
@@ -1817,7 +1787,7 @@ namespace funkgui::ui
         else
             e.textInput();
         e.label(!ctl.opt.label.empty() ? ctl.opt.label : ctl.opt.placeholder);
-        e.a11yValue(d.text);
+        e.a11yValueFn([cp] { return cp->doc().text; });   // read when accessibility asks, not copied per build
         e.measure([cp](float availW, MeasureMode mode) { return cp->measure(availW, mode); });
         if (focused)
             e.animate(0.5f, d.blinkOrigin);
@@ -1835,6 +1805,17 @@ namespace funkgui::ui
         e.onMouseDown([cp](const MouseEvent& m) { cp->mouseDown(m); });
         e.onDrag([cp](const DragEvent& de) { cp->drag(de); });
         e.onDragEnd([cp] { cp->release(); });
+        if (d.dragging && d.autoScroll)              // the component tick hook (Element::onTick): steps at time scale 0 too
+            e.onTick([cp](const TickEvent&)
+            {
+                const Geo tg = cp->geo();
+                if (tg.ok && cp->doc().dragging && cp->doc().autoScroll)
+                {
+                    cp->autoStep(tg);
+                    cp->view->invalidate();
+                    cp->view->requestFrame();        // the next tick soon, while it lasts
+                }
+            });
         e.onMouseUp([cp] { cp->release(); });
         e.onWheel([cp](const MouseWheelEvent& w)
         {

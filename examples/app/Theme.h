@@ -12,8 +12,8 @@
 //   on everything interactive (`transition(0.12f)`), and the components' own types (button, textinput, textarea, badge,
 //   virtuallist) restyled where the defaults do not suit.
 // - Icons: tiny hand-written SVGs that stroke with currentColor, so each takes the text colour of the element that
-//   shows it. One SvgPicture per place an icon is drawn in a given colour: a picture drawn in two colours at once shows
-//   the last one (a known gap of this release), so the sidebar keeps a muted and a selected copy of each icon.
+//   shows it. The sidebar keeps a muted and a selected copy of each icon (one SvgPicture could serve both: each svg()
+//   element gets its own tinted raster).
 
 #include <funkgui/media/Svg.h>
 #include <funkgui/text/Fonts.h>

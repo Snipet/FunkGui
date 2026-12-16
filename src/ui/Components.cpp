@@ -5,6 +5,7 @@
 #include "ViewImpl.h"
 
 #include <funkgui/ui/Components.h>
+#include <funkgui/widgets/Scroll.h>
 
 #include <algorithm>
 #include <cmath>
@@ -141,15 +142,16 @@ namespace funkgui::ui
         }
         View* v = &cx.view();
         const std::string gid(id);
-        g.onKeyDown([v, gid, cb, value, n](const KeyboardEvent& e)
+        const int cur = value >= 0 && value < n ? value : -1;   // FIX-UI-C (REVIEW-C #8): out of range: none
+        g.onKeyDown([v, gid, cb, cur, n](const KeyboardEvent& e)
         {
             if (n <= 0 || e.disabled)
                 return;
             int to = -1;
             if (e.key == Key::down || e.key == Key::right)
-                to = value < 0 ? 0 : (value + 1) % n;
+                to = cur < 0 ? 0 : (cur + 1) % n;
             else if (e.key == Key::up || e.key == Key::left)
-                to = value <= 0 ? n - 1 : value - 1;
+                to = cur <= 0 ? n - 1 : cur - 1;
             if (to < 0)
                 return;
             e.preventDefault();
@@ -221,7 +223,11 @@ namespace funkgui::ui
                 return;
             w.preventDefault();
             w.stopPropagation();
-            set(v + (d > 0.0f ? keyStep : -keyStep));
+            // FIX-UI-C (REVIEW-C #12): a notched wheel steps once per event (as before); smooth deltas are summed by
+            // the View into notch-equivalents, one step each
+            const int k = !w.smooth ? (d > 0.0f ? 1 : -1) : (w.dy != 0.0f ? w.notches : -w.notchesX);
+            if (k != 0)
+                set(v + static_cast<float>(k) * keyStep);
         });
         e.onA11yAction([set, v, keyStep](A11yAction a, double x)
         {
@@ -297,9 +303,12 @@ namespace funkgui::ui
             req.theme = theme;
             req.selectedId = value >= 0 ? value + 1 : 0;
             req.minWidth = anchor.w;
-            h->showMenu(req, [v, cb](int id)
+            // The choice is an index into the options this menu showed, given to the onChange of the build that
+            // opened it (both captured together: FIX-UI-C), and only when it is one of them.
+            const int count = static_cast<int>(opts->size());
+            h->showMenu(req, [v, cb, count](int id)
             {
-                if (id > 0 && *cb)
+                if (id > 0 && id <= count && *cb)
                 {
                     (*cb)(id - 1);
                     v->invalidate();
@@ -311,13 +320,16 @@ namespace funkgui::ui
         e.label(current);
         e.a11yValue(current);
         e.onClick([open](const ClickEvent& c) { open(c.bounds); });
-        e.onKeyDown([cb, value, n](const KeyboardEvent& k)
+        const int cur = value >= 0 && value < n ? value : -1;   // FIX-UI-C (REVIEW-C #8)
+        e.onKeyDown([cb, cur, n](const KeyboardEvent& k)
         {
             int to = -1;
-            if (k.key == Key::down && value + 1 < n)
-                to = value + 1;
-            else if (k.key == Key::up && value > 0)
-                to = value - 1;
+            if (k.key == Key::down && cur + 1 < n)
+                to = cur + 1;                        // (none chosen: the first)
+            else if (k.key == Key::up && cur > 0)
+                to = cur - 1;
+            else if (k.key == Key::up && cur < 0 && n > 0)
+                to = n - 1;                          // (none chosen: the last)
             if (k.key != Key::down && k.key != Key::up)
                 return;
             k.preventDefault();
@@ -325,12 +337,7 @@ namespace funkgui::ui
             if (to >= 0 && *cb)
                 (*cb)(to);
         });
-        e.onA11yAction([open, v](A11yAction a, double)
-        {
-            (void)v;
-            if (a == A11yAction::showMenu)
-                open(Rect{});
-        });
+        // (an assistive technology's showMenu clicks it: the menu opens at its box; FIX-UI-C)
         e.child(take(ui::text(current).cls("select-value")));
         e.child(take(canvas(&paintChevron).cls("select-chevron")));
         return e;
@@ -366,8 +373,9 @@ namespace funkgui::ui
 
     // ---- structure ----------------------------------------------------------------------------------------------
 
-    Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
-                 std::function<void(int)> onChange, Element panel)
+    // The bar of tabs() (both forms).
+    static Element tabBar(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
+                   std::function<void(int)> onChange)
     {
         const int n = static_cast<int>(labels.size());
         const int stop = active >= 0 && active < n ? active : 0;
@@ -386,15 +394,16 @@ namespace funkgui::ui
         }
         View* v = &cx.view();
         const std::string tid(id);
-        bar.onKeyDown([v, tid, cb, active, n](const KeyboardEvent& e)
+        const int cur = active >= 0 && active < n ? active : -1;   // FIX-UI-C (REVIEW-C #8)
+        bar.onKeyDown([v, tid, cb, cur, n](const KeyboardEvent& e)
         {
-            if (n <= 0)
+            if (n <= 0 || e.disabled)
                 return;
             int to = -1;
             if (e.key == Key::right)
-                to = active < 0 ? 0 : (active + 1) % n;
+                to = cur < 0 ? 0 : (cur + 1) % n;
             else if (e.key == Key::left)
-                to = active <= 0 ? n - 1 : active - 1;
+                to = cur <= 0 ? n - 1 : cur - 1;
             else if (e.key == Key::home)
                 to = 0;
             else if (e.key == Key::end)
@@ -403,11 +412,36 @@ namespace funkgui::ui
                 return;
             e.preventDefault();
             e.stopPropagation();
-            if (*cb && to != active)
+            if (*cb && to != cur)
                 (*cb)(to);
             v->focus(childId(tid, to));
         });
+        return bar;
+    }
+
+    Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
+                 std::function<void(int)> onChange, Element panel)
+    {
+        Element bar = tabBar(cx, id, active, labels, std::move(onChange));
         return take(div().id(id).type("tabs").child(std::move(bar)).child(take(div().type("tabpanel").child(std::move(panel)))));
+    }
+
+    Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
+                 std::function<void(int)> onChange, std::vector<Element> panels)
+    {
+        Element bar = tabBar(cx, id, active, labels, std::move(onChange));
+        Element root = div();
+        root.id(id).type("tabs").child(std::move(bar));
+        for (size_t i = 0; i < panels.size(); ++i)
+        {
+            // every panel stays in the tree, keyed by its index; the inactive ones are display: none
+            Element p = div();
+            p.type("tabpanel").key(static_cast<int64_t>(i)).child(std::move(panels[i]));
+            if (static_cast<int>(i) != active)
+                p.hidden();
+            root.child(std::move(p));
+        }
+        return root;
     }
 
     Element separator(bool vertical)
@@ -429,27 +463,88 @@ namespace funkgui::ui
 
     // ---- lists -------------------------------------------------------------------------------------------------
 
+    namespace
+    {
+        // FIX-UI-C (REVIEW-C #7): a list's place as a position in its rows (px from the first row's top, in double),
+        // kept across builds; `shown` is the scroll offset it was last mapped to.
+        struct ListState
+        {
+            double pos = 0.0;
+            float  shown = -1.0f;
+        };
+    }
+
     Element virtualList(BuildContext& cx, std::string_view id, int itemCount, float itemHeight,
                         const std::function<Element(int)>& row, int overscan)
     {
         const int count = std::max(0, itemCount);
-        const float ih = itemHeight > 0.0f ? itemHeight : 1.0f;
+        const double ih = itemHeight > 0.0f && std::isfinite(itemHeight) ? static_cast<double>(itemHeight) : 1.0;
+        const float ihf = static_cast<float>(ih);
         const Point off = cx.scrollOffset(id);
         const Rect b = cx.bounds(id);
-        const float viewH = b.h > 0.0f ? b.h : cx.viewSize().h;
-        const int over = std::max(0, overscan);
-        const int first = std::max(0, static_cast<int>(std::floor(off.y / ih)) - over);
-        const int last = std::min(count, static_cast<int>(std::ceil((off.y + viewH) / ih)) + over);
-        Element content = div();
-        content.cls("virtuallist-content").relative().shrink0().h(static_cast<float>(count) * ih);
+        const double viewH = b.h > 0.0f ? static_cast<double>(b.h) : static_cast<double>(cx.viewSize().h);
+        const int over = std::clamp(overscan, 0, 1 << 16);
+        // The content is the rows' height up to kVirtualListMaxPx; beyond it, scroll offsets map linearly onto the
+        // rows (the thumb spans the whole list) and the wheel moves the rows by its usual distance.
+        const double total = static_cast<double>(count) * ih;
+        const double content = std::min(total, kVirtualListMaxPx);
+        const double room = std::max(0.0, content - viewH), span = std::max(0.0, total - viewH);
+        const double scale = total > kVirtualListMaxPx && room > 0.0 ? span / room : 1.0;
+        ListState& st = cx.state<ListState>(id);
+        const double s = static_cast<double>(off.y);
+        if (scale == 1.0)
+            st.pos = s;
+        else if (off.y != st.shown)
+            st.pos = s * scale;                      // moved by the scrollbar, scrollTo, keys: follow it
+        st.pos = std::clamp(st.pos, 0.0, span);
+        st.shown = off.y;
+        // the rows in view, in double, clamped before any cast
+        const double firstD = std::floor(st.pos / ih) - static_cast<double>(over);
+        const double lastD = std::ceil((st.pos + viewH) / ih) + static_cast<double>(over);
+        const int first = static_cast<int>(std::clamp(firstD, 0.0, static_cast<double>(count)));
+        const int last = static_cast<int>(std::clamp(lastD, static_cast<double>(first), static_cast<double>(count)));
+        // rows positioned relative to the first one built: their own offsets are small exact numbers; only the
+        // block's top is large (and lands on the scroll offset's grid, so rows move together, never apart)
+        Element rows = div();
+        rows.cls("virtuallist-rows").absolute().left(0).right(0)
+            .top(static_cast<float>(s - (st.pos - static_cast<double>(first) * ih)))
+            .h(static_cast<float>(static_cast<double>(last - first) * ih));
         if (row)
             for (int i = first; i < last; ++i)
             {
                 Element r = row(i);
-                r.key(static_cast<int64_t>(i)).absolute().left(0).right(0).top(static_cast<float>(i) * ih).h(ih);
-                content.child(std::move(r));
+                r.key(static_cast<int64_t>(i)).absolute().left(0).right(0)
+                    .top(static_cast<float>(static_cast<double>(i - first) * ih)).h(ihf);
+                rows.child(std::move(r));
             }
-        return take(div().id(id).type("virtuallist").onScroll([] {}).child(std::move(content)));
+        Element contentEl = div();
+        contentEl.cls("virtuallist-content").relative().shrink0().h(static_cast<float>(content));
+        contentEl.child(std::move(rows));
+        Element e = div();
+        e.id(id).type("virtuallist").onScroll([] {});
+        if (scale != 1.0)
+        {
+            View* v = &cx.view();
+            const std::string sid(id);
+            ListState* sp = &st;
+            e.onWheel([v, sid, sp, scale, span, ihf](const MouseWheelEvent& w)
+            {
+                if (w.dy == 0.0f || w.mods.shift)
+                    return;
+                const double px = static_cast<double>(scroll::wheelPx(w.dy, w.smooth, ihf));
+                if (!std::isfinite(px))
+                    return;
+                w.preventDefault();
+                w.stopPropagation();
+                sp->pos = std::clamp(sp->pos - px, 0.0, span);
+                const float to = static_cast<float>(sp->pos / scale);
+                sp->shown = to;
+                v->scrollTo(sid, 0.0f, to);
+                v->invalidate();
+            });
+        }
+        e.child(std::move(contentEl));
+        return e;
     }
 
     // ---- overlays ----------------------------------------------------------------------------------------------

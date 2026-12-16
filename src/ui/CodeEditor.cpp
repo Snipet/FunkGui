@@ -227,14 +227,17 @@ namespace funkgui::ui
             // The layout may have moved it since the last build (a restyle, a scroll): its box is what is drawn.
             if (!sameRect(r, ted.bounds()))
                 ted.setBounds(r);
-            sp->advance(info.time);
             ted.draw(c, faded(sp->theme, info.opacity), false);
         });
         e.id(id).type("codeeditor").textInput().cursor(Cursor::text).role(a11yrole::editableText);
-        e.a11yValue(st.value);
+        e.a11yValueFn([sp] { return sp->value; });   // read when accessibility asks, not copied per build
         const TextEditorOptions& eo = ed->options();
         if (focused && eo.blinkCaret && eo.blinkPeriod > 0.0f && std::isfinite(eo.blinkPeriod))
+        {
             e.animate(eo.blinkPeriod * 0.5f, st.blinkOrigin);
+            // the blink's clock follows the View's in the component tick hook (draw() only reads it)
+            e.onTick([sp](const TickEvent& t) { sp->advance(t.time); });
+        }
         if (focused)
         {
             const Rect b = ed->bounds();

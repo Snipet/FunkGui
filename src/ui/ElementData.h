@@ -52,6 +52,7 @@ namespace funkgui::ui::detail
         std::function<void(const DragEvent&)>       drag[3];       // start, drag, end
         std::function<void(const DropEvent&)>       files;
         std::function<void(const ScrollEvent&)>     scroll;        // UI-COMPONENTS
+        std::function<void(const TickEvent&)>       tick;          // FIX-UI-C: Element::onTick
         A11yActionFn                                a11y;
         uint32_t                                    mask = 0;      // 1 << Slot for each handler set
 
@@ -70,6 +71,7 @@ namespace funkgui::ui::detail
             for (auto& d : drag) d = nullptr;
             files = nullptr;
             scroll = nullptr;
+            tick = nullptr;
             a11y = nullptr;
             mask = 0;
         }
@@ -112,6 +114,7 @@ namespace funkgui::ui::detail
         bool        hasRole = false;
         A11yRole    role = A11yRole::staticText;
         std::string label, a11yValue;
+        std::function<std::string()> a11yValueFn;   // FIX-UI-C: asked for only by View::accessibility()
         bool        hasRange = false;
         double      v = 0.0, lo = 0.0, hi = 1.0, step = 0.0;
         // content

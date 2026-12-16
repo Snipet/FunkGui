@@ -122,14 +122,91 @@ namespace funkgui::ui
             return s;                                // (shown is read only while running)
         T.shown = transitionLerp(T.from, s, easeValue(T.easing, progressOf(T)), T.props);
         transitioning = true;
+        if (T.elapsed > static_cast<double>(T.delay) || !(T.delay > 0.0f))
+            transitionMoving = true;                 // FIX-UI-C (#14): a delay alone does not ask for full rate
         return T.shown;
     }
 
     // ---- the clock --------------------------------------------------------------------------------------------------
 
+    namespace
+    {
+        constexpr float kSpringMinStiffness = 0.01f, kSpringMax = 1e6f;
+
+        // FIX-UI-C (REVIEW-C #4): a damped spring per unit mass, x'' = -k (x - to) - c x', advanced by its exact
+        // solution over dt (no integrator to go unstable; the same numbers on every platform up to libm). y is the
+        // offset from the target, v the speed.
+        void springStep(double k, double c, double dt, double& y, double& v) noexcept
+        {
+            const double w0 = std::sqrt(k);
+            const double zeta = c / (2.0 * w0);
+            const double disc = 1.0 - zeta * zeta;
+            if (std::fabs(disc) < 1e-9)
+            {
+                const double e = std::exp(-w0 * dt), b = v + w0 * y;
+                const double ny = (y + b * dt) * e;
+                v = (v - w0 * b * dt) * e;
+                y = ny;
+            }
+            else if (disc > 0.0)
+            {
+                const double wd = w0 * std::sqrt(disc), a = zeta * w0;
+                const double e = std::exp(-a * dt), cs = std::cos(wd * dt), sn = std::sin(wd * dt);
+                const double b = (v + a * y) / wd;
+                const double ny = e * (y * cs + b * sn);
+                v = e * ((b * wd - a * y) * cs - (y * wd + a * b) * sn);
+                y = ny;
+            }
+            else
+            {
+                const double s = w0 * std::sqrt(-disc);
+                const double r1 = -zeta * w0 + s, r2 = -zeta * w0 - s;   // r2 < r1 < 0
+                const double c2 = (v - r1 * y) / (r2 - r1), c1 = y - c2;
+                const double e1 = std::exp(r1 * dt), e2 = std::exp(r2 * dt);
+                y = c1 * e1 + c2 * e2;
+                v = c1 * r1 * e1 + c2 * r2 * e2;
+            }
+        }
+    }
+
+    // FIX-UI-C: whether node i's paint can be seen now: displayed and visible, not fully transparent, its ink inside
+    // the view and its clip, and not wholly under an opaque overlay root drawn above it. A translucent cover (a modal's
+    // scrim) shows what is under it: that counts as seen.
+    bool View::Impl::seen(uint32_t i) const
+    {
+        const Node& n = nodes[i];
+        if (!n.visible() || !(n.opacity > 0.0f))
+            return false;
+        Ink view{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h) };
+        if (n.clipped)
+        {
+            const Ink cl = Ink::of(n.clip);
+            view = { std::max(view.x0, cl.x0), std::max(view.y0, cl.y0), std::min(view.x1, cl.x1),
+                     std::min(view.y1, cl.y1) };
+        }
+        if (!n.sub.meets(view))
+            return false;
+        const Ink in{ std::max(n.sub.x0, view.x0), std::max(n.sub.y0, view.y0), std::min(n.sub.x1, view.x1),
+                      std::min(n.sub.y1, view.y1) };   // what of it can show
+        for (size_t k = n.layer; k < overlays.size(); ++k)
+        {
+            const uint32_t r = overlays[k].node;
+            if (r >= nodes.size())
+                continue;
+            const Node& o = nodes[r];
+            if (!o.visible() || o.opacity < 1.0f || o.computed.visual.background.a != 255
+                || (o.ret != nullptr && o.ret->trans && o.ret->trans->running))
+                continue;
+            const Rect ob = screenBorder(r);
+            if (in.x0 >= ob.x && in.y0 >= ob.y && in.x1 <= ob.right() && in.y1 <= ob.bottom())
+                return false;
+        }
+        return true;
+    }
+
     void View::Impl::advance(float dt)
     {
-        const double step = dt > 0.0f ? static_cast<double>(dt) : 0.0;
+        const double step = dt > 0.0f && std::isfinite(dt) ? static_cast<double>(dt) : 0.0;
         time += step;
 
         if (transitioning)
@@ -137,6 +214,7 @@ namespace funkgui::ui
             // FIX-UI-B (#14): the nodes that transition are restyled, nothing else; the restyle sets transitioning
             // again while one still runs
             transitioning = false;
+            transitionMoving = false;
             bool sleeping = false, moving = false;
             for (uint32_t i = 0; i < nodes.size(); ++i)
             {
@@ -156,7 +234,10 @@ namespace funkgui::ui
                     moving = true;
                 }
             }
-            transitioning = sleeping;                // the restyle sets it again for those that move on
+            // FIX-UI-C (#14): a transition that only waits out its delay keeps `transitioning` (it is advanced by
+            // every tick, the idle ticks a host gives at >= 10 Hz included) but not transitionMoving, so the View does
+            // not ask for full rate while it waits; the restyle sets both again for those that move on
+            transitioning = sleeping;
             if (moving)
                 paintDirty = true;
         }
@@ -171,15 +252,21 @@ namespace funkgui::ui
                     continue;
                 if (t.spring)
                 {
-                    const int steps = std::max(1, static_cast<int>(std::ceil(step * 240.0)));
-                    const float sub = static_cast<float>(step) / static_cast<float>(steps);
-                    for (int i = 0; i < steps; ++i)
-                    {
-                        const float a = t.k * (t.to - t.value) - t.c * t.vel;
-                        t.vel += a * sub;
-                        t.value += t.vel * sub;
-                    }
-                    if (std::fabs(t.to - t.value) < 1e-3f && std::fabs(t.vel) < 1e-3f)
+                    // FIX-UI-C (REVIEW-C #4): the exact solution, parameters clamped (spring()), a non-finite state
+                    // and a spring older than kSpringLife snap to the target
+                    constexpr double kSpringLife = 20.0;
+                    t.elapsed += step;
+                    double y = static_cast<double>(t.value) - static_cast<double>(t.to);
+                    double v = static_cast<double>(t.vel);
+                    if (step > 0.0)
+                        springStep(static_cast<double>(t.k), static_cast<double>(t.c), step, y, v);
+                    const double nv = static_cast<double>(t.to) + y;
+                    t.value = static_cast<float>(nv);
+                    t.vel = static_cast<float>(v);
+                    const bool finite = std::isfinite(nv) && std::isfinite(v) && std::isfinite(t.value)
+                                     && std::isfinite(t.vel);
+                    if (!finite || t.elapsed >= kSpringLife
+                        || (std::fabs(t.to - t.value) < 1e-3f && std::fabs(t.vel) < 1e-3f))
                     {
                         t.value = t.to;
                         t.vel = 0.0f;
@@ -210,8 +297,8 @@ namespace funkgui::ui
         for (uint32_t i : animNodes)
         {
             Node& n = nodes[i];
-            if (!n.visible())
-                continue;
+            if (!seen(i))
+                continue;                            // FIX-UI-C: clipped out, transparent or covered: no repaint
             if (!(n.el->animPeriod > 0.0f))
             {
                 animFull = true;
@@ -241,6 +328,29 @@ namespace funkgui::ui
         }
     }
 
+    // FIX-UI-C: Element::onTick, every tick for each displayed, enabled element that has one (the caller holds the
+    // dispatch guard). A handler does not rebuild by itself (TickEvent).
+    void View::Impl::runTickHandlers(float dt)
+    {
+        if (tickNodes.empty())
+            return;
+        const float d = dt > 0.0f && std::isfinite(dt) ? dt : 0.0f;
+        for (size_t k = 0; k < tickNodes.size(); ++k)   // by index: a handler cannot rebuild here
+        {
+            const uint32_t i = tickNodes[k];
+            if (i >= nodes.size())
+                continue;
+            const Node& n = nodes[i];
+            if (!n.displayed || n.disabled || !n.el->hasHandlers || !n.el->handlers || !n.el->handlers->tick)
+                continue;
+            TickEvent e;
+            e.dt = d;
+            e.time = time;
+            e.bounds = screenBorder(i);
+            n.el->handlers->tick(e);                 // (no handlerRan: it asks for a rebuild with invalidate())
+        }
+    }
+
     // ---- scroll events ------------------------------------------------------------------------------------------
 
     void View::Impl::checkScroll()
@@ -261,7 +371,7 @@ namespace funkgui::ui
             ScrollEvent e;
             e.offset = { r.scrollX, r.scrollY };
             e.bounds = screenBorder(i);
-            e.disabled = n.el->disabled;
+            e.disabled = n.disabled;
             n.el->handlers->scroll(e);
             handlerRan = true;
         }
@@ -303,7 +413,11 @@ namespace funkgui::ui
             an = nodeByIdent(r.anchorIdent);
         else if (!o.anchorId.empty())
             an = nodeById(o.anchorId);
-        if (an != kNone && an < mainCount)
+        // FIX-UI-C (REVIEW-C #2): an anchor in the tree, or in another overlay placed before this one
+        if (an != kNone && r.node < nodes.size()
+            && (an < mainCount || (nodes[an].layer != nodes[r.node].layer && nodes[an].layer >= 1
+                                   && static_cast<size_t>(nodes[an].layer - 1u) < overlayPlaced.size()
+                                   && overlayPlaced[nodes[an].layer - 1u] != 0)))
             a = screenBorder(an);
         const float W = static_cast<float>(w), H = static_cast<float>(h), ow = laid.w, oh = laid.h, g = o.gap;
         const auto along = [&](float start, float len, float size)
@@ -374,7 +488,7 @@ namespace funkgui::ui
             for (uint32_t i = r; i < nodes.size() && nodes[i].layer == k + 1; ++i)
             {
                 const Node& d = nodes[i];
-                if (d.el->focusable && !d.el->disabled && d.el->tabIndex >= 0 && d.visible())
+                if (d.el->focusable && !d.disabled && d.el->tabIndex >= 0 && d.visible())
                 {
                     first = i;
                     break;
@@ -450,8 +564,10 @@ namespace funkgui::ui
         auto [it, made] = im.tweens.try_emplace(detail::nameHash(key));
         TweenRec& t = it->second;
         t.used = im.generation;
-        t.k = stiffness > 0.0f && std::isfinite(stiffness) ? stiffness : 170.0f;
-        t.c = damping >= 0.0f && std::isfinite(damping) ? damping : 26.0f;
+        // FIX-UI-C (REVIEW-C #4): clamped; a non-finite or negative parameter takes its default
+        t.k = stiffness > 0.0f && std::isfinite(stiffness) ? std::clamp(stiffness, kSpringMinStiffness, kSpringMax)
+                                                            : 170.0f;
+        t.c = damping >= 0.0f && std::isfinite(damping) ? std::min(damping, kSpringMax) : 26.0f;
         if (!std::isfinite(target))
             return t.value;                          // FIX-UI-B (REVIEW-C #9): a non-finite target is dropped
         if (made)
@@ -464,7 +580,8 @@ namespace funkgui::ui
         {
             t.spring = true;
             t.to = target;
-            if (ease::timeScale() == 0.0f)
+            t.elapsed = 0.0;                         // its lifetime counts from the last new target
+            if (ease::timeScale() == 0.0f || !(t.c > 0.0f))   // FIX-UI-C: damping 0 never settles: it lands at once
             {
                 t.value = target;
                 t.vel = 0.0f;
