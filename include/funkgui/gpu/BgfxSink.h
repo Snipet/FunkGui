@@ -35,34 +35,39 @@
 // u_viewSize and canvas/Expand.h gradientShading's: u_gradRect, u_gradRadii, u_gradGeom, u_gradParams, u_gradRange,
 // u_gradPos[8], u_gradCol[8]. One whose program bgfx refused or whose scissor is empty makes no draw call (the first
 // counted in lastSkipped(): the rest of the frame draws as ever). The program
-// is process-wide, made at the first gradient draw and destroyed when bgfx shuts down. Consecutive gradient draws are
-// batched (below, "Gradient runs"); this is the reference path and the fallback.
+// is process-wide, made at the first gradient draw and destroyed when bgfx shuts down. This is what every sink does by
+// default; batching consecutive gradient draws is opt-in (below, "Gradient runs"), and this path is its reference and
+// fallback.
 //
-// v0.29.0, gradient runs: gradient draws that follow each other in the plan with nothing between them (no primitive,
-// text, shader or image draw: the order is never changed, and nothing is merged across one) are one draw call of the
-// batched gradient program (shaders/vs_gradient_batch.sc with shaders/fs_gradient_batch.sc; src/gpu/GradientGpu.h),
-// one instance of the context's unit quad each: an 80-byte record (its quad's corners and v_px there, picked from
-// expandGradient's vertices; gradientPixels as the pixels it may write; its row) after the primitives' records in the
-// one instance data buffer, and its gradientShading numbers in one row of a table texture (RGBA32F, 21 texels a row,
-// at most kGradientTableRows rows: a longer run is split into one call per table). The fragment shader is
-// fs_gradient.sc's arithmetic over the table's numbers, and gradientPixels' scissor becomes a test of gl_FragCoord
-// against the record's pixels (a discard), so the pixels are the ones the draws make one call each (fg.desktop.
-// gradient_batch compares them). The tables are made by the submit() that draws them, from its own rows, and destroyed
-// after its draws (bgfx frees them after the frame), so editors sharing a bgfx::frame() never see each other's rows.
-// The vertices of every gradient draw are still in the vertex buffer (a refused table falls back to them).
-// - When: in GradientBatching::automatic (the default) a run of kGradientMinRun (4) or more gradient draws that draw
-//   (non-empty scissor); a shorter run draws as above, with no table. always: every drawing gradient draw batched, a
-//   run of one too (diagnosis, tests). The threshold is measured (2026-12-16, software renderers only, on a shared
-//   machine whose repeats vary by up to half: 200 runs of n gradients and a box between runs, a frame's time one call
-//   each / batched, two runs where given): lavapipe, boxes 3 px (the calls' cost alone): n = 2 16.3 / 17.1 and
-//   9.1 / 7.7 ms, 4 18.6 / 10.1 and 28.7 / 13.4, 8 31.8 / 15.3 and 26.9 / 12.9; boxes 18 px: 2 14.0 / 21.4 and
-//   11.1 / 17.0, 4 41.7 / 30.3 and 19.9 / 30.8, 8 45.9 / 46.8 and 35.7 / 51.3 (WebGlSink's figures, which put its
-//   threshold at 8, are in web/WebGlSink.h). A run of 2 did not reliably gain; from 4 the calls' cost falls by about
-//   half. The rest is
-//   per pixel: the batched fragment shader reads its numbers from a texture, which a software renderer pays for at
-//   every pixel (its larger boxes: often slower at every length). A GPU is expected to gain
-//   earlier; not measured here. off: none (the reference). The environment's GRADIENT_BATCH (funkgui::env, read
-//   when the sink is constructed) = 0 makes a sink start off, = always start always.
+// v0.29.0, gradient runs (opt-in: GradientBatching::off is the default): gradient draws that follow each other in the
+// plan with nothing between them (no primitive, text, shader or image draw: the order is never changed, and nothing is
+// merged across one) are one draw call of the batched gradient program (shaders/vs_gradient_batch.sc with
+// shaders/fs_gradient_batch.sc; src/gpu/GradientGpu.h), one instance of the context's unit quad each: an 80-byte
+// record (its quad's corners and v_px there, picked from expandGradient's vertices; gradientPixels as the pixels it
+// may write; its row) after the primitives' records in the one instance data buffer, and its gradientShading numbers
+// in one row of a table texture (RGBA32F, 21 texels a row, at most kGradientTableRows rows: a longer run is split into
+// one call per table). The fragment shader is fs_gradient.sc's arithmetic over the table's numbers, and
+// gradientPixels' scissor becomes a test of gl_FragCoord against the record's pixels (a discard), so the pixels are
+// the ones the draws make one call each (fg.desktop.gradient_batch compares them). The tables are made by the submit()
+// that draws them, from its own rows, and destroyed after its draws (bgfx frees them after the frame), so editors
+// sharing a bgfx::frame() never see each other's rows. The vertices of every gradient draw are still in the vertex
+// buffer (a refused table falls back to them).
+// - Why off by default: batching saves draw calls (a run of n gradients is one call instead of n) and costs a table
+//   read per pixel (21 texelFetch-sized reads of numbers that one call each gets as uniforms). Measured 2026-12-16 on
+//   software renderers only (lavapipe here, SwiftShader in web/WebGlSink.h), on a shared machine whose repeats vary by
+//   up to half: 200 runs of n gradients with a box between runs, a frame's ms one call each / batched, two runs: boxes
+//   of 3 px (the calls' cost alone): n = 2 16.3 / 17.1 and 9.1 / 7.7, 4 18.6 / 10.1 and 28.7 / 13.4, 8 31.8 / 15.3
+//   and 26.9 / 12.9; boxes of 18 px: 2 14.0 / 21.4 and 11.1 / 17.0, 4 41.7 / 30.3 and 19.9 / 30.8, 8 45.9 / 46.8 and
+//   35.7 / 51.3. So the calls' cost halves from runs of 4, but once the gradients cover real area the per-pixel reads
+//   take that back or more, whatever the run's length. No real GPU has been measured; on one the reads are expected to
+//   be cheap and the calls dear. Someone with a real GPU can repeat fg.desktop.gradient_batch's timing notes (and the
+//   sink page's) and turn it on per sink, or for a process with GRADIENT_BATCH.
+// - Modes: off (the default): every gradient one call, as above; no table, no record, no other uniform or sampler, the
+//   draw calls and state that sink made before gradient runs existed. automatic: a run of kGradientMinRun (4) or more
+//   gradient draws that draw (non-empty scissor) where the device can (below); a shorter run one call each. always:
+//   every drawing gradient draw batched, a run of one too (diagnosis, tests). The environment's GRADIENT_BATCH
+//   (funkgui::env, read when the sink is constructed): 1 or auto start automatic, always start always, 0 or anything
+//   else or unset off.
 // - Where it can: the batched program exists only where bgfx reports instancing, RGBA32F 2D textures and a context
 //   quad (BgfxContext::instancing()), on FunkGui's renderer; it is used only while Config::instancing is on and the
 //   gradient program exists (with that refused, gradient draws draw nothing and are counted, as above); else every
@@ -181,6 +186,7 @@ namespace funkgui
         static void setTestRefusals(const TestRefusals&) noexcept;
 
         // ---- v0.29.0 additions: gradient runs in one draw call (the header, "Gradient runs") -----------------------
+        // off is the default (the header's "Why off by default"); a sink starts as GRADIENT_BATCH says.
         enum class GradientBatching : uint8_t { automatic, off, always };
         void setGradientBatching(GradientBatching mode) noexcept { batching_ = mode; }
         GradientBatching gradientBatching() const noexcept { return batching_; }

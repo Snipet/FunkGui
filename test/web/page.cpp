@@ -64,7 +64,8 @@
 // draws the gradients' scene byte for byte as the same scene without its gradients, counting each in
 // gradientsNotDrawn().
 //
-// v0.29.0, gradient runs (web/WebGlSink.h): last, a new sink draws the gradients' scene and runs of 60 and 600
+// v0.29.0, gradient runs (web/WebGlSink.h; opt-in): last, a new sink is off by default (60 consecutive gradients: 60
+// calls, byte for byte as off); then it draws the gradients' scene and runs of 60 and 600
 // consecutive gradient draws per case, batched (the scene with always: its runs are shorter than automatic's 8) and
 // unbatched (GradientBatching::off): the same pixels within 1 but for
 // at most 0.5 per mille of seam samples, one draw call for the 60, three for the 600; a sink built with the batched
@@ -1140,6 +1141,19 @@ namespace
                 consecutiveGradients(*page.canvas, n);
             return page.canvas->end();
         };
+        // The default (no GRADIENT_BATCH in a page): off, so 60 consecutive gradients are 60 calls, none batched,
+        // byte for byte what off draws.
+        {
+            const PrimList list = frame(kCases[0], 60);
+            check(sink.gradientBatching() == WebGlSink::GradientBatching::off, "a new sink's gradient batching is off");
+            sink.submit(list, kLogicalW, kLogicalH);
+            const Image byDefault = sink.readPixels();
+            const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
+            sink.setGradientBatching(WebGlSink::GradientBatching::off);
+            sink.submit(list, kLogicalW, kLogicalH);
+            check(calls == 60 && batchedCalls == 0 && sameImage(byDefault, sink.readPixels()),
+                  "by default 60 consecutive gradients are 60 draw calls, none batched, byte for byte as off");
+        }
         for (const Case& k : kCases)
             for (const int n : { 0, 60, 600 })
             {

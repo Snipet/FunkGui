@@ -92,15 +92,14 @@ namespace funkgui
 
     BgfxSink::GradientBatching BgfxSink::batchingFromEnvironment() noexcept
     {
+        // Off unless asked for (gpu/BgfxSink.h "Gradient runs"): 1 or auto automatic, always always, else off.
         const char* v = env("GRADIENT_BATCH");
-        if (v == nullptr)
+        const std::string_view value(v != nullptr ? v : "");
+        if (value == "1" || value == "auto")
             return GradientBatching::automatic;
-        const std::string_view value(v);
-        if (value == "0")
-            return GradientBatching::off;
         if (value == "always")
             return GradientBatching::always;
-        return GradientBatching::automatic;
+        return GradientBatching::off;
     }
 
     BgfxSink::Result BgfxSink::submit(const PrimList& list, bgfx::ViewId view, bgfx::FrameBufferHandle fb, int physW,

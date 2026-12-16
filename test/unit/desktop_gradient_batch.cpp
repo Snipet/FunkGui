@@ -18,7 +18,10 @@
 //              (kGradientMinRun) batched; a run of one draws unbatched in automatic,
 //              batched in always
 //   none.*     a frame without gradients: the same draw calls, bytes and pixels with batching on and off, no table
-//   fallback.* the batched program refused, a table refused, and GRADIENT_BATCH=0: the same pixels, one call each
+//   fallback.* the batched program refused or a table refused: the same pixels, one call each
+//   env.*      GRADIENT_BATCH: 0 off, 1 and auto automatic, always always, unset off
+//   default.*  a sink as constructed is off: 60 consecutive gradients are 60 calls, no table; the bytes, calls and
+//              pixels of off (gradient runs are opt-in: gpu/BgfxSink.h)
 //   config.*   BgfxContext::Config::instancing off: no gradient drawn instanced either
 //   overflow.* the transient buffer filled until a frame's vertices fit and its records do not: drawn one call each
 //              (not dropped); 1 KiB fuller, dropped
@@ -551,23 +554,37 @@ int main(int argc, char** argv)
         claim(P, "fallback.back", back.calls.batchedCalls == (batches ? 1u : 0u) && compare(back, b).close(),
               "with the refusals lifted the run is batched again");
 
-        T::setEnv("FUNKGUI_GRADIENT_BATCH", "0");
-        funkgui::envReload();
-        BgfxSink fromEnvironment;
-        T::setEnv("FUNKGUI_GRADIENT_BATCH", "always");
-        funkgui::envReload();
-        BgfxSink alwaysFromEnvironment;
-        T::unsetEnv("FUNKGUI_GRADIENT_BATCH");
-        funkgui::envReload();
-        BgfxSink unset;
-        claim(P, "fallback.environment",
-              fromEnvironment.gradientBatching() == BgfxSink::GradientBatching::off
-                  && alwaysFromEnvironment.gradientBatching() == BgfxSink::GradientBatching::always
-                  && unset.gradientBatching() == BgfxSink::GradientBatching::automatic,
-              "GRADIENT_BATCH = 0 and = always, read when a sink is constructed");
-        const Shot env = shoot(fromEnvironment, list, 1.0f);
-        claim(P, "fallback.environment_draws", env.calls.batchedCalls == 0 && compare(env, b).most == 0,
-              "a sink made with GRADIENT_BATCH=0 draws one call per gradient");
+        // GRADIENT_BATCH, read when a sink is constructed: 0 off, 1 and auto automatic, always always, unset off.
+        const auto modeFor = [](const char* value) {
+            if (value != nullptr)
+                T::setEnv("FUNKGUI_GRADIENT_BATCH", value);
+            else
+                T::unsetEnv("FUNKGUI_GRADIENT_BATCH");
+            funkgui::envReload();
+            return BgfxSink().gradientBatching();
+        };
+        using M = BgfxSink::GradientBatching;
+        claim(P, "env.zero_off", modeFor("0") == M::off, "GRADIENT_BATCH=0 selects off");
+        claim(P, "env.one_automatic", modeFor("1") == M::automatic, "GRADIENT_BATCH=1 selects automatic");
+        claim(P, "env.auto_automatic", modeFor("auto") == M::automatic, "GRADIENT_BATCH=auto selects automatic");
+        claim(P, "env.always_always", modeFor("always") == M::always, "GRADIENT_BATCH=always selects always");
+        claim(P, "env.unset_off", modeFor(nullptr) == M::off, "with GRADIENT_BATCH unset a sink starts off");
+
+        // ---- default.*: a sink as constructed (GRADIENT_BATCH unset) draws as before gradient runs existed.
+        BgfxSink fresh;
+        const funkgui::PrimList sixty = record(consecutive(60), 1.0f);
+        const Shot d = shoot(fresh, sixty, 1.0f), r = shoot(reference, sixty, 1.0f);
+        claim(P, "default.off", fresh.gradientBatching() == M::off, "the default mode is off");
+        claim(P, "default.sixty_calls",
+              d.calls.drawCalls == 60 && d.calls.batchedCalls == 0 && d.calls.tables == 0 && d.calls.refusedTables == 0
+                  && d.draws == 60,
+              "60 consecutive gradients: 60 draw calls, no batched call, no table");
+        claim(P, "default.same_as_off", d.bytes == r.bytes && d.draws == r.draws && compare(d, r).most == 0,
+              "the default draws the bytes (no instance record), calls and pixels of off");
+        const Shot de = shoot(fresh, list, 1.0f);
+        claim(P, "default.every_kind", de.calls.batchedCalls == 0 && de.calls.tables == 0 && de.bytes == b.bytes
+                                           && compare(de, b).most == 0,
+              "the scene of every kind: one call each, the bytes and pixels of off");
     }
 
     // ---- timing (printed, not judged): 200 runs of n gradients, then a box, batched against one call each; the time

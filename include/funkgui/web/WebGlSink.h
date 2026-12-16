@@ -63,7 +63,8 @@
 // does not compile or link, the sink is still ok() and draws every frame, each gradient draw drawing nothing and
 // counted (gradientsNotDrawn()), and gradientError() says why.
 //
-// Gradient runs (v0.29.0; gpu/BgfxSink.h "Gradient runs"): as on the native sink, gradient draws that follow each other
+// Gradient runs (v0.29.0; gpu/BgfxSink.h "Gradient runs"), opt-in as there (GradientBatching::off is the default, for
+// the reasons and figures given there and below): as on the native sink, gradient draws that follow each other
 // in the plan with nothing between them are one instanced draw call (glDrawElementsInstanced over a unit quad) of the
 // batched gradient program (<funkgui/shaders/ui.es300.h> vs_gradient_batch_es300, fs_gradient_batch_es300), one 80-byte
 // record each in an instance buffer and their numbers in an RGBA32F table texture (texelFetch: WebGL2 samples RGBA32F
@@ -152,13 +153,16 @@ namespace funkgui
         // that does not compile, as a browser that refused it would; false stops. Main thread.
         static void refuseGradientProgramForTesting(bool on) noexcept;
 
-        // v0.29.0: gradient runs (the header). automatic: a run of eight or more drawing gradient draws is one call
-        // (BgfxSink batches from 4; measured here in headless Chromium, SwiftShader, 200 runs of n gradients of 3 px,
-        // a frame's ms one call each / batched, two runs: n = 2 8.3 / 8.6 and 4.9 / 6.5, 4 12.2 / 12.2 and 6.1 / 7.6,
-        // 8 17.3 / 13.5 and 12.8 / 9.6; of 18 px batched was slower at every n, the table's cost per pixel);
-        // off: every gradient one call (the reference); always: a run of one too. A sink starts as the environment's
-        // GRADIENT_BATCH says (funkgui::env: 0 off, always always), else automatic. gradientBatchReady: the batched
-        // program and its table were built. lastGradientCalls / lastGradientBatchedCalls: the draw calls the last
+        // v0.29.0: gradient runs (the header). off, the default: every gradient one call, exactly the sink's draws
+        // before gradient runs existed (no table, no instance buffer, no other uniform). Off by default because
+        // batching saves draw calls and costs a table read per pixel, and here, measured in headless Chromium
+        // (SwiftShader, software, 2026-12-16, a shared machine; no real GPU measured), the reads won: 200 runs of n
+        // gradients, a frame's ms one call each / batched: boxes of 3 px (the calls' cost alone), n = 2 8.3 / 8.6,
+        // 4.9 / 6.5 and 4.5 / 5.2; 4 12.2 / 12.2, 6.1 / 7.6 and 5.8 / 5.9; 8 17.3 / 13.5, 12.8 / 9.6 and 11.0 / 7.6;
+        // boxes of 18 px, 2 7.3 / 8.3, 3 8.1 / 11.5, 4 11.1 / 13.5, 8 18.7 / 23.2. automatic: a run of eight or more
+        // drawing gradient draws is one call (BgfxSink batches from 4); always: a run of one too. A sink starts as the
+        // environment's GRADIENT_BATCH says (funkgui::env: 1 or auto automatic, always always, else off).
+        // gradientBatchReady: the batched program and its table were built. lastGradientCalls / lastGradientBatchedCalls: the draw calls the last
         // submit() made for gradient draws, and those of them that were batched.
         enum class GradientBatching : uint8_t { automatic, off, always };
         void setGradientBatching(GradientBatching mode) noexcept { batching_ = mode; }

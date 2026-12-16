@@ -722,13 +722,14 @@ namespace funkgui
 
     WebGlSink::GradientBatching WebGlSink::batchingFromEnvironment() noexcept
     {
+        // Off unless asked for (web/WebGlSink.h): 1 or auto automatic, always always, else off.
         const char* v = env("GRADIENT_BATCH");
         const std::string_view value(v != nullptr ? v : "");
-        if (value == "0")
-            return GradientBatching::off;
+        if (value == "1" || value == "auto")
+            return GradientBatching::automatic;
         if (value == "always")
             return GradientBatching::always;
-        return GradientBatching::automatic;
+        return GradientBatching::off;
     }
 
     // The batched program, its vertex array (the unit quad's corners and indices, the records as instanced attributes
