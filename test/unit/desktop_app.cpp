@@ -34,10 +34,17 @@
 //   pinned.*   (v0.29.0) a pinned clock with no window open (keepRunning): after(10) fires after 600 turns, fast
 //   base.*     App::basePath() (no display needed, so these run everywhere): not empty, ends with the platform's
 //              separator, and names the folder this test's executable is in
+//   prefs.*    (v0.29.0) App::preferencesPath(), no display needed: <ENV_PREFIX>PREFS_DIR (a folder of the sandbox not
+//              there yet) named with the separator and made; on Linux without it, SDL's folder under $XDG_DATA_HOME
+//              (pointed into the sandbox), with the organisation of the last App made
+//   title.*    (v0.29.0) HostServices::setWindowTitle from the Panel: SDL's title of its window, read back; empty is
+//              FUNKGUI_PRODUCT_NAME
 // Spec rows only.
 
 #include <funkgui/a11y/A11yItem.h>
 #include <funkgui/canvas/Canvas.h>
+#include <funkgui/core/Config.h>
+#include <funkgui/core/Env.h>
 #include <funkgui/core/Theme.h>
 #include <funkgui/desktop/App.h>
 #include <funkgui/panel/HostServices.h>
@@ -87,8 +94,9 @@ namespace
         bool text = true;
         int  ticks = 0, draws = 0, closes = 0;
         std::vector<std::string> events;
+        funkgui::HostServices* services = nullptr;   // v0.29.0: what the Panel asks setWindowTitle of
 
-        void attach(funkgui::HostServices&) override {}
+        void attach(funkgui::HostServices& s) override { services = &s; }
         int  width() const override { return w; }
         int  height() const override { return h; }
         void tick(float) override { ++ticks; }
@@ -372,6 +380,79 @@ int main(int argc, char** argv)
         P.eq("base.is_the_executables_folder", same, 1);
     }
 
+    // ---- preferencesPath() (v0.29.0): no display needed, so these run everywhere -----------------------------------
+    {
+#if defined(_WIN32)
+        const char separator = '\\';
+#else
+        const char separator = '/';
+#endif
+        const auto u8 = [](const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); };
+        const char* caller = funkgui::env("PREFS_DIR");
+        const std::string callerDir = caller != nullptr ? caller : "";
+        std::error_code ec;
+        const std::filesystem::path root = std::filesystem::current_path(ec) / "prefs-path";   // the test's sandbox
+        std::filesystem::remove_all(root, ec);
+
+        // <ENV_PREFIX>PREFS_DIR names a folder that is not there yet: it is made, and named with the separator.
+        const std::string fresh = (root / "fresh").string();
+        T::setEnv(FUNKGUI_ENV_PREFIX "PREFS_DIR", fresh.c_str());
+        funkgui::envReload();
+        const std::string p1 = D::App::preferencesPath();
+        std::printf("NOTE     preferencesPath() under PREFS_DIR = %s\n", p1.c_str());
+        P.eq("prefs.env_named", p1 == fresh + separator, 1);
+        P.eq("prefs.env_made", std::filesystem::is_directory(u8(p1), ec), 1);
+        P.eq("prefs.env_twice_same", D::App::preferencesPath() == p1, 1);
+        const std::string slashed = fresh + "/";
+        T::setEnv(FUNKGUI_ENV_PREFIX "PREFS_DIR", slashed.c_str());
+        funkgui::envReload();
+        P.eq("prefs.env_separator_kept", D::App::preferencesPath() == slashed, 1);
+
+        // A file there is where the application keeps it, beside the preferences' file.
+        {
+            const std::filesystem::path file = u8(p1) / "session.txt";
+            std::FILE* f = std::fopen(file.string().c_str(), "wb");
+            const bool written = f != nullptr && std::fputs("kept\n", f) >= 0;
+            if (f != nullptr)
+                std::fclose(f);
+            P.eq("prefs.env_writable", written && std::filesystem::file_size(file, ec) == 5u, 1);
+        }
+
+#if defined(__linux__)
+        // Without the variable: SDL's folder, here under $XDG_DATA_HOME pointed into the sandbox (so no real folder
+        // of the user's is made); SDL reads its own copy of the environment, which is set too.
+        {
+            const std::filesystem::path xdg = root / "xdg";
+            T::unsetEnv(FUNKGUI_ENV_PREFIX "PREFS_DIR");
+            T::setEnv("XDG_DATA_HOME", xdg.string().c_str());
+            SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "XDG_DATA_HOME", xdg.string().c_str(), true);
+            funkgui::envReload();
+            const std::string p2 = D::App::preferencesPath();
+            std::printf("NOTE     preferencesPath() without PREFS_DIR = %s\n", p2.c_str());
+            P.eq("prefs.sdl_named", p2 == (xdg / FUNKGUI_PREFS_FOLDER).string() + "/", 1);
+            P.eq("prefs.sdl_made", std::filesystem::is_directory(u8(p2), ec), 1);
+            {
+                D::AppOptions withOrg;
+                withOrg.prefsFile = false;
+                withOrg.prefsOrganisation = "fg-organisation";
+                const D::App app(withOrg);           // opens nothing
+                P.eq("prefs.sdl_organisation",
+                     D::App::preferencesPath() == (xdg / "fg-organisation" / FUNKGUI_PREFS_FOLDER).string() + "/", 1);
+            }
+            const D::App plain{ D::AppOptions{} };   // the last App made names the organisation: none
+            P.eq("prefs.sdl_no_organisation", D::App::preferencesPath() == p2, 1);
+        }
+#else
+        std::printf("NOTE     prefs.sdl_*: Linux only (elsewhere SDL's folder is the user's real one)\n");
+#endif
+        // The caller's sandbox again, for the rows below.
+        if (!callerDir.empty())
+            T::setEnv(FUNKGUI_ENV_PREFIX "PREFS_DIR", callerDir.c_str());
+        else
+            T::unsetEnv(FUNKGUI_ENV_PREFIX "PREFS_DIR");
+        funkgui::envReload();
+    }
+
 #if defined(__linux__)
     const char* display = std::getenv("DISPLAY");    // a test's own check: is there an X server to open a window on
     if (display == nullptr || *display == 0)
@@ -435,6 +516,24 @@ int main(int argc, char** argv)
         P.eq("three.resized", blue.w == 300 && blue.h == 200 && showsPanel(c, blue, note), 1);
         a->setTitle("renamed");
         P.eq("three.title", a->title() == "renamed", 1);
+
+        // ---- v0.29.0: the Panel names its own window (HostServices::setWindowTitle), read back from SDL ------------
+        {
+            P.eq("title.panel_has_its_window", green.services == static_cast<funkgui::HostServices*>(b), 1);
+            const std::string named = "Caf\xc3\xa9 \xe2\x80\x94 B";      // UTF-8
+            if (green.services != nullptr)
+                green.services->setWindowTitle(named);
+            const char* sdl = SDL_GetWindowTitle(b->sdlWindow());
+            P.eq("title.panel_sets_sdl", sdl != nullptr && named == sdl, 1);
+            P.eq("title.window_reads_it", b->title() == named, 1);
+            P.eq("title.other_window_kept", a->title() == "renamed", 1);
+            if (green.services != nullptr)
+                green.services->setWindowTitle("");
+            sdl = SDL_GetWindowTitle(b->sdlWindow());
+            P.eq("title.empty_is_product", sdl != nullptr && std::string(sdl) == FUNKGUI_PRODUCT_NAME, 1);
+            pump(app, 2);
+            P.eq("title.kept_over_frames", b->title() == FUNKGUI_PRODUCT_NAME, 1);
+        }
 
         // ---- the primary closes -----------------------------------------------------------------------------------
         const int bTicks = green.ticks, cTicks = blue.ticks, aCloses = red.closes;

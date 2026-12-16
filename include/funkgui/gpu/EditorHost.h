@@ -54,9 +54,10 @@
 //   - it has a reason of its own: the first frame; a capture (CANVAS_DUMP, UI_SCALE or UI_FIXED_DT draw every frame,
 //     as before, so their frame counts stand); a size, backing scale, zoom or theme other than the last frame's; a
 //     surface made again since (BgfxContext::surfaceRevision: attached, re-attached, resized, rebuilt); a picture or
-//     custom shader replaced or removed since (canvas/Images.h, gpu/ShaderLibrary.h); a last frame that may not be
-//     on screen (a frame found the window hidden, minimised or detached, the sink dropped it, or it was drawn while
-//     macOS reported the window occluded, when bgfx presents nothing) once a frame would reach the screen again
+//     custom shader replaced or removed since (canvas/Images.h, gpu/ShaderLibrary.h); v0.29.0: recorded text runs
+//     gone stale since (text/Fonts.h generation(): the glyph atlas rebuilt, a face unloaded); a last frame that may
+//     not be on screen (a frame found the window hidden, minimised or detached, the sink dropped it, or it was drawn
+//     while macOS reported the window occluded, when bgfx presents nothing) once a frame would reach the screen again
 //     (NativeSurface.h renderViewOccluded); a window that does not keep its last frame (renderViewKeepsFrame: on
 //     Linux every frame is drawn, as before); a window waiting for its framebuffer (BgfxContext::drawable(), which
 //     records and counts the frame as before). On macOS no frame may come while the window is off screen (the
@@ -269,6 +270,8 @@ namespace funkgui
         // v0.29.0 (HostServices.h): from step 4 of a frame through its tick and draw, that frame's FrameInfo::dpi;
         // between frames the next one's: the backing scale (UI_SCALE from its frame on) times the zoom it applies.
         float  dpi() const override;
+        // v0.29.0: setWindowTitle is deliberately HostServices' default (nothing): a plug-in's editor is a guest in
+        // its host's window, and the window's title is the host's (a DAW names it after the track and the plug-in).
 
         class ParentWatcher;                         // G7b: followPlacement() on an ancestor's move (EditorHost.cpp)
 

@@ -15,6 +15,7 @@
 #include <funkgui/gpu/BgfxContext.h>
 #include <funkgui/prefs/UiPreferences.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 
 #define SDL_MAIN_HANDLED                             // SDL_main.h for SDL_SetMainReady() only: main() is the caller's
 #include <SDL3/SDL_main.h>
@@ -28,10 +29,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -189,17 +192,73 @@ namespace funkgui::desktop::detail
             if (installed)
                 return;
             installed = true;
-            std::string folder;
-            if (const char* dir = funkgui::env("PREFS_DIR"); dir != nullptr && *dir != 0)
-                folder = std::string(dir) + "/";
-            else if (char* made = SDL_GetPrefPath(organisation.c_str(), FUNKGUI_PREFS_FOLDER))
-            {
-                folder = made;                       // SDL made the folder; the path ends in a separator
-                SDL_free(made);
-            }
+            setPrefsOrganisation(organisation, true);
+            const std::string folder = prefsFolder(organisation);
             if (!folder.empty())
                 UiPreferences::get().setBackend(prefsFileBackend(folder + kPrefsFileName));
         }
+
+        struct PrefsOrganisation
+        {
+            std::mutex  lock;
+            std::string name;
+            bool        fixed = false;
+        };
+
+        PrefsOrganisation& organisationState()
+        {
+            static PrefsOrganisation o;
+            return o;
+        }
+    }
+
+    //==================================================================================================================
+    // The preferences' folder
+    //==================================================================================================================
+
+    std::string prefsFolder(const std::string& organisation)
+    {
+#if defined(_WIN32)
+        constexpr char kSeparator = '\\';
+#else
+        constexpr char kSeparator = '/';
+#endif
+        const char* dir = funkgui::env("PREFS_DIR");
+        if (dir == nullptr || *dir == 0)
+        {
+            char* made = SDL_GetPrefPath(organisation.c_str(), FUNKGUI_PREFS_FOLDER);
+            if (made == nullptr)
+                return {};
+            std::string folder = made;               // SDL made the folder; the path ends in a separator
+            SDL_free(made);
+            return folder;
+        }
+        std::string folder = dir;
+        if (folder.back() != '/' && folder.back() != kSeparator)
+            folder.push_back(kSeparator);
+        std::error_code ec;
+        const std::filesystem::path p(std::u8string(folder.begin(), folder.end()));
+        std::filesystem::create_directories(p, ec);  // there already is no error
+        if (!std::filesystem::is_directory(p, ec))
+            return {};
+        return folder;
+    }
+
+    void setPrefsOrganisation(const std::string& organisation, bool installed)
+    {
+        PrefsOrganisation& o = organisationState();
+        const std::lock_guard<std::mutex> hold(o.lock);
+        if (o.fixed)
+            return;
+        o.name = organisation;
+        o.fixed = installed;
+    }
+
+    std::string prefsOrganisation()
+    {
+        PrefsOrganisation& o = organisationState();
+        const std::lock_guard<std::mutex> hold(o.lock);
+        return o.name;
     }
 
     //==================================================================================================================
@@ -860,6 +919,7 @@ namespace funkgui::desktop::detail
         state.theme = themeIdx;
         state.images = images::generation();
         state.shaders = shaders::detail::generation();
+        state.fonts = fonts::generation();
         menu.setBounds(static_cast<float>(logicalW), static_cast<float>(logicalH));
         const bool always = firstFrame || fixedClock || !kKeepsFrame;
         const bool forced = always || menu.revision() != menuDrawn || gate.mustDraw(state, reachesScreen);
@@ -902,6 +962,7 @@ namespace funkgui::desktop::detail
         info.fullRate = cadence.wantedFullRate();
         info.overflows = diag.overflows;
         canvas.begin(info);
+        state.fonts = fonts::generation();           // the runs' own: begin() rebuilds a full atlas before recording
         panel.draw(canvas, theme);
         if (!open_)
         {
@@ -937,6 +998,7 @@ namespace funkgui::desktop::detail
             shown = reachesScreen;
         gate.drawn(state, shown);
         drawnList = list;                            // capacity kept
+        drawnFonts = state.fonts;
         haveDrawn = true;
         ++diag.frames;
 
@@ -1783,6 +1845,25 @@ namespace funkgui::desktop::detail
         {
             why = "this renderer cannot read a texture back";
             return false;
+        }
+        // A recording whose text runs went stale since (fonts::generation(): another canvas's begin() rebuilt the
+        // glyph atlas, a face was unloaded) is recorded again from the Panel first, with the frame's own FrameInfo
+        // (draw() advances nothing), so the picture holds its text; the sink would draw those runs as nothing.
+        if (drawnFonts != fonts::generation() && !process().inFrame)
+        {
+            canvas.begin(drawnList.info);
+            const uint64_t recordedFonts = fonts::generation();
+            panel.draw(canvas, theme);
+            if (!open_)
+            {
+                static_cast<void>(canvas.end());
+                why = "the host is not open";
+                return false;
+            }
+            menu.draw(canvas);
+            menuDrawn = menu.revision();
+            drawnList = canvas.end();
+            drawnFonts = recordedFonts;
         }
         const int pw = physW, ph = physH;
         if (static_cast<uint32_t>(std::max(pw, ph)) > caps->limits.maxTextureSize)

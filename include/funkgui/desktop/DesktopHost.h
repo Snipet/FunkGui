@@ -20,11 +20,12 @@
 // logical size; (4) Options::beforeTick, then Panel::tick(dt), or the pinned dt; (5) unless Panel::needsDraw() is false
 // and the host has no reason of its own to draw (gpu/EditorHost.h "Unchanged frames": the first frame, a new size,
 // scale, zoom or theme, a surface made again, a picture or custom shader replaced, a menu that opened, moved or
-// closed), the frame is recorded: FrameInfo as EditorHost fills it, dpi = physical height / logical height; (6) a
-// recording equal to the last one drawn is not submitted (canvas/FrameCompare.h); else BgfxSink::submit, bgfx::frame()
-// and BgfxContext::afterFrame(); (7) Panel::wantsFullRate() is the loop's next rate. On Linux every frame is drawn
-// (an X11 window keeps no picture: gpu/NativeSurface.h renderViewKeepsFrame says why). A window the system reports
-// occluded (wholly covered, or on another desktop) is ticked and not drawn, and drawn again when it is seen.
+// closed; v0.29.0: text/Fonts.h generation() moved, the glyph atlas rebuilt), the frame is recorded: FrameInfo as
+// EditorHost fills it, dpi = physical height / logical height; (6) a recording equal to the last one drawn is not
+// submitted (canvas/FrameCompare.h); else BgfxSink::submit, bgfx::frame() and BgfxContext::afterFrame(); (7)
+// Panel::wantsFullRate() is the loop's next rate. On Linux every frame is drawn (an X11 window keeps no picture:
+// gpu/NativeSurface.h renderViewKeepsFrame says why). A window the system reports occluded (wholly covered, or on
+// another desktop) is ticked and not drawn, and drawn again when it is seen.
 //
 // The loop (web/WebClock.h FrameCadence, the other hosts' cadence): while the Panel wants full rate, or input arrived,
 // frames are paced by the swap chain's vsync (bgfx::frame() waits for the display; never more than about 75 a second
@@ -179,7 +180,9 @@ namespace funkgui::desktop
         // The last frame recorded, drawn again by the GPU into an offscreen target of the window's size in pixels and
         // read back as straight RGBA8, row-major from the top-left, opaque (tests, screenshots): the same draw calls,
         // programs and textures as the window's frame. A menu showing is in it. False with `why` before the first
-        // frame, where bgfx cannot read a texture back, or when the read fails.
+        // frame, where bgfx cannot read a texture back, or when the read fails. v0.29.0: a recording whose text runs
+        // went stale since (text/Fonts.h generation(): the glyph atlas rebuilt) is recorded again first (draw() with
+        // the frame's own FrameInfo), so the picture keeps its loaded-face text.
         bool capture(std::vector<std::uint8_t>& rgba, int& w, int& h, std::string& why);
 
         struct Diagnostics
@@ -224,6 +227,9 @@ namespace funkgui::desktop
         // v0.29.0 (HostServices.h): the display's content scale times the zoom, as the window's pixels hold it (the
         // frame's physical height / logical height); in a frame, that frame's. 1 while the window is not open.
         float  dpi() const override;
+        // v0.29.0 (HostServices.h): the window's title at once (SDL_SetWindowTitle); empty: FUNKGUI_PRODUCT_NAME, as
+        // Options::title. Also before open(): the window then opens with it.
+        void   setWindowTitle(std::string_view utf8) override;
 
     private:
         struct Impl;

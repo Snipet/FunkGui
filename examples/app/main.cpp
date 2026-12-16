@@ -31,9 +31,15 @@ namespace notes
     class DesktopShell final : public Shell
     {
     public:
-        DesktopShell(examples::App& app, Model& model, uint16_t font) : app_(app), model_(model), font_(font) {}
+        DesktopShell(examples::App& app, Model& model, uint16_t font) : app_(app), model_(model), font_(font)
+        {
+            // A note's window is named after its note, and follows a new title typed in either window: through the
+            // window's HostServices::setWindowTitle, the call a Panel makes for itself through host().
+            observer_ = model_.observe([this] { retitleNoteWindows(); });
+        }
         ~DesktopShell() override
         {
+            model_.unobserve(observer_);
             if (worker_.joinable())
                 worker_.join();                          // before the App it posts to goes
         }
@@ -56,9 +62,8 @@ namespace notes
             const auto it = windows_.find(id);
             if (it != windows_.end() && std::find(open.begin(), open.end(), it->second) != open.end())
                 return it->second->raise();              // already open: bring it forward
-            const Note* n = model_.find(id);
             windows_[id] = app_.open(std::make_unique<NoteWindowView>(model_, id, font_),
-                                     { .title = n == nullptr || n->title.empty() ? "Untitled" : n->title,
+                                     { .title = noteTitle(model_.find(id)),
                                        .width = 520,
                                        .height = 600 });
         }
@@ -104,6 +109,20 @@ namespace notes
         void quit() override { app_.quit(); }
 
     private:
+        static std::string noteTitle(const Note* n) { return n == nullptr || n->title.empty() ? "Untitled" : n->title; }
+
+        void retitleNoteWindows()
+        {
+            const auto open = app_.windows();
+            for (const auto& [id, window] : windows_)
+                if (std::find(open.begin(), open.end(), window) != open.end())
+                {
+                    funkgui::HostServices& services = *window;
+                    if (const std::string title = noteTitle(model_.find(id)); title != window->title())
+                        services.setWindowTitle(title);
+                }
+        }
+
         examples::App& app_;
         Model& model_;
         uint16_t font_;
@@ -112,14 +131,17 @@ namespace notes
         std::map<uint64_t, funkgui::desktop::Window*> windows_;   // a note's window, while it is open
         std::thread worker_;
         std::atomic<bool> busy_{ false };
+        int observer_ = 0;
     };
 
-    // Where the session is kept between runs. FUNKGUI_PREFS_DIR when set (the tests' sandbox), else a folder in the
-    // system's temporary directory: FunkGui does not name the preferences folder it uses (see README.md).
+    // Where the session is kept between runs: beside the preferences, in the folder App::preferencesPath() names
+    // (FUNKGUI_PREFS_DIR when set, the tests' sandbox; else the system's folder for an application's settings). The
+    // system's temporary folder only when that is unknown.
     std::filesystem::path autosavePath()
     {
-        if (const char* dir = funkgui::env("PREFS_DIR"))
-            return std::filesystem::path(dir) / "notes-autosave.txt";
+        const std::string dir = funkgui::desktop::App::preferencesPath();   // UTF-8, ends with a separator
+        if (!dir.empty())
+            return std::filesystem::path(std::u8string(dir.begin(), dir.end())) / "notes-autosave.txt";
         std::error_code ec;
         return std::filesystem::temp_directory_path(ec) / "FunkGuiNotes" / "notes-autosave.txt";
     }

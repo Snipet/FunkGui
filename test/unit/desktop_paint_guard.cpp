@@ -11,7 +11,8 @@
 //   atlas.*     with the glyph atlas's texture refused: the frame is drawn as the same frame without its text runs,
 //               each run counted in textRunsWithoutAtlas
 //   stale.*     a kept frame drawn again after the atlas was rebuilt draws its text runs as nothing and counts them
-//               (staleTextRuns); fonts::generation() changed, which is what tells a host to record it again
+//               (staleTextRuns: through a sink of the test's, offscreen); fonts::generation() changed, which is what
+//               tells a host to record it again, and (v0.29.0) the host's capture() does: its runs draw
 //   storm.*     every record call with NaN and infinite arguments between the calls of a scene, and huge finite
 //               calls under an opaque cover: drawn byte for byte as the scene alone, in bounded time
 
@@ -31,7 +32,10 @@
 #include <funkgui/panel/HostServices.h>
 #include <funkgui/panel/Panel.h>
 #include <funkgui/test/Harness.h>
+#include <funkgui/text/FontService.h>
 #include <funkgui/text/Fonts.h>
+
+#include <bgfx/bgfx.h>
 
 #include <chrono>
 #include <cstdint>
@@ -265,19 +269,59 @@ int main(int argc, char** argv)
     // ---- stale.*
     const Shot fresh = shoot(host);
     claim(P, "stale.fresh", fresh.ok && !same(fresh, withoutRuns), "the runs draw with the atlas");
+    // The frame as the host keeps it, recorded here too: since v0.29.0 the host's capture() records a stale frame
+    // again (DesktopHost.h), so the sink's own rule is seen through a sink of the test's, offscreen.
+    funkgui::PrimList keptList;
+    {
+        Canvas recorder(funkgui::FontService::get().atlas());
+        funkgui::FrameInfo info;
+        info.logicalW = kW;
+        info.logicalH = kH;
+        info.dpi = static_cast<float>(host.diagnostics().scale);
+        info.clear = funkgui::Theme::byIndex(0).ground;
+        info.textGamma = funkgui::Theme::byIndex(0).textGamma;
+        recorder.begin(info);
+        panel.draw(recorder, funkgui::Theme::byIndex(0));
+        keptList = recorder.end();
+    }
     const uint64_t g0 = funkgui::fonts::generation();
     funkgui::fonts::setAtlasLimits(funkgui::fonts::atlasLimits());   // rebuilt empty: a new generation
     funkgui::fonts::prewarm(panel.face, "x");        // a glyph in it, so the sink has an atlas of that generation
     const uint64_t g1 = funkgui::fonts::generation();
+    uint32_t staleOffscreen = 0;
+    {
+        const bgfx::Caps* caps = bgfx::getCaps();
+        const auto view = static_cast<bgfx::ViewId>(caps != nullptr ? caps->limits.maxViews - 2u : 0u);
+        const bgfx::TextureHandle target = bgfx::createTexture2D(static_cast<uint16_t>(host.diagnostics().physW),
+                                                                 static_cast<uint16_t>(host.diagnostics().physH),
+                                                                 false, 1, bgfx::TextureFormat::BGRA8,
+                                                                 BGFX_TEXTURE_RT);
+        const bgfx::FrameBufferHandle fb = bgfx::isValid(target) ? bgfx::createFrameBuffer(1, &target, true)
+                                                                 : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
+        if (bgfx::isValid(fb))
+        {
+            Sink offscreen;
+            static_cast<void>(offscreen.submit(keptList, view, fb, host.diagnostics().physW,
+                                               host.diagnostics().physH));
+            staleOffscreen = offscreen.lastSkipped().staleTextRuns;
+            bgfx::frame();
+            bgfx::setViewFrameBuffer(view, BGFX_INVALID_HANDLE);
+            bgfx::destroy(fb);                       // and its texture
+            bgfx::frame();
+        }
+    }
     const Sink::Skipped b3 = Sink::totalSkipped();
-    const Shot kept = again(host);                   // the kept recording, drawn again
+    const Shot kept = again(host);                   // the kept recording: recorded again by capture()
     const Sink::Skipped a3 = Sink::totalSkipped();
-    std::printf("NOTE     after the rebuild: generation %llu -> %llu, %u stale runs\n",
+    std::printf("NOTE     after the rebuild: generation %llu -> %llu; the kept recording drawn offscreen: %u stale "
+                "runs; capture(): %u\n",
                 static_cast<unsigned long long>(g0), static_cast<unsigned long long>(g1),
-                static_cast<unsigned>(a3.staleTextRuns - b3.staleTextRuns));
+                static_cast<unsigned>(staleOffscreen), static_cast<unsigned>(a3.staleTextRuns - b3.staleTextRuns));
     claim(P, "stale.generation", g1 != g0, "fonts::generation() changed with the rebuild");
-    claim(P, "stale.counted", a3.staleTextRuns - b3.staleTextRuns >= 2 && same(kept, withoutRuns),
-          "the kept frame draws its runs as nothing, each counted as stale");
+    claim(P, "stale.counted", staleOffscreen >= 2,
+          "the kept recording drawn again draws its runs as nothing, each counted as stale");
+    claim(P, "stale.capture_records_again", a3.staleTextRuns == b3.staleTextRuns && same(kept, fresh),
+          "capture() records the stale frame again: its runs draw, none stale (v0.29.0)");
     const Shot rerecorded = shoot(host);
     claim(P, "stale.rerecorded", same(rerecorded, fresh), "recorded again, the frame draws its runs as before");
 

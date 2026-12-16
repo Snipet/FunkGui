@@ -184,6 +184,9 @@ namespace funkgui
         // between frames, the next one's: the device pixel ratio (or the uiScale pin) times the zoom it applies, as
         // the browser measured the canvas when nothing has changed since.
         float  dpi() const override;
+        // v0.29.0: setWindowTitle is deliberately HostServices' default (nothing): the canvas is one element of a page
+        // whose title (document.title) is the page's, which may hold other canvases, other hosts or a product's own
+        // page around them. A page that wants it sets document.title itself.
 
         // The DOM's side (src/web/WebHost.cpp): called through function pointers from the listeners' JavaScript.
         static int  onPointer(void* self, int type, double clientX, double clientY, double left, double top,

@@ -19,7 +19,10 @@ to add one), an attached picture and the body; a status bar with the counts and 
 on a Mac) makes a note, Ctrl+F searches, the arrows move through the list, Delete deletes (it asks), Escape backs out,
 Ctrl+S saves, Ctrl+O opens, Ctrl+E exports. A right click on a row opens its menu; a double click opens the note in a
 window of its own. Drop a `.txt` or `.md` file on the window to import it, or a picture to attach it. Closing with
-unsaved changes asks first. The session is kept between runs (autosave every 5 seconds).
+unsaved changes asks first. The session is kept between runs (autosave every 5 seconds), in `notes-autosave.txt`
+beside FunkGui's preferences, in the folder `App::preferencesPath()` names (`~/Library/Application Support/<folder>/`
+on macOS, `%APPDATA%\<folder>\` on Windows, `~/.local/share/<folder>/` on Linux; `FUNKGUI_PREFS_DIR` when set). A
+note's own window is named after the note and follows its title as it is typed in either window.
 
 ## The files
 
@@ -100,5 +103,3 @@ per place and colour (see below).
 - A `focus(id)` asked from a handler for an element that the coming rebuild creates is dropped unless something else
   already asked for the rebuild; `NotesView::tagsRow` calls `invalidate()` first.
 - An `SvgPicture` shown in two colours shows the last one, hence one picture per place and colour in `Icons`.
-- FunkGui does not say where its preferences folder is, so the autosave goes to `FUNKGUI_PREFS_DIR` when set and to the
-  system's temporary folder otherwise.

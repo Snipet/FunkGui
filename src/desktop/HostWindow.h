@@ -161,6 +161,7 @@ namespace funkgui::desktop::detail
         BgfxSink      sink;
         funkgui::detail::FrameGate gate;
         PrimList      drawnList;
+        uint64_t      drawnFonts = 0;                // fonts::generation() drawnList's text runs were recorded at
         bool          haveDrawn = false;
         bool          panelGone = false;             // letPanelGo()
 
@@ -308,4 +309,13 @@ namespace funkgui::desktop::detail
     void   releaseVideo();
     bool   onMainThread();
     HostWindow* findWindow(SDL_WindowID);
+
+    // ---- the preferences' folder (App::preferencesPath; any thread) -------------------------------------------------
+    // The rule for `organisation`: <ENV_PREFIX>PREFS_DIR, else SDL_GetPrefPath; UTF-8, ending with the separator, made
+    // when missing; "" when unknown. The one place the rule is written: the file store's folder and preferencesPath().
+    std::string prefsFolder(const std::string& organisation);
+    // The process's organisation (App.h preferencesPath): an App sets it until a window installs the store, which
+    // fixes it (`installed`).
+    void        setPrefsOrganisation(const std::string& organisation, bool installed);
+    std::string prefsOrganisation();
 }
