@@ -64,8 +64,10 @@
 // draws the gradients' scene byte for byte as the same scene without its gradients, counting each in
 // gradientsNotDrawn().
 //
-// v0.29.0, gradient runs (web/WebGlSink.h): last, a new sink draws the gradients' scene and runs of 60 and 600
-// consecutive gradient draws per case, batched and unbatched (GradientBatching::off): the same pixels within 1 but for
+// v0.29.0, gradient runs (web/WebGlSink.h; opt-in): last, a new sink is off by default (60 consecutive gradients: 60
+// calls, byte for byte as off); then it draws the gradients' scene and runs of 60 and 600
+// consecutive gradient draws per case, batched (the scene with always: its runs are shorter than automatic's 8) and
+// unbatched (GradientBatching::off): the same pixels within 1 but for
 // at most 0.5 per mille of seam samples, one draw call for the 60, three for the 600; a sink built with the batched
 // program refused draws one call per gradient, byte for byte the reference.
 //
@@ -109,6 +111,7 @@
 
 #include <emscripten/em_js.h>
 #include <emscripten/em_macros.h>
+#include <emscripten/emscripten.h>
 #include <emscripten/eventloop.h>
 
 #include <algorithm>
@@ -1138,6 +1141,19 @@ namespace
                 consecutiveGradients(*page.canvas, n);
             return page.canvas->end();
         };
+        // The default (no GRADIENT_BATCH in a page): off, so 60 consecutive gradients are 60 calls, none batched,
+        // byte for byte what off draws.
+        {
+            const PrimList list = frame(kCases[0], 60);
+            check(sink.gradientBatching() == WebGlSink::GradientBatching::off, "a new sink's gradient batching is off");
+            sink.submit(list, kLogicalW, kLogicalH);
+            const Image byDefault = sink.readPixels();
+            const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
+            sink.setGradientBatching(WebGlSink::GradientBatching::off);
+            sink.submit(list, kLogicalW, kLogicalH);
+            check(calls == 60 && batchedCalls == 0 && sameImage(byDefault, sink.readPixels()),
+                  "by default 60 consecutive gradients are 60 draw calls, none batched, byte for byte as off");
+        }
         for (const Case& k : kCases)
             for (const int n : { 0, 60, 600 })
             {
@@ -1148,7 +1164,9 @@ namespace
                 sink.submit(list, physW, physH);
                 const Image reference = sink.readPixels();
                 const uint32_t referenceCalls = sink.lastGradientCalls();
-                sink.setGradientBatching(WebGlSink::GradientBatching::automatic);
+                // The scene's runs (4 and 3 long) are shorter than automatic's threshold: always, to compare them.
+                sink.setGradientBatching(n == 0 ? WebGlSink::GradientBatching::always
+                                                : WebGlSink::GradientBatching::automatic);
                 sink.submit(list, physW, physH);
                 const Image batched = sink.readPixels();
                 const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
@@ -1173,6 +1191,55 @@ namespace
                     check(batchedCalls >= 1 && calls < referenceCalls,
                           name + ": its runs are batched, fewer calls than unbatched");
             }
+        // Many short runs (each run of n gradients, then a box: 200 runs), batched against one call each: the time
+        // of 20 frames each, after two to warm up, read back at the end. Printed, not judged (gpu/BgfxSink.h's
+        // threshold comes from these figures).
+        for (const int n : { 2, 3, 4, 8, -2, -4, -8 })
+        {
+            const float side = n < 0 ? 3.0f : 18.0f;  // a negative count: boxes of 3 x 3 px, the draws' cost alone
+            const int runLength = n < 0 ? -n : n;
+            const Theme th = Theme::byIndex(0);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = 1.0f;
+            info.clear = th.ground;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            for (int r = 0; r < 200; ++r)
+            {
+                const float x = static_cast<float>(r % 20) * 24.0f, y = static_cast<float>(r / 20) * 30.0f;
+                for (int g = 0; g < runLength; ++g)
+                    page.canvas->gradient(funkgui::Rect{ x + 1.0f + static_cast<float>(g) * 2.0f, y + 1.0f, side,
+                                                         side * 1.33f },
+                                          funkgui::Gradient::linear(static_cast<float>(r * 13 + g * 40),
+                                                                    th.accent, th.signal),
+                                          3.0f);
+                page.canvas->rrect(x + 4.0f, y + 18.0f, 14.0f, 6.0f, 2.0f, th.ink100);
+            }
+            const PrimList list = page.canvas->end();
+            double ms[2] = {};
+            uint32_t calls[2] = {};
+            for (int mode = 0; mode < 2; ++mode)
+            {
+                sink.setGradientBatching(mode == 0 ? WebGlSink::GradientBatching::off
+                                                   : WebGlSink::GradientBatching::always);
+                for (int i = 0; i < 2; ++i)
+                    sink.submit(list, kLogicalW, kLogicalH);
+                static_cast<void>(sink.readPixels());
+                const double t0 = emscripten_get_now();
+                for (int i = 0; i < 20; ++i)
+                    sink.submit(list, kLogicalW, kLogicalH);
+                static_cast<void>(sink.readPixels());
+                ms[mode] = (emscripten_get_now() - t0) / 20.0;
+                calls[mode] = sink.lastGradientCalls();
+            }
+            say("measure  200 runs of %d gradients of %.0f px: one call each %.3f ms a frame (%u gradient calls), "
+                "batched %.3f ms (%u calls)", runLength, side, ms[0], static_cast<unsigned>(calls[0]), ms[1],
+                static_cast<unsigned>(calls[1]));
+        }
+        sink.setGradientBatching(WebGlSink::GradientBatching::automatic);
+
         // The batched program refused: one call per gradient, the reference's pixels.
         const PrimList list = frame(kCases[0], 60);
         sink.setGradientBatching(WebGlSink::GradientBatching::off);

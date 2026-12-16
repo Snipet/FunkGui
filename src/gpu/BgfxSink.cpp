@@ -92,15 +92,14 @@ namespace funkgui
 
     BgfxSink::GradientBatching BgfxSink::batchingFromEnvironment() noexcept
     {
+        // Off unless asked for (gpu/BgfxSink.h "Gradient runs"): 1 or auto automatic, always always, else off.
         const char* v = env("GRADIENT_BATCH");
-        if (v == nullptr)
+        const std::string_view value(v != nullptr ? v : "");
+        if (value == "1" || value == "auto")
             return GradientBatching::automatic;
-        const std::string_view value(v);
-        if (value == "0")
-            return GradientBatching::off;
         if (value == "always")
             return GradientBatching::always;
-        return GradientBatching::automatic;
+        return GradientBatching::off;
     }
 
     BgfxSink::Result BgfxSink::submit(const PrimList& list, bgfx::ViewId view, bgfx::FrameBufferHandle fb, int physW,
@@ -172,7 +171,8 @@ namespace funkgui
             gradientSlot_.assign(plan_.size(), -1);
             // The batched program draws only where the gradient program does (it is that program's arithmetic): with
             // the gradient program refused, gradient draws are counted and drawn as nothing, as ever.
-            if (batching_ != GradientBatching::off && ctx.instancing() && bgfx::isValid(gradients::gpu::program()))
+            if (batching_ != GradientBatching::off && ctx.config().instancing && ctx.instancing()
+                && bgfx::isValid(gradients::gpu::program()))
                 batchProgram = gradients::gpu::batchProgram();
             for (std::size_t i = 0; i < plan_.size();)
             {
@@ -189,7 +189,7 @@ namespace funkgui
                     drawing += px.w > 0 && px.h > 0 ? 1 : 0;
                 }
                 const bool batched = bgfx::isValid(batchProgram) && drawing > 0
-                                     && (drawing >= 2 || batching_ == GradientBatching::always);
+                                     && (drawing >= kGradientMinRun || batching_ == GradientBatching::always);
                 for (std::size_t k = i; batched && k < end; ++k)
                 {
                     const uint32_t g = plan_[k].first;
@@ -231,7 +231,7 @@ namespace funkgui
             }
         }
         static_assert(gradients::gpu::kTableRows == kGradientTableRows, "one table size");
-        const auto nInstances = static_cast<uint32_t>(instances_.size());
+        auto nInstances = static_cast<uint32_t>(instances_.size());
         if (asInstances)
             scratch_.clear();
         else
@@ -292,12 +292,30 @@ namespace funkgui
         // the buffer and a later editor's frame in the same bgfx::frame() may still fit, as before v0.26.0. Without
         // records the check is the one before v0.26.0 (bgfx's count, exact for vertices alone), roomFor's first so
         // that bgfx's count cannot wrap after another editor's records.
-        bool fits = true;
-        if (nInstances > 0)
-            fits = roomFor(uint64_t{ nInstances } * kInstanceBytes + (kInstanceBytes - 1)
-                           + (n > 0 ? uint64_t{ n } * sizeof(Vtx) + (sizeof(Vtx) - 1) : 0u));
-        else if (n > 0)
-            fits = roomFor(uint64_t{ n } * sizeof(Vtx)) && bgfx::getAvailTransientVertexBuffer(n, ctx.layout()) >= n;
+        const auto room = [&]
+        {
+            if (nInstances > 0)
+                return roomFor(uint64_t{ nInstances } * kInstanceBytes + (kInstanceBytes - 1)
+                               + (n > 0 ? uint64_t{ n } * sizeof(Vtx) + (sizeof(Vtx) - 1) : 0u));
+            if (n > 0)
+                return roomFor(uint64_t{ n } * sizeof(Vtx))
+                       && bgfx::getAvailTransientVertexBuffer(n, ctx.layout()) >= n;
+            return true;
+        };
+        bool fits = room();
+        if (!fits && !recordGradient_.empty())
+        {
+            // v0.29.0: the gradient runs' records are what did not fit: the gradients draw one call each, as before
+            // gradient runs (their vertices are in the buffer already), rather than the frame being dropped.
+            instances_.resize(primInstances);
+            nInstances = primInstances;
+            recordGradient_.clear();
+            tableTexels_.clear();
+            for (int32_t& slot : gradientSlot_)
+                if (slot >= 0 || slot == -2)
+                    slot = -1;
+            fits = room();
+        }
         if (!fits)
         {
             // The whole frame is one batch, so an exhausted buffer drops everything rather than one class of

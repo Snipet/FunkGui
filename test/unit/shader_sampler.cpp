@@ -21,7 +21,8 @@
 //              format (IMAGE2D_RO) and a binding with no image; on Direct3D 11 an int uniform (no sampler bit).
 // - check.*    check() takes fs_texture_test; a texture of another kind is refused before Metal compiles it; u_params
 //              declared as a sampler is "declared otherwise"; an int uniform, and on macOS a float one, "never sets";
-//              a sampler named u_unorm8 is refused, with nothing compiled;
+//              a sampler named u_unorm8 is refused, with nothing compiled; so are u_gradRect and u_gradCol (v0.29.0:
+//              the gradient program's uniforms);
 //              the other renderer's fs_texture_test is said to be the other renderer's, not a sampler's problem.
 // - set.*      set() registers it; bindTexture() says whether the shader has the sampler; set() of the same id keeps
 //              its bindings and remove(id) drops them (seen through unbindTexture() moving the generation or not).
@@ -381,6 +382,13 @@ int main(int argc, char** argv)
     m = mine;
     P.eq("check.unorm8_patch", renameUniform(m, "s_mask", "u_unorm8"), 1);
     checkRefuses(P, "check.unorm8_sampler", m, "has the name of a uniform FunkGui");
+    // v0.29.0: the gradient program's uniforms (u_gradRect .. u_gradCol, Vec4) likewise; before, check() took one.
+    for (const char* grad : { "u_gradRect", "u_gradCol" })
+    {
+        m = mine;
+        P.eq(std::string("check.") + grad + "_patch", renameUniform(m, "s_mask", grad), 1);
+        checkRefuses(P, std::string("check.") + grad + "_sampler", m, "has the name of a uniform FunkGui");
+    }
     P.eq("check.compiled_nothing", static_cast<int64_t>(D::metalCompileCount() - compiles), 0);
 
     // ---- set: the registry's side -----------------------------------------------------------------------------------

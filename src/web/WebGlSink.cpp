@@ -155,6 +155,9 @@ namespace funkgui
         constexpr int kTableTexels = 21;
         constexpr int kTableRows = 256;
         constexpr int kRecordFloats = 20;
+        // automatic: the shortest run batched. 8 here, not BgfxSink's 4: headless Chromium (SwiftShader) gained at 8
+        // and not at 4 (web/WebGlSink.h).
+        constexpr std::size_t kMinRun = 8;
         constexpr const char* kBrokenFragment = "#version 300 es\nprecision highp float;\n"
                                                 "void main() { this does not compile; }\n";
 
@@ -671,7 +674,7 @@ namespace funkgui
                 }
                 const bool batched = gradientProgram_ != 0 && gradientBatchProgram_ != 0
                                      && batching_ != GradientBatching::off && !run.empty()
-                                     && (run.size() >= 2 || batching_ == GradientBatching::always);
+                                     && (run.size() >= kMinRun || batching_ == GradientBatching::always);
                 if (!batched)
                 {
                     drawGradient(step.first);
@@ -719,13 +722,14 @@ namespace funkgui
 
     WebGlSink::GradientBatching WebGlSink::batchingFromEnvironment() noexcept
     {
+        // Off unless asked for (web/WebGlSink.h): 1 or auto automatic, always always, else off.
         const char* v = env("GRADIENT_BATCH");
         const std::string_view value(v != nullptr ? v : "");
-        if (value == "0")
-            return GradientBatching::off;
+        if (value == "1" || value == "auto")
+            return GradientBatching::automatic;
         if (value == "always")
             return GradientBatching::always;
-        return GradientBatching::automatic;
+        return GradientBatching::off;
     }
 
     // The batched program, its vertex array (the unit quad's corners and indices, the records as instanced attributes
