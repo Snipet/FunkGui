@@ -29,9 +29,17 @@
 #   compiler  the compilers' objects, through CMake's compiler launchers, in a folder outside the checkout of at most
 #             2 GB: ccache on macOS and Linux, sccache on Windows (ccache refuses clang-cl's /clang: options, which
 #             FunkGui's own targets pass; sccache's release is pinned by its SHA-256 below). Key
-#             <tool>-<platform>-<hash of cmake/FunkGuiDeps.cmake>-<commit>, restored from the newest with the same
-#             pins, else the newest of the platform. Saved once the gallery is built, on main, or when nothing was
-#             restored (a branch's first run), so the repository's 10 GB of caches stay main's.
+#             <tool>-<platform>-<hash of cmake/FunkGuiDeps.cmake>-<commit>, restored from the branch's newest with the
+#             same pins, else its newest, else main's. Saved once the build is done: on main, when nothing was restored
+#             (a branch's first run), and (v0.29.0) on a branch's later pushes too whenever the build missed the cache
+#             20 times or more, so that the next push finds what this one compiled: a branch under development changes
+#             headers that nearly every source includes, and against its first run's cache alone every later run
+#             compiled all of FunkGui again. The `caches` job then deletes the branch's older compiler caches, keeping
+#             each platform's newest, so a branch holds three and the repository's 10 GB are not spent on history.
+#
+# GitHub drops a cache that nothing has read for seven days, and a run without them builds the shader compiler on
+# every platform (half an hour, not five minutes). So (v0.29.0) main is also built on a schedule, every five days:
+# that run reads main's caches, which every branch falls back to, and says when a runner's new image breaks the build.
 #
 # A claude/** branch of this repository is built by its push; its pull request's run would be the same build twice and
 # is skipped. Each action is pinned to its release's full commit SHA, with the tag in a comment.
@@ -42,6 +50,9 @@ on:
     branches: [main, 'claude/**']
   pull_request:
   workflow_dispatch:
+  # main, every five days at 04:23 UTC: its caches stay alive (the header comment says why)
+  schedule:
+    - cron: '23 4 */5 * *'
 
 # nothing by default; each job asks for what it needs
 permissions: {}
@@ -375,21 +386,33 @@ jobs:
         if: ${{ !cancelled() && steps.gallery.outcome == 'success' }}
         run: cmake --build "$BUILD" --target all funkgui_tools funkgui_tests --parallel ${{ matrix.jobs }}
 
+      # misses: how many compiles the cache did not have (what the next run would find if this one's cache is saved);
+      # 0 when the tool's report cannot be read, which saves nothing more than before
       - name: The compiler cache's statistics
+        id: stats
         if: always()
         run: |
+          misses=0
           if [ "$RUNNER_OS" = Windows ]; then
-            "$FG_SCCACHE" --show-stats || true
+            "$FG_SCCACHE" --show-stats | tee "$RUNNER_TEMP/cache-stats.txt" || true
+            misses=$(awk '/^Cache misses/ { print $3; exit }' "$RUNNER_TEMP/cache-stats.txt" || true)
             "$FG_SCCACHE" --stop-server > /dev/null || true
             du -sh "$SCCACHE_DIR" || true
           else
             ccache -s || true
+            misses=$(ccache --print-stats | awk '$1 == "cache_miss" { print $2; exit }' || true)
+            du -sh "$CCACHE_DIR" || true
           fi
+          case "$misses" in ''|*[!0-9]*) misses=0 ;; esac
+          echo "misses: $misses"
+          echo "misses=$misses" >> "$GITHUB_OUTPUT"
 
       - name: Save the compiler's cache
         if: >-
           always() && steps.gallery.outcome == 'success' &&
-          (github.ref == 'refs/heads/main' || steps.cache.outputs.cache-matched-key == '')
+          (github.ref == 'refs/heads/main' || steps.cache.outputs.cache-matched-key == '' ||
+           (github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' &&
+            fromJSON(steps.stats.outputs.misses || '0') >= 20))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.FG_CI_CACHE }}
@@ -436,3 +459,32 @@ jobs:
           path: ${{ env.BUILD }}/Testing/Temporary/LastTest*.log
           retention-days: 7
           if-no-files-found: ignore
+
+  # A branch keeps each platform's newest compiler cache and no older one (the header comment, "compiler"). The one
+  # job that may delete caches: it checks nothing out and runs nothing of the repository's.
+  caches:
+    name: caches
+    needs: build
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete this branch's older compiler caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          for prefix in ccache-macos-arm64- ccache-linux-x64- sccache-windows-x64-; do
+            # this ref's caches under the prefix, the newest first; all but the first go
+            gh api -X GET "repos/$REPO/actions/caches" -f ref="$REF" -f key="$prefix" -f sort=created_at \
+                -f direction=desc -F per_page=100 --jq '.actions_caches[] | "\(.id) \(.key) \(.size_in_bytes)"' \
+              > list.txt || { echo "::warning::could not list the caches under $prefix"; continue; }
+            echo "$prefix: $(wc -l < list.txt) on $REF"
+            tail -n +2 list.txt | while read -r id key size; do
+              echo "  deleting $key ($size bytes)"
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" > /dev/null || echo "::warning::could not delete $key"
+            done
+          done
