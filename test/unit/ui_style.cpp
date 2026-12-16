@@ -312,5 +312,23 @@ int main(int argc, char** argv)
         P.eq("lerp.gradient_stop", mg.visual.backgroundGradient.stops[1].col.r, 128);
     }
 
+    // ---- outline (UI-CORE addition) ---------------------------------------------------------------------------------
+    {
+        Style a;
+        a.outline(2.0f, Col{ 255, 0, 0, 255 }, 3.0f);
+        P.eq("outline.marks", onlySet(a, { Prop::outlineWidth, Prop::outlineColor, Prop::outlineOffset }), 1);
+        P.eq("outline.paint_only", !Style::affectsLayout(Prop::outlineWidth) && !Style::inherits(Prop::outlineWidth), 1);
+        Style b = a;
+        b.outlineNone();
+        P.eq("outline.none", b.visual.outlineWidth == 0.0f && b.has(Prop::outlineWidth), 1);
+        P.eq("outline.changes_paint", a.changes(b) == ui::Change::paint, 1);
+        P.near("outline.lerp", ui::lerp(a, b, 0.5f).visual.outlineWidth, 1.0, 1e-6);
+        Style c;
+        c.refine(a);
+        P.eq("outline.refine", c.visual.outlineOffset == 3.0f && c.visual.outlineColor.r == 255, 1);
+        c.reset(Prop::outlineWidth);
+        P.eq("outline.reset", c.visual.outlineWidth == 0.0f && !c.has(Prop::outlineWidth), 1);
+    }
+
     return P.finish();
 }

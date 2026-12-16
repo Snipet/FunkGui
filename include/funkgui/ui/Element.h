@@ -1,0 +1,317 @@
+#pragma once
+
+// funkgui::ui's element tree (v0.29.0): Element, a builder value that a ui::View's build() returns, and the functions
+// that make one: div(), text(), image(), canvas(), spacer().
+//
+//   div().flex().gap(8).p(12).bg(rgb(0x1e293b)).rounded(6)
+//       .child(text("Name").textColor(rgb(0x94a3b8)))
+//       .child(div().id("save").cls("btn primary").child("Save").onClick([this] { save(); }))
+//
+// Layout: block-like by default
+// - An element that was never made a flex container stacks its children vertically and stretches them to its width:
+//   a flex column, the nearest thing to CSS's (and GPUI's) `display: block`. flex() makes it a row container, exactly
+//   as CSS's `display: flex` does, and flexCol()/flexRow() choose the direction explicitly.
+// - The rule, applied to the computed style (inline style, refinements and every style sheet together): when no layer
+//   set flex-direction, it is `row` if some layer set `display` (flex(), display(Display::flex), a rule's flex()) and
+//   `column` otherwise. So `div()` is a column, `div().flex()` a row, `div().flex().flexCol()` a column, and a sheet's
+//   `.toolbar { flex() }` makes its elements rows as CSS would. Items still flex: grow(), flex1(), basis() as CSS.
+// - A block's children do not shrink: in such a block-like parent, a child whose flex-shrink no layer set gets 0 (a
+//   list of fixed-height rows in a short scroll container overflows and scrolls, as blocks do; CSS's flex column would
+//   squeeze the rows). In a flex() container items shrink as CSS's (shrink0() keeps one from it).
+// - text(), image(), svg() and canvas() are leaves sized by their content (a measure function); children given to them
+//   are ignored.
+//
+// Identity (what a View retains across rebuilds: hover, focus, scroll offsets, user state, last bounds)
+// - id("name") is a global identity (and `#name` in style sheets): an element keeps its state wherever it moves in the
+//   tree. Ids should be unique; a repeated one gets an identity of its own per occurrence (in document order).
+// - key(int | string) identifies an element among its siblings (list items): reordering keyed siblings keeps each
+//   one's state. An element with neither is identified by its type and its position among its siblings that have
+//   neither, under its parent's identity.
+// - Names (types, ids, classes) are compared by a 64-bit hash of their text.
+//
+// Lifetime: an Element is cheap to move (one pointer; the storage is pooled per thread and reused across rebuilds).
+// Copying one copies the whole subtree, handlers included (deliberate, rarely wanted: prefer moving). The handlers
+// (std::function) and the canvas() callback live in the retained tree until the next rebuild: a handler may capture
+// `this` of its View, and may trigger a rebuild (any handler that runs does): the View rebuilds once the dispatch of
+// the event is over, never while a handler of the old tree runs.
+//
+// Handlers take the event by const reference (ui/Events.h), or nothing: onClick([this] { … }) and
+// onClick([this](const ClickEvent& e) { … }) both work.
+
+#include <funkgui/a11y/A11yItem.h>
+#include <funkgui/core/Geometry.h>
+#include <funkgui/core/Theme.h>
+#include <funkgui/ui/Events.h>
+#include <funkgui/ui/Layout.h>
+#include <funkgui/ui/Style.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+
+namespace funkgui
+{
+    class Canvas;
+}
+
+namespace funkgui::media
+{
+    class Picture;
+    class AnimatedPicture;
+    class SvgPicture;
+}
+
+namespace funkgui::ui
+{
+    // funkgui's plain types, visible as ui::… too, so code that says only `using namespace funkgui::ui;` can write
+    // bg(Gradient::linear(…)), Cursor::pointingHand, Align::centre. The same entities: no ambiguity with funkgui's.
+    using funkgui::A11yAction;
+    using funkgui::A11yRole;
+    using funkgui::Align;
+    using funkgui::Button;
+    using funkgui::Canvas;
+    using funkgui::Col;
+    using funkgui::Cursor;
+    using funkgui::Gradient;
+    using funkgui::Key;
+    using funkgui::Mods;
+    using funkgui::Point;
+    using funkgui::Rect;
+    using funkgui::Theme;
+
+    enum class ElementKind : uint8_t { div, text, image, canvas, svg };
+
+    // How image() fits its picture in its content box (CSS's object-fit; scaleDown is `scale-down`).
+    enum class ObjectFit : uint8_t { fill, contain, cover, none, scaleDown };
+
+    // The interaction states, for refinements (Element::refine) and the selectors' pseudo-classes.
+    enum class State : uint8_t { hover, active, focus, focusVisible, disabled, checked, selected };
+
+    // What a canvas() callback is given beside the Canvas and its rectangle (the element's content box, view px).
+    struct PaintInfo
+    {
+        const Theme* theme = nullptr;                // the frame's theme
+        const Style* style = nullptr;                // the element's computed style
+        Rect  border{};                              // its border box, view px
+        float opacity = 1.0f;                        // the product of the opacities down to it: apply it to colours
+        float dpi = 1.0f;                            // device px per logical px (Canvas::dpi)
+        bool  hovered = false, active = false, focused = false, focusVisible = false;
+        bool  disabled = false, checked = false, selected = false;
+    };
+
+    using PaintFn = std::function<void(Canvas&, const Rect& bounds, const PaintInfo&)>;
+
+    // A leaf's content size in content-box px for an available width: availW and wMode as ui/Layout.h asks them
+    // (+inf/undefined: max-content; 0/atMost: min-content; w/exactly or w/atMost: at that width). Be consistent:
+    // measured exactly at a width it returned, the content must take the same height.
+    using MeasureFunc = std::function<Size(float availW, MeasureMode wMode)>;
+
+    using A11yActionFn = std::function<void(A11yAction, double value)>;
+
+    namespace detail
+    {
+        struct ElementData;
+
+        template <class E, class F>
+        std::function<void(const E&)> handler(F&& f)
+        {
+            using Fn = std::decay_t<F>;
+            if constexpr (std::is_invocable_v<Fn&, const E&>)
+                return std::function<void(const E&)>(std::forward<F>(f));
+            else
+            {
+                static_assert(std::is_invocable_v<Fn&>, "a handler takes the event by const reference, or nothing");
+                return [g = Fn(std::forward<F>(f))](const E&) mutable { g(); };
+            }
+        }
+    }
+
+    class Element : public Styled<Element>
+    {
+    public:
+        Element() noexcept = default;                // an empty div
+        ~Element();
+        Element(Element&& o) noexcept : d_(o.d_) { o.d_ = nullptr; }
+        Element& operator=(Element&& o) noexcept;
+        Element(const Element&);                     // a deep copy
+        Element& operator=(const Element&);
+
+        // The inline style (Styled's setters write it).
+        Style& styleRef();
+        const Style& style() const;
+
+        // ---- identity and selectors ------------------------------------------------------------------------------
+        Element& id(std::string_view name);
+        Element& key(int64_t k);
+        Element& key(std::string_view k);
+        Element& cls(std::string_view classes);     // space-separated; adds to the classes already given
+        Element& type(std::string_view name);       // the type name selectors match (div, text, … or a component's)
+        Element& disabled(bool on = true);          // :disabled; not focusable, no click, keys or drags
+        Element& checked(bool on = true);           // :checked; also makes its a11y item checkable
+        Element& selected(bool on = true);          // :selected
+
+        // ---- children --------------------------------------------------------------------------------------------
+        Element& child(Element e);
+        Element& child(std::string_view textContent);   // shorthand for child(text(textContent))
+        Element& childIf(bool cond, Element e) { return cond ? child(std::move(e)) : *this; }
+        Element& children(std::initializer_list<Element> list);   // copies (an initializer_list is const)
+        // Any range of Elements: moves them out of an rvalue range (or a range that yields values), copies otherwise.
+        template <class R>
+            requires(!std::is_same_v<std::remove_cvref_t<R>, Element>
+                     && requires(R& r) { std::begin(r); std::end(r); })
+        Element& children(R&& range)
+        {
+            using Ref = decltype(*std::begin(range));
+            for (auto&& e : range)
+            {
+                if constexpr (std::is_rvalue_reference_v<R&&> || !std::is_lvalue_reference_v<Ref>)
+                    child(Element(std::move(e)));
+                else
+                    child(Element(e));
+            }
+            return *this;
+        }
+        // Runs f(*this) when cond holds: conditional chains without breaking the expression.
+        template <class F>
+        Element& when(bool cond, F&& f)
+        {
+            if (cond)
+                f(*this);
+            return *this;
+        }
+
+        // ---- state refinements (GPUI's hover(|s| …)): f runs at once on an empty Style; what it sets is kept and
+        // applied over the inline style while the state holds, in this order: hover, focus, focusVisible, active,
+        // checked, selected, disabled (a later one wins).
+        template <class F> Element& hover(F&& f)         { return refineWith(State::hover, std::forward<F>(f)); }
+        template <class F> Element& active(F&& f)        { return refineWith(State::active, std::forward<F>(f)); }
+        template <class F> Element& focus(F&& f)         { return refineWith(State::focus, std::forward<F>(f)); }
+        template <class F> Element& focusVisible(F&& f)  { return refineWith(State::focusVisible, std::forward<F>(f)); }
+        template <class F> Element& disabledStyle(F&& f) { return refineWith(State::disabled, std::forward<F>(f)); }
+        template <class F> Element& checkedStyle(F&& f)  { return refineWith(State::checked, std::forward<F>(f)); }
+        template <class F> Element& selectedStyle(F&& f) { return refineWith(State::selected, std::forward<F>(f)); }
+        Element& refine(State s, const Style& over);    // the same with a Style made elsewhere (refinements add up)
+
+        // ---- events (ui/Events.h) --------------------------------------------------------------------------------
+        template <class F> Element& onClick(F&& f) { return bind<ClickEvent>(Slot::click, std::forward<F>(f)); }
+        template <class F> Element& onDoubleClick(F&& f) { return bind<MouseEvent>(Slot::doubleClick, std::forward<F>(f)); }
+        template <class F> Element& onContextMenu(F&& f) { return bind<MouseEvent>(Slot::contextMenu, std::forward<F>(f)); }
+        template <class F> Element& onMouseDown(F&& f) { return bind<MouseEvent>(Slot::mouseDown, std::forward<F>(f)); }
+        template <class F> Element& onMouseUp(F&& f) { return bind<MouseEvent>(Slot::mouseUp, std::forward<F>(f)); }
+        template <class F> Element& onMouseMove(F&& f) { return bind<MouseEvent>(Slot::mouseMove, std::forward<F>(f)); }
+        template <class F> Element& onMouseEnter(F&& f) { return bind<MouseEvent>(Slot::mouseEnter, std::forward<F>(f)); }
+        template <class F> Element& onMouseLeave(F&& f) { return bind<MouseEvent>(Slot::mouseLeave, std::forward<F>(f)); }
+        template <class F> Element& onWheel(F&& f) { return bind<MouseWheelEvent>(Slot::wheel, std::forward<F>(f)); }
+        template <class F> Element& onKeyDown(F&& f) { return bind<KeyboardEvent>(Slot::keyDown, std::forward<F>(f)); }
+        template <class F> Element& onKeyUp(F&& f) { return bind<KeyboardEvent>(Slot::keyUp, std::forward<F>(f)); }
+        template <class F> Element& onTextComposition(F&& f) { return bind<CompositionEvent>(Slot::composition, std::forward<F>(f)); }
+        template <class F> Element& onTextInput(F&& f) { return bind<TextInputEvent>(Slot::textInput, std::forward<F>(f)); }
+        template <class F> Element& onFocus(F&& f) { return bind<FocusEvent>(Slot::focus, std::forward<F>(f)); }
+        template <class F> Element& onBlur(F&& f) { return bind<FocusEvent>(Slot::blur, std::forward<F>(f)); }
+        template <class F> Element& onDragStart(F&& f) { return bind<DragEvent>(Slot::dragStart, std::forward<F>(f)); }
+        template <class F> Element& onDrag(F&& f) { return bind<DragEvent>(Slot::drag, std::forward<F>(f)); }
+        template <class F> Element& onDragEnd(F&& f) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
+        template <class F> Element& onFilesDropped(F&& f) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
+        // An assistive technology's setValue, increment, decrement or showMenu on this element's item (press and
+        // toggle click it; focus focuses it).
+        Element& onA11yAction(A11yActionFn f);
+
+        // ---- focus -----------------------------------------------------------------------------------------------
+        // focusable(): in the Tab order (tabIndex 0). tabIndex(n): n > 0 comes first, ascending, then 0 in document
+        // order; n < 0 is focusable by a click or focus() but skipped by Tab (HTML's rules). A disabled element is
+        // never focusable. A press focuses the nearest focusable element under it, or clears the focus.
+        Element& focusable(bool on = true);
+        Element& tabIndex(int n);
+        // textInput(): while this element has the focus the View asks the host for text input (Panel::wantsTextInput:
+        // an input method, an on-screen keyboard); otherwise it answers false. caretRect(): where the caret is,
+        // relative to the element's border box, for an input method's candidate window (Panel::textInputRect); the
+        // element's border box when not given. Also makes the element focusable.
+        Element& textInput(bool on = true);
+        Element& caretRect(const Rect& local);
+
+        // ---- accessibility ----------------------------------------------------------------------------------------
+        // An element with a role is listed by View::accessibility() (title = label, or the text of its descendants);
+        // a text() with no ancestor that has a role is listed as staticText.
+        Element& role(A11yRole r);
+        Element& label(std::string text);
+        Element& a11yValue(std::string text);
+        Element& a11yRange(double v, double lo, double hi, double step = 0.0);   // A11yItem's value interface
+
+        // ---- content ---------------------------------------------------------------------------------------------
+        Element& objectFit(ObjectFit f);            // image()
+        Element& imageId(uint32_t id);              // image(): the picture (canvas/Images.h)
+        Element& textContent(std::string s);        // text(): its text
+        Element& paint(PaintFn f);                  // canvas(): the callback
+        Element& measure(MeasureFunc f);            // canvas() (and any leaf): its content size
+        Element& intrinsicSize(float w, float h);   // canvas(): a fixed content size (instead of measure())
+
+        // ---- reading back (tests, components) ---------------------------------------------------------------------
+        ElementKind kind() const;
+        std::string_view idName() const;
+        std::string_view typeName() const;
+        const std::string& textValue() const;
+        bool   hasClass(std::string_view name) const;
+        size_t childCount() const;
+        const Element& childAt(size_t i) const;
+
+        detail::ElementData* data() const noexcept { return d_; }   // internal: the View reads the tree through it
+        detail::ElementData& mut();                                 // internal: allocates the storage when absent
+
+        enum class Slot : uint8_t
+        {
+            click, doubleClick, contextMenu, mouseDown, mouseUp, mouseMove, mouseEnter, mouseLeave, wheel, keyDown,
+            textInput, focus, blur, dragStart, drag, dragEnd, filesDropped, keyUp, composition, count
+        };
+
+    private:
+        template <class E, class F>
+        Element& bind(Slot s, F&& f)
+        {
+            return on(s, detail::handler<E>(std::forward<F>(f)));
+        }
+        template <class F>
+        Element& refineWith(State s, F&& f)
+        {
+            Style st;
+            f(st);
+            return refine(s, st);
+        }
+        Element& on(Slot, std::function<void(const ClickEvent&)>);
+        Element& on(Slot, std::function<void(const MouseEvent&)>);
+        Element& on(Slot, std::function<void(const MouseWheelEvent&)>);
+        Element& on(Slot, std::function<void(const KeyboardEvent&)>);
+        Element& on(Slot, std::function<void(const CompositionEvent&)>);
+        Element& on(Slot, std::function<void(const TextInputEvent&)>);
+        Element& on(Slot, std::function<void(const FocusEvent&)>);
+        Element& on(Slot, std::function<void(const DragEvent&)>);
+        Element& on(Slot, std::function<void(const DropEvent&)>);
+
+        detail::ElementData* d_ = nullptr;
+    };
+
+    // The element functions. Outside a ui::View (which has its own members of these names), write ui::text(…) when
+    // `using namespace funkgui;` is also in force: funkgui::text is a namespace.
+    Element div();
+    Element text(std::string content);
+    Element image(uint32_t imageId);                 // a picture of funkgui::images; its texels are logical px
+    // A media::Picture's picture (its id; the Picture must keep it registered while the element is drawn).
+    Element image(const media::Picture& picture);
+    // An animated picture (a GIF): the View advances it each tick while it is in the tree, repaints when its frame
+    // changes and wants full rate while it plays. The element keeps a pointer: the AnimatedPicture must outlive every
+    // build that uses it (until the next rebuild after it is dropped from the tree). One element per picture: two
+    // elements over one AnimatedPicture show the same frame (it is advanced once per tick).
+    Element image(media::AnimatedPicture& picture);
+    // An SVG drawn sharp at its laid-out size and the frame's dpi (SvgPicture::idFor, called when the View lays out
+    // and when the dpi changes; never in draw()), contained in the content box (xMidYMid meet). Its content size is
+    // the document's in CSS px. A document that uses currentColor is tinted with the element's computed text colour.
+    // The element keeps a pointer: the SvgPicture must outlive every build that uses it.
+    Element svg(media::SvgPicture& picture);
+    Element canvas(PaintFn paint);
+    Element spacer();                                // flex: 1 1 0%
+}

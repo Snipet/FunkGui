@@ -39,6 +39,10 @@
 // - Inherited (CSS's list): color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace,
 //   tabularNums, cursor, pointerEvents, visibility. textOverflow is not inherited (as CSS).
 // - boxShadow is up to kMaxShadows shadows (outer only), painted first to last.
+// - outline (UI-CORE addition): a ring outside the border box, outlineOffset px away from it (negative: inside), of
+//   outlineWidth px in outlineColor, following the corner radii (each grown by the offset); width 0 (the default) is
+//   none. It takes no space and is paint-only. ui::View draws its default keyboard-focus indication with it (a
+//   `:focus-visible` rule below every sheet), so outlineNone() in any rule or refinement removes that.
 
 #include <funkgui/canvas/Gradient.h>
 #include <funkgui/core/Col.h>
@@ -118,6 +122,9 @@ namespace funkgui::ui
         PointerEvents pointerEvents = PointerEvents::autoEvents;
         Visibility    visibility = Visibility::visible;
         int32_t       zIndex = 0;                              // 0 is CSS's auto
+        float         outlineWidth = 0.0f;                     // px; 0: no outline
+        float         outlineOffset = 0.0f;                    // px outside the border box (negative: inside)
+        Col           outlineColor{ 0, 0, 0, 0 };
     };
 
     struct TextProps
@@ -149,6 +156,7 @@ namespace funkgui::ui
         borderTopColor, borderRightColor, borderBottomColor, borderLeftColor,
         borderTopLeftRadius, borderTopRightRadius, borderBottomRightRadius, borderBottomLeftRadius,
         background, backgroundGradient, opacity, boxShadow, zIndex, cursor, pointerEvents, visibility,
+        outlineWidth, outlineOffset, outlineColor,
         color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace, textOverflow,
         tabularNums,
         count
@@ -377,6 +385,12 @@ namespace funkgui::ui
         D& pointerEvents(PointerEvents v) { return set(Prop::pointerEvents, vis().pointerEvents, v); }
         D& pointerEventsNone()            { return pointerEvents(PointerEvents::none); }
         D& pointerEventsAuto()            { return pointerEvents(PointerEvents::autoEvents); }
+        D& outlineWidth(float wv)         { return set(Prop::outlineWidth, vis().outlineWidth, wv); }
+        D& outlineOffset(float v)         { return set(Prop::outlineOffset, vis().outlineOffset, v); }
+        D& outlineColor(Col c)            { return set(Prop::outlineColor, vis().outlineColor, c); }
+        D& outline(float wv, Col c)       { outlineWidth(wv); return outlineColor(c); }
+        D& outline(float wv, Col c, float offset) { outline(wv, c); return outlineOffset(offset); }
+        D& outlineNone()                  { return outlineWidth(0.0f); }
 
         // text (inherited, but textOverflow)
         D& textColor(Col c)               { return set(Prop::color, txt().color, c); }
@@ -465,11 +479,11 @@ namespace funkgui::ui
 
     // A computed style between a (t = 0) and b (t = 1), t clamped to 0..1, for transitions:
     // - interpolated: every colour (in premultiplied alpha, CSS's way, rounded to the nearest 8-bit value), opacity,
-    //   corner radii, border widths, the shadows (pairwise; a shadow only one side has fades from/to its own colour
-    //   at alpha 0), fontSize, fontWeight, letterSpacing, flexGrow, flexShrink, aspectRatio (when both are set), a
-    //   background gradient of the same kind, spread and stop count (stop positions, colours and geometry), and every
-    //   Length whose two values have the same unit and are not auto (sizes, insets, margins, paddings, gaps, basis,
-    //   lineHeight).
+    //   corner radii, border widths, the outline's width, offset and colour, the shadows (pairwise; a shadow only one
+    //   side has fades from/to its own colour at alpha 0), fontSize, fontWeight, letterSpacing, flexGrow, flexShrink,
+    //   aspectRatio (when both are set), a background gradient of the same kind, spread and stop count (stop positions,
+    //   colours and geometry), and every Length whose two values have the same unit and are not auto (sizes, insets,
+    //   margins, paddings, gaps, basis, lineHeight).
     // - everything else (enums, zIndex, fontId, a Length whose units differ or that is auto, gradients of different
     //   shapes) is discrete and switches to b's value at t >= 0.5, as CSS's discrete animation.
     // The result's set mask is the union of a's and b's.
