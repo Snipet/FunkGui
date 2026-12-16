@@ -14,7 +14,7 @@
 # #ifndef FUNKGUI_EXAMPLES_NO_MAIN) and add one line below. test/unit/examples.cpp includes the file to run its Panel
 # headless (fg.examples).
 #
-#   funkgui_add_example(<name> [ASSETS <folder>] [SHADERS <main.sc>...])
+#   funkgui_add_example(<name> [ASSETS <folder>] [SHADERS <main.sc>...] [SOURCES <file.cpp>...])
 #
 # ASSETS: a folder (relative to examples/) copied to assets/<name>/ beside the executable at every build; the example
 # finds it with examples::besideExecutable("assets/<name>") (common/ExampleApp.h: funkgui::desktop::App::basePath()).
@@ -22,6 +22,7 @@
 # funkgui_add_fragment_shader (cmake/FunkGuiTargets.cmake: the same call an application of your own makes) into
 # fs_<stem>.bin.h on the example's include path, which holds `static const uint8_t fs_<stem>[]` (plasma.main.sc ->
 # fs_plasma.bin.h, fs_plasma).
+# SOURCES: an example in several files: its sources, relative to examples/ (default: <name>/<name>.cpp).
 
 add_custom_target(funkgui_examples)
 if(TARGET funkgui_tools)
@@ -53,13 +54,16 @@ endif()
 add_custom_target(funkgui_examples_licences ${_fg_example_licence_copy} VERBATIM)
 
 function(funkgui_add_example name)
-  cmake_parse_arguments(PARSE_ARGV 1 _ex "" "ASSETS" "SHADERS")
+  cmake_parse_arguments(PARSE_ARGV 1 _ex "" "ASSETS" "SHADERS;SOURCES")
   if(_ex_UNPARSED_ARGUMENTS)
-    message(FATAL_ERROR "funkgui_add_example(${name} [ASSETS <folder>] [SHADERS <main.sc>...]): unexpected "
-                        "'${_ex_UNPARSED_ARGUMENTS}'")
+    message(FATAL_ERROR "funkgui_add_example(${name} [ASSETS <folder>] [SHADERS <main.sc>...] [SOURCES <file>...]): "
+                        "unexpected '${_ex_UNPARSED_ARGUMENTS}'")
   endif()
   set(_target funkgui_example_${name})
   set(_source ${CMAKE_CURRENT_SOURCE_DIR}/${name}/${name}.cpp)
+  if(_ex_SOURCES)
+    list(TRANSFORM _ex_SOURCES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/ OUTPUT_VARIABLE _source)
+  endif()
   add_executable(${_target} EXCLUDE_FROM_ALL ${_source})
   set_target_properties(${_target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   target_link_libraries(${_target} PRIVATE FunkGui::core FunkGui::gpu FunkGui::desktop)
@@ -113,6 +117,8 @@ funkgui_add_example(fonts ASSETS ../fonts/Inter)    # Inter and its licence, fro
 add_custom_command(TARGET funkgui_example_fonts POST_BUILD    # and the bundled face's upstream file, its fallback
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/fonts/upstream/JetBrainsMono-Regular.ttf
             $<TARGET_FILE_DIR:funkgui_example_fonts>/assets/fonts/JetBrainsMono-Regular.ttf VERBATIM)
+funkgui_add_example(app ASSETS ../fonts/Inter SOURCES app/main.cpp app/NotesView.cpp app/NotesCommands.cpp
+                    app/NoteWindow.cpp)
 
 # ---- The package: every example, its assets, the licences and a README.txt, in one folder to download and run -------
 include(${CMAKE_CURRENT_SOURCE_DIR}/Package.cmake)   # funkgui_examples_package (examples/Package.cmake)
