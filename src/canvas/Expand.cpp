@@ -106,19 +106,26 @@ namespace funkgui
         out.clear();
         const auto n = static_cast<uint32_t>(list.prims.size());
         uint32_t cursor = 0;                         // the first primitive not yet in a step
-        std::size_t s = 0, m = 0;                    // the next shader draw, the next image draw
-        while (s < list.shaders.size() || m < list.images.size())
+        std::size_t s = 0, m = 0, g = 0;             // the next shader, image and gradient draw
+        const std::size_t ns = list.shaders.size(), nm = list.images.size(), ng = list.gradients.size();
+        while (s < ns || m < nm || g < ng)
         {
-            // v0.20.0: recording order between the two kinds (an image draw follows shaders[0 .. shaderAt)).
-            const bool image = m < list.images.size()
-                               && (s >= list.shaders.size() || list.images[m].shaderAt <= s);
-            const uint32_t at = std::min(image ? list.images[m].at : list.shaders[s].at, n);
+            // v0.29.0: a gradient draw goes once every shader and image draw recorded before it has gone.
+            const bool gradient = g < ng && (s >= ns || list.gradients[g].shaderAt <= s)
+                                  && (m >= nm || list.gradients[g].imageAt <= m);
+            // v0.20.0: recording order between the two kinds (an image draw follows shaders[0 .. shaderAt)). When
+            // neither of those applies, a shader draw is left (each case leaves one draw to take).
+            const bool image = !gradient && m < nm && (s >= ns || list.images[m].shaderAt <= s);
+            const uint32_t at = std::min(gradient ? list.gradients[g].at
+                                                  : (image ? list.images[m].at : list.shaders[s].at), n);
             if (at > cursor)
             {
                 out.push_back({ DrawStep::Kind::prims, cursor, at - cursor });
                 cursor = at;
             }
-            if (image)
+            if (gradient)
+                out.push_back({ DrawStep::Kind::gradient, static_cast<uint32_t>(g++), 1u });
+            else if (image)
                 out.push_back({ DrawStep::Kind::image, static_cast<uint32_t>(m++), 1u });
             else
                 out.push_back({ DrawStep::Kind::shader, static_cast<uint32_t>(s++), 1u });
@@ -380,4 +387,118 @@ namespace funkgui
     }
 
     const float* unorm8Values() noexcept { return kUnorm8.data(); }
+}
+
+// ---- v0.29.0: gradient draws (canvas/Expand.h) ----------------------------------------------------------------------
+
+namespace funkgui
+{
+    void expandGradient(const GradientDraw& d, Vtx* out) noexcept
+    {
+        ImageDraw m;                                 // the same quad and varyings as an image draw over rect
+        m.dst = d.rect;
+        expandImage(m, out);
+    }
+
+    PixelRect gradientPixels(const GradientDraw& d, const FrameInfo& info, int physW, int physH) noexcept
+    {
+        ImageDraw m;
+        m.dst = d.rect;
+        m.clip = d.clip;
+        m.clipped = d.clipped;
+        return imagePixels(m, info, physW, physH);
+    }
+
+    GradientShading gradientShading(const GradientDraw& d) noexcept
+    {
+        GradientShading s;
+        const Gradient& g = d.gradient;
+        const double w = d.rect.w, h = d.rect.h;
+        s.rect[0] = d.rect.x;
+        s.rect[1] = d.rect.y;
+        s.rect[2] = d.rect.w;
+        s.rect[3] = d.rect.h;
+        for (int i = 0; i < 4; ++i)
+            s.radii[i] = d.radii[i];
+
+        constexpr double kPi = 3.14159265358979323846;
+        switch (g.kind)
+        {
+            case Gradient::Kind::linear:
+            {
+                const double a = static_cast<double>(g.angle) * kPi / 180.0;
+                const double dx = std::sin(a), dy = -std::cos(a);
+                const double length = std::abs(w * dx) + std::abs(h * dy);
+                const double k = length > 0.0 ? 1.0 / length : 0.0;
+                const double A = dx * k, B = dy * k;
+                s.geom[0] = static_cast<float>(A);
+                s.geom[1] = static_cast<float>(B);
+                s.geom[2] = static_cast<float>(0.5 - (w * 0.5 * A + h * 0.5 * B));
+                break;
+            }
+            case Gradient::Kind::radial:
+            case Gradient::Kind::diamond:
+            {
+                const double rx = g.rx, ry = g.ry;
+                s.geom[0] = static_cast<float>(1.0 / (rx * w));
+                s.geom[1] = static_cast<float>(1.0 / (ry * h));
+                s.geom[2] = static_cast<float>(-static_cast<double>(g.cx) / rx);
+                s.geom[3] = static_cast<float>(-static_cast<double>(g.cy) / ry);
+                break;
+            }
+            case Gradient::Kind::conic:
+            {
+                const double turns = static_cast<double>(g.angle) / 360.0;
+                s.geom[0] = static_cast<float>(static_cast<double>(g.cx) * w);
+                s.geom[1] = static_cast<float>(static_cast<double>(g.cy) * h);
+                s.geom[2] = static_cast<float>(turns - std::floor(turns));
+                if (!(s.geom[2] < 1.0f))
+                    s.geom[2] = 0.0f;                // a start a hair below a whole turn rounds to 1
+                break;
+            }
+            case Gradient::Kind::none:
+                break;
+        }
+
+        const int n = std::clamp(static_cast<int>(g.count), 1, Gradient::kMaxStops);
+        s.params[0] = static_cast<float>(static_cast<uint8_t>(g.kind));
+        s.params[1] = static_cast<float>(static_cast<uint8_t>(g.spread));
+        s.params[2] = d.opacity;
+        s.params[3] = static_cast<float>(n);
+        const float first = g.stops[0].at, period = g.stops[n - 1].at - first;
+        s.range[0] = first;
+        s.range[1] = g.spread != Gradient::Spread::pad && period >= 1.0e-6f ? period : 0.0f;
+        for (int i = 0; i < Gradient::kMaxStops; ++i)
+        {
+            const Gradient::Stop& st = g.stops[std::min(i, n - 1)];
+            const float a = static_cast<float>(st.col.a) / 255.0f;
+            s.pos[i][0] = st.at;
+            s.col[i][0] = static_cast<float>(st.col.r) / 255.0f * a;
+            s.col[i][1] = static_cast<float>(st.col.g) / 255.0f * a;
+            s.col[i][2] = static_cast<float>(st.col.b) / 255.0f * a;
+            s.col[i][3] = a;
+        }
+        return s;
+    }
+
+    float gradientTurns(float x, float y) noexcept
+    {
+        // fs_gradient.sc's fgTurns(), step for step: e east, n north (y is down).
+        const float e = x, nn = -y;
+        const float ae = std::abs(e), an = std::abs(nn);
+        const float mx = std::max(ae, an), mn = std::min(ae, an);
+        const float a = mn / std::max(mx, 1.0e-20f);
+        const float s = a * a;
+        // Abramowitz and Stegun 4.4.49: atan(a) on 0..1 within 2e-8 (float rounding dominates).
+        float r = (((((((-0.0040540580f * s + 0.0218612288f) * s - 0.0559098861f) * s + 0.0964200441f) * s
+                      - 0.1390853351f) * s + 0.1994653599f) * s - 0.3332985605f) * s + 0.9999993329f) * a;
+        if (ae > an)
+            r = 1.57079637f - r;
+        if (nn < 0.0f)
+            r = 3.14159274f - r;
+        if (e < 0.0f)
+            r = -r;
+        const float t = r * 0.159154937f;
+        return t - std::floor(t);
+    }
 }

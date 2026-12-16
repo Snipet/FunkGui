@@ -1,5 +1,6 @@
 #include <funkgui/gpu/BgfxSink.h>
 
+#include "GradientGpu.h"
 #include "ImageGpu.h"
 #include "ShaderLibraryDetail.h"
 
@@ -14,6 +15,7 @@
 // v0.19.0: a frame with shader draws is the same calls, split into the runs funkgui::drawSteps gives, with each
 // shader draw submitted between them (gpu/BgfxSink.h); without shader draws there is one run, so one draw call.
 // v0.20.0: image draws are split out the same way, each one draw call with the image program (src/gpu/ImageGpu.h).
+// v0.29.0: gradient draws likewise, each one draw call with the gradient program (src/gpu/GradientGpu.h).
 // v0.26.0: a run of primitives is one instanced draw call over the context's quad (gpu/BgfxSink.h), the same draw calls
 // in the same order; a frame drawn as vertices is the code below as it was.
 
@@ -70,7 +72,7 @@ namespace funkgui
         lastDraws_ = 0;
         lastBytes_ = 0;
         images::gpu::sweep();                        // v0.20.0: textures of removed or replaced pictures go
-        if (list.prims.empty() && list.shaders.empty() && list.images.empty())
+        if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty())
             return Result::empty;
 
         // v0.26.0: the primitives as instances when the context can and every one of them is instanceable; else as
@@ -102,6 +104,18 @@ namespace funkgui
             for (const ImageDraw& m : list.images)
             {
                 expandImage(m, dst);
+                dst += kVerticesPerPrim;
+            }
+        }
+        const auto gradientVertices = static_cast<uint32_t>(scratch_.size());
+        if (!list.gradients.empty())
+        {
+            // v0.29.0: each gradient draw's quad after those, in list order.
+            scratch_.resize(scratch_.size() + list.gradients.size() * static_cast<size_t>(kVerticesPerPrim));
+            Vtx* dst = scratch_.data() + gradientVertices;
+            for (const GradientDraw& g : list.gradients)
+            {
+                expandGradient(g, dst);
                 dst += kVerticesPerPrim;
             }
         }
@@ -197,6 +211,33 @@ namespace funkgui
                 bgfx::setTexture(0, u.sImage, texture);
                 bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
                 bgfx::setVertexBuffer(0, &tvb, imageVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
+                                      static_cast<uint32_t>(kVerticesPerPrim));
+                bgfx::setState(kState);
+                bgfx::submit(view, program);
+                ++lastDraws_;
+                continue;
+            }
+            if (step.kind == DrawStep::Kind::gradient)
+            {
+                // v0.29.0: one gradient with the gradient program (shaders/fs_gradient.sc; canvas/PrimList.h
+                // GradientDraw), its numbers from gradientShading.
+                const GradientDraw& g = list.gradients[step.first];
+                const bgfx::ProgramHandle program = gradients::gpu::program();
+                const PixelRect px = gradientPixels(g, info, physW, physH);
+                if (!bgfx::isValid(program) || px.w <= 0 || px.h <= 0)
+                    continue;                        // no program, or nothing of it on screen
+                const GradientShading sh = gradientShading(g);
+                const gradients::gpu::Uniforms& u = gradients::gpu::uniforms();
+                bgfx::setUniform(ctx.uViewSize(), viewSize);
+                bgfx::setUniform(u.rect, sh.rect);
+                bgfx::setUniform(u.radii, sh.radii);
+                bgfx::setUniform(u.geom, sh.geom);
+                bgfx::setUniform(u.params, sh.params);
+                bgfx::setUniform(u.range, sh.range);
+                bgfx::setUniform(u.pos, sh.pos, static_cast<uint16_t>(Gradient::kMaxStops));
+                bgfx::setUniform(u.col, sh.col, static_cast<uint16_t>(Gradient::kMaxStops));
+                bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
+                bgfx::setVertexBuffer(0, &tvb, gradientVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
                                       static_cast<uint32_t>(kVerticesPerPrim));
                 bgfx::setState(kState);
                 bgfx::submit(view, program);

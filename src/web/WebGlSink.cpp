@@ -266,6 +266,14 @@ namespace funkgui
         imageTextures_.clear();
         imageProgram_ = imageVertexArray_ = 0;
         uImageViewSize_ = uImageRect_ = uImageUv_ = uImageClamp_ = uImageMask_ = -1;
+        // v0.29.0: the gradient program.
+        if (gradientProgram_ != 0)
+            glDeleteProgram(gradientProgram_);
+        if (gradientVertexArray_ != 0)
+            glDeleteVertexArrays(1, &gradientVertexArray_);
+        gradientProgram_ = gradientVertexArray_ = 0;
+        uGradViewSize_ = uGradRect_ = uGradRadii_ = uGradGeom_ = uGradParams_ = uGradRange_ = uGradPos_ = uGradCol_
+            = -1;
         imagesSwept_ = 0;
         lastW_ = lastH_ = 0;                         // nothing this context drew is left to read back
     }
@@ -313,6 +321,27 @@ namespace funkgui
         glBindVertexArray(imageVertexArray_);
         glBindBuffer(GL_ARRAY_BUFFER, buffer_);
         pointAttributes(imageProgram_);
+        // ---- v0.29.0: the gradient program (shaders/vs_custom.sc + fs_gradient.sc), its own vertex array over the
+        // same buffer, no texture
+        gradientProgram_ = link(shaders::vs_custom_es300, shaders::fs_gradient_es300, "gradient", context_, error_);
+        if (gradientProgram_ == 0)
+        {
+            drop();
+            return false;
+        }
+        glUseProgram(gradientProgram_);
+        uGradViewSize_ = glGetUniformLocation(gradientProgram_, "u_viewSize");
+        uGradRect_ = glGetUniformLocation(gradientProgram_, "u_gradRect");
+        uGradRadii_ = glGetUniformLocation(gradientProgram_, "u_gradRadii");
+        uGradGeom_ = glGetUniformLocation(gradientProgram_, "u_gradGeom");
+        uGradParams_ = glGetUniformLocation(gradientProgram_, "u_gradParams");
+        uGradRange_ = glGetUniformLocation(gradientProgram_, "u_gradRange");
+        uGradPos_ = glGetUniformLocation(gradientProgram_, "u_gradPos");
+        uGradCol_ = glGetUniformLocation(gradientProgram_, "u_gradCol");
+        glGenVertexArrays(1, &gradientVertexArray_);
+        glBindVertexArray(gradientVertexArray_);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer_);
+        pointAttributes(gradientProgram_);
         glBindVertexArray(vertexArray_);
         glUseProgram(program_);
 
@@ -385,7 +414,7 @@ namespace funkgui
         glClear(GL_COLOR_BUFFER_BIT);
         ++frames_;
         sweepImages();                               // v0.20.0: textures of removed or replaced pictures go
-        if (list.prims.empty() && list.images.empty())
+        if (list.prims.empty() && list.images.empty() && list.gradients.empty())
             return Result::empty;
 
         // The primitives' vertices, then (v0.20.0) each image draw's six, in list order, in one buffer.
@@ -398,6 +427,18 @@ namespace funkgui
             for (const ImageDraw& m : list.images)
             {
                 expandImage(m, dst);
+                dst += kVerticesPerPrim;
+            }
+        }
+        const auto gradientVertices = static_cast<GLint>(scratch_.size());
+        if (!list.gradients.empty())
+        {
+            // v0.29.0: each gradient draw's six after those, in list order.
+            scratch_.resize(scratch_.size() + list.gradients.size() * static_cast<std::size_t>(kVerticesPerPrim));
+            Vtx* dst = scratch_.data() + gradientVertices;
+            for (const GradientDraw& g : list.gradients)
+            {
+                expandGradient(g, dst);
                 dst += kVerticesPerPrim;
             }
         }
@@ -450,6 +491,31 @@ namespace funkgui
                 continue;
             }
             flushRun();
+            if (step.kind == DrawStep::Kind::gradient)
+            {
+                // v0.29.0: one gradient draw (BgfxSink's call for call: canvas/PrimList.h GradientDraw).
+                const GradientDraw& g = list.gradients[step.first];
+                const PixelRect px = gradientPixels(g, info, physW, physH);
+                if (px.w <= 0 || px.h <= 0)
+                    continue;
+                const GradientShading sh = gradientShading(g);
+                glUseProgram(gradientProgram_);
+                glBindVertexArray(gradientVertexArray_);
+                glUniform4f(uGradViewSize_, static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), aa,
+                            info.seconds);
+                glUniform4fv(uGradRect_, 1, sh.rect);
+                glUniform4fv(uGradRadii_, 1, sh.radii);
+                glUniform4fv(uGradGeom_, 1, sh.geom);
+                glUniform4fv(uGradParams_, 1, sh.params);
+                glUniform4fv(uGradRange_, 1, sh.range);
+                glUniform4fv(uGradPos_, Gradient::kMaxStops, &sh.pos[0][0]);
+                glUniform4fv(uGradCol_, Gradient::kMaxStops, &sh.col[0][0]);
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(px.x, physH - px.y - px.h, px.w, px.h);
+                glDrawArrays(GL_TRIANGLES, gradientVertices + static_cast<GLint>(step.first) * kVerticesPerPrim,
+                             kVerticesPerPrim);
+                continue;
+            }
             // v0.20.0: one image draw (BgfxSink's call for call: canvas/PrimList.h ImageDraw).
             const ImageDraw& m = list.images[step.first];
             int w = 0, h = 0;

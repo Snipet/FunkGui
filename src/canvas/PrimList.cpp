@@ -30,6 +30,17 @@
 //   image 3 at 1 shader 1  dst 10 20 64 48  uv 0 0.125 1 0.75  radius 6  opacity 1  clip -  live 0  t SLOT_LABEL
 //   images missing 2                                      (only when PrimList::missingImages > 0, after "glyphs")
 //
+// v0.29.0, gradient draws (Canvas::gradient): a "gradient" line at its place in drawing order (drawSteps), whose
+// "at", "shader" and "image" fields the parser holds to the "p", "shader" and "image" lines before it:
+//   gradient at 1 shader 0 image 1  rect 10 20 200 100  radii 6 6 6 6  opacity 1  linear pad  angle 90  centre 0.5 0.5
+//     radius 0.5 0.5  stops 2 0 ff0000ff 1 0000ffff  clip -  live 0  t SLOT_LABEL                      (one line)
+// Its fields: the rect x y w h, the radii tl tr br bl, the opacity, the kind (linear, radial, conic, diamond) and the
+// spread (pad, repeat, reflect), every geometry field whatever the kind (angle, centre cx cy, radius rx ry), the stop
+// count and each stop's position and colour (rrggbbaa), the clip x y w h or "-", live 0 or 1, and the tag. The parser
+// refuses what Canvas::gradient never records (an empty rect, no stops or more than 8, positions outside 0..1 or
+// descending, a negative radius, an opacity outside 0..1, anything not finite). A dump without gradient draws is
+// byte for byte what v0.28.0 wrote.
+//
 // v0.20.0, image draws (Canvas::image): an "image" line at its place in drawing order (canvas/Expand.h drawSteps):
 // among the "p" lines by `at`, among the "shader" lines by `shader` (its shaderAt), both of which the parser holds to
 // the lines of each kind before it. Its fields: the picture id, the dst x y w h, the uv x y w h, the radius, the
@@ -149,6 +160,7 @@ namespace funkgui
         shaders.clear();
         images.clear();
         missingImages = 0;
+        gradients.clear();
         missingGlyphs = 0;
         std::fill(std::begin(missingFirst), std::end(missingFirst), 0u);
     }
@@ -219,6 +231,40 @@ namespace funkgui
         }
     }
 
+    namespace
+    {
+        constexpr const char* kKindNames[] = { "none", "linear", "radial", "conic", "diamond" };
+        constexpr const char* kSpreadNames[] = { "pad", "repeat", "reflect" };
+
+        // v0.29.0: one "gradient" line (the file comment has its grammar).
+        bool writeGradient(std::FILE* f, const GradientDraw& d)
+        {
+            const Gradient& g = d.gradient;
+            const auto kind = static_cast<unsigned>(g.kind), spread = static_cast<unsigned>(g.spread);
+            bool ok = fprintfC(f, "gradient at %u shader %u image %u  rect %.9g %.9g %.9g %.9g  radii %.9g %.9g %.9g %.9g"
+                                  "  opacity %.9g  %s %s  angle %.9g  centre %.9g %.9g  radius %.9g %.9g  stops %u",
+                               static_cast<unsigned>(d.at), static_cast<unsigned>(d.shaderAt),
+                               static_cast<unsigned>(d.imageAt), dbl(d.rect.x), dbl(d.rect.y), dbl(d.rect.w),
+                               dbl(d.rect.h), dbl(d.radii[0]), dbl(d.radii[1]), dbl(d.radii[2]), dbl(d.radii[3]),
+                               dbl(d.opacity), kind < 5 ? kKindNames[kind] : "none",
+                               spread < 3 ? kSpreadNames[spread] : "pad", dbl(g.angle), dbl(g.cx), dbl(g.cy),
+                               dbl(g.rx), dbl(g.ry), static_cast<unsigned>(g.count)) >= 0;
+            for (int i = 0; i < g.count && i < Gradient::kMaxStops; ++i)
+                ok = ok && fprintfC(f, " %.9g %02x%02x%02x%02x", dbl(g.stops[i].at), g.stops[i].col.r,
+                                    g.stops[i].col.g, g.stops[i].col.b, g.stops[i].col.a) >= 0;
+            ok = ok && fprintfC(f, "  clip") >= 0;
+            if (d.clipped)
+                ok = ok && fprintfC(f, " %.9g %.9g %.9g %.9g", dbl(d.clip.x), dbl(d.clip.y), dbl(d.clip.w),
+                                    dbl(d.clip.h)) >= 0;
+            else
+                ok = ok && fprintfC(f, " -") >= 0;
+            ok = ok && fprintfC(f, "  live %d", d.live ? 1 : 0) >= 0;
+            if (d.tag != tags::none)
+                ok = ok && fprintfC(f, "  t %s", tagText(d.tag).c_str()) >= 0;
+            return ok && fprintfC(f, "\n") >= 0;
+        }
+    }
+
     bool PrimList::writeText(std::FILE* f) const
     {
         if (f == nullptr)
@@ -268,6 +314,11 @@ namespace funkgui
             if (step.kind == DrawStep::Kind::image)
             {
                 ok = ok && writeImage(f, images[step.first]);
+                continue;
+            }
+            if (step.kind == DrawStep::Kind::gradient)
+            {
+                ok = ok && writeGradient(f, gradients[step.first]);   // v0.29.0
                 continue;
             }
             for (std::size_t i = step.first; i < static_cast<std::size_t>(step.first) + step.count; ++i)
@@ -616,6 +667,88 @@ namespace funkgui
             return i == tk.size();
         }
 
+        // v0.29.0: the "gradient" line (the file comment has its grammar).
+        bool parseGradient(const std::vector<std::string_view>& tk, GradientDraw& d)
+        {
+            d = GradientDraw{};
+            size_t i = 0;
+            const auto word = [&tk, &i](std::string_view w) { return i < tk.size() && tk[i++] == w; };
+            const auto floats = [&tk, &i](float* v, int n)
+            {
+                for (int k = 0; k < n; ++k)
+                    if (i >= tk.size() || !toFloat(tk[i++], v[k]) || !std::isfinite(v[k]))
+                        return false;
+                return true;
+            };
+            const auto u32 = [&tk, &i](uint32_t& v) { return i < tk.size() && toU32(tk[i++], v); };
+            const auto named = [&tk, &i](const char* const* names, int count, int& out)
+            {
+                if (i >= tk.size())
+                    return false;
+                for (int k = 0; k < count; ++k)
+                    if (tk[i] == names[k])
+                    {
+                        out = k;
+                        ++i;
+                        return true;
+                    }
+                return false;
+            };
+            Gradient& g = d.gradient;
+            float r[4] = {}, centre[2] = {}, radius[2] = {};
+            int kind = 0, spread = 0;
+            uint32_t count = 0;
+            if (!word("gradient") || !word("at") || !u32(d.at) || !word("shader") || !u32(d.shaderAt)
+                || !word("image") || !u32(d.imageAt) || !word("rect") || !floats(r, 4) || !word("radii")
+                || !floats(d.radii, 4) || !word("opacity") || !floats(&d.opacity, 1)
+                || !named(kKindNames, 5, kind) || kind == 0 || !named(kSpreadNames, 3, spread) || !word("angle")
+                || !floats(&g.angle, 1) || !word("centre") || !floats(centre, 2) || !word("radius")
+                || !floats(radius, 2) || !word("stops") || !u32(count) || count == 0
+                || count > static_cast<uint32_t>(Gradient::kMaxStops))
+                return false;
+            d.rect = { r[0], r[1], r[2], r[3] };
+            g.kind = static_cast<Gradient::Kind>(kind);
+            g.spread = static_cast<Gradient::Spread>(spread);
+            g.cx = centre[0];
+            g.cy = centre[1];
+            g.rx = radius[0];
+            g.ry = radius[1];
+            g.count = static_cast<uint8_t>(count);
+            for (uint32_t k = 0; k < count; ++k)
+            {
+                Gradient::Stop& st = g.stops[k];
+                uint32_t rgba = 0;
+                if (!floats(&st.at, 1) || i >= tk.size() || tk[i].size() != 8 || !toHex(tk[i++], rgba, 8)
+                    || st.at < 0.0f || st.at > 1.0f || (k > 0 && st.at < g.stops[k - 1].at))
+                    return false;
+                st.col = Col{ static_cast<uint8_t>(rgba >> 24), static_cast<uint8_t>(rgba >> 16),
+                              static_cast<uint8_t>(rgba >> 8), static_cast<uint8_t>(rgba) };
+            }
+            if (d.rect.isEmpty() || d.opacity < 0.0f || d.opacity > 1.0f || d.radii[0] < 0.0f || d.radii[1] < 0.0f
+                || d.radii[2] < 0.0f || d.radii[3] < 0.0f || !word("clip"))
+                return false;
+            if (i < tk.size() && tk[i] == "-")
+                ++i;
+            else
+            {
+                float c[4] = {};
+                if (!floats(c, 4))
+                    return false;
+                d.clip = { c[0], c[1], c[2], c[3] };
+                d.clipped = true;
+            }
+            if (!word("live") || i >= tk.size())
+                return false;
+            if (tk[i] == "1")
+                d.live = true;
+            else if (tk[i] != "0")
+                return false;
+            ++i;
+            if (i < tk.size() && (!word("t") || i >= tk.size() || !toTag(tk[i++], d.tag)))
+                return false;
+            return i == tk.size();
+        }
+
         bool parseGlyphs(const std::vector<std::string_view>& tk, PrimList& out)
         {
             if (tk.size() < 3 || tk.size() > 3 + std::size(out.missingFirst) || tk[1] != "missing"
@@ -721,6 +854,14 @@ namespace funkgui
                     if (!parseImage(tk, m) || m.at != out.prims.size() || m.shaderAt != out.shaders.size())
                         return false;
                     out.images.push_back(m);
+                }
+                else if (v2 && k == "gradient")
+                {
+                    GradientDraw d;
+                    if (!parseGradient(tk, d) || d.at != out.prims.size() || d.shaderAt != out.shaders.size()
+                        || d.imageAt != out.images.size())
+                        return false;
+                    out.gradients.push_back(d);
                 }
                 else if (v2 && k == "images")
                 {

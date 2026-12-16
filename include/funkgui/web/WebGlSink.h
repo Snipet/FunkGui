@@ -55,6 +55,12 @@
 // images::remove() or a replacement, with the sink, and with a lost context (uploaded again after the restore). A
 // frame of image draws alone is `submitted`; lastVertexCount() counts their vertices too.
 //
+// Gradient draws (v0.29.0, Canvas::gradient; canvas/PrimList.h GradientDraw): drawn as on the native sink, each one
+// draw call at its place (drawSteps), with FunkGui's gradient program as GLSL ES 3.00 text generated from
+// shaders/vs_custom.sc and fs_gradient.sc (<funkgui/shaders/ui.es300.h> vs_custom_es300, fs_gradient_es300), the same
+// uniforms (canvas/Expand.h gradientShading) and scissor (gradientPixels) as BgfxSink, no texture. A frame of gradient
+// draws alone is `submitted`; lastVertexCount() counts their vertices too.
+//
 // This header is plain C++ (it compiles on every host); the class is defined only in FunkGui::web. Main thread only.
 // No pacing, no input and no canvas sizing policy here: those are the web host's.
 
@@ -156,9 +162,14 @@ namespace funkgui
         uint64_t imagesSwept_ = 0;
         uint32_t imageTexture(uint32_t id, int& w, int& h);  // its GL name and size; 0 when id is not registered
         void sweepImages();
+        // v0.29.0: the gradient program (vs_custom + fs_gradient), its vertex array over buffer_, its uniforms.
+        uint32_t gradientProgram_ = 0;
+        uint32_t gradientVertexArray_ = 0;
+        int      uGradViewSize_ = -1, uGradRect_ = -1, uGradRadii_ = -1, uGradGeom_ = -1, uGradParams_ = -1,
+                 uGradRange_ = -1, uGradPos_ = -1, uGradCol_ = -1;
         std::vector<DrawStep> steps_;                // the frame's draw calls (drawSteps), capacity kept
 
-        std::vector<Vtx> scratch_;                   // 6 * (prims + image draws), capacity kept across frames
+        std::vector<Vtx> scratch_;                   // 6 * (prims + image + gradient draws), capacity kept
         uint32_t frames_ = 0;
         uint32_t restores_ = 0;
         uint32_t lastVertices_ = 0;

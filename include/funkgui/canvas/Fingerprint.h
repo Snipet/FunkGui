@@ -49,6 +49,12 @@ namespace funkgui
         // registered when the frame is drawn. Live ones, tags and extents as for shader draws. A frame without image
         // draws hashes exactly as before v0.20.0; legacyHr ignores them.
         int   images = 0;
+        // v0.29.0: gradient draws (PrimList::gradients) hashed into `geometry` after the image draws, in order, as
+        // those are: each mixes `at`, `shaderAt`, `imageAt`, whether it was clipped, its rect, radii, the gradient's
+        // kind, spread, stop count, angle, centre, radii and stop positions, and its clip ({} when not), quantised;
+        // the stops' colours and the opacity are not hashed (values, like colours). Live ones, tags and extents as for
+        // shader draws. A frame without gradient draws hashes exactly as before v0.29.0; legacyHr ignores them.
+        int   gradients = 0;
     };
 
     Fingerprint fingerprint(const PrimList&, const FingerprintOptions& = {});
@@ -57,6 +63,6 @@ namespace funkgui
     // counts and extents as exact num rows, and <prefix>.tag.<NAME> per tag. (02 §3.9 wrote this against a
     // test::Metric list; Harness v2, frozen at FZ0, records rows on the Probe itself, so the sink is the Probe.)
     // v0.19.0: <prefix>.shaders (exact) only when it is not 0, so a frame without shader draws has the rows it had.
-    // v0.20.0: <prefix>.images likewise.
+    // v0.20.0: <prefix>.images likewise; v0.29.0: <prefix>.gradients likewise.
     void addMetrics(test::Probe&, std::string_view prefix, const Fingerprint&);
 }

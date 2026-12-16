@@ -28,6 +28,15 @@
 // shuts down (they come back at their next draw after it starts again). A draw whose picture is not registered, or
 // whose texture or program bgfx refused, or whose scissor is empty, makes no draw call.
 //
+// v0.29.0, gradient draws (Canvas::gradient; canvas/PrimList.h GradientDraw): split out the same way (drawSteps, in
+// recording order with the shader and image draws), each one draw call of FunkGui's gradient program
+// (shaders/vs_custom.sc with shaders/fs_gradient.sc) over its six vertices (funkgui::expandGradient, after the image
+// draws' in the one buffer), with the UI's state, its scissor funkgui::gradientPixels, no texture, and the uniforms
+// u_viewSize and canvas/Expand.h gradientShading's: u_gradRect, u_gradRadii, u_gradGeom, u_gradParams, u_gradRange,
+// u_gradPos[8], u_gradCol[8]. One whose program bgfx refused or whose scissor is empty makes no draw call. The program
+// is process-wide, made at the first gradient draw and destroyed when bgfx shuts down. Consecutive gradient draws are
+// not batched (one draw call each).
+//
 // v0.26.0, primitives as instances: while BgfxContext::instancing() and its Config::instancing are true, a run of
 // primitives is one instanced draw call of BgfxContext::progUiInstanced() (shaders/vs_ui_inst.sc with fs_ui.sc) over
 // the context's unit quad and its indices, one 80-byte record per primitive (canvas/Expand.h Inst,
@@ -73,11 +82,11 @@ namespace funkgui
 
         uint32_t overflowCount() const noexcept { return overflows_; }   // lifetime drops, shown in diagnostics
         // The vertices the last submit() drew (0 unless it returned submitted): six per primitive, shader and image
-        // draw, whether its primitives were instances (v0.26.0) or vertices.
+        // draw (v0.29.0: and gradient draw), whether its primitives were instances (v0.26.0) or vertices.
         uint32_t lastVertexCount() const noexcept { return lastVertices_; }
         // v0.19.0: the bgfx::submit() calls the last submit() made (0 unless it returned submitted): 1 for a frame
         // without shader draws; with them, its runs of primitives plus the shader draws that drew (v0.20.0: and the
-        // image draws that drew).
+        // image draws that drew; v0.29.0: and the gradient draws that drew).
         uint32_t lastDrawCalls() const noexcept { return lastDraws_; }
         // v0.20.0: the picture textures alive in the process, over every sink (diagnostics, tests).
         static uint32_t imageTextureCount() noexcept;
@@ -88,7 +97,7 @@ namespace funkgui
         uint32_t lastUploadBytes() const noexcept { return lastBytes_; }
 
     private:
-        std::vector<Vtx> scratch_;                   // 6 * (prims as vertices + shader + image draws), capacity kept
+        std::vector<Vtx> scratch_;                   // 6 * (prims as vertices + shader, image, gradient draws), kept
         std::vector<Inst> instances_;                // v0.26.0: one per primitive as an instance, capacity kept
         std::vector<DrawStep> steps_;                // v0.19.0: the frame's draw calls, capacity kept
         uint32_t overflows_ = 0;

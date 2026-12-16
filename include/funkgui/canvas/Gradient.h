@@ -1,20 +1,38 @@
 #pragma once
 
 // A gradient (v0.29.0): what Canvas::gradient() fills a rounded rectangle with, and what a ui::Style's background may
-// be. Plain data, trivially copyable, compared by value; no GPU and no allocation.
+// be. Plain data, trivially copyable, compared by value; no GPU and no allocation. canvas/PrimList.h GradientDraw
+// states the colour rule every sink draws by; this is what the fields mean.
 //
-// The geometry is relative to the rectangle it fills (its box), as CSS's gradients are, so one Gradient serves a box
-// of any size:
+// The geometry is relative to the rectangle it fills (its box, w x h logical px), as CSS's gradients are, so one
+// Gradient serves a box of any size. Each kind gives every point of the box a gradient parameter t:
 // - linear: `angle` is CSS's, in degrees: 0 runs to the top, 90 to the right, 180 (the default) to the bottom. The
-//   gradient line passes through the box's centre and its length is CSS's (|w sin a| + |h cos a|), so the first and
-//   last stops land on the corners the line points away from and towards.
+//   gradient line passes through the box's centre in the direction (sin a, -cos a) (y down) and its length is CSS's,
+//   L = |w sin a| + |h cos a|, so t = 0 and t = 1 land on the corners the line points away from and towards:
+//   t = dot(p - centre, direction) / L + 0.5.
 // - radial: an ellipse centred at (cx, cy), fractions of the box's width and height, with radii rx and ry, fractions
-//   of the box's width and height too (0.5, 0.5: the ellipse inscribed in the box). Stop 0 is at the centre.
-// - conic: around (cx, cy), starting at `angle` degrees (0 is up) and running clockwise once.
-// - diamond: as radial, with the distance |dx| / rx + |dy| / ry: straight-edged rings.
-// Stops are positions 0..1 along the gradient in ascending order, each with a colour; colours are interpolated in the
-// stored (gamma-encoded) space with premultiplied alpha, as CSS does by default. `spread` says what lies outside
-// 0..1: pad holds the end colours, repeat tiles the gradient, reflect tiles it mirrored.
+//   of the box's width and height too (0.5, 0.5: the ellipse inscribed in the box). t = the length of
+//   ((x - cx w) / (rx w), (y - cy h) / (ry h)): 0 at the centre, 1 on the ellipse. (CSS's default size is
+//   farthest-corner; here the radii are always explicit.)
+// - conic: around (cx, cy) (fractions of the box), t = the angle clockwise from `angle` degrees (0 is up, 90 is
+//   right), in turns, 0..1; measured in logical px, so the angles are true angles on screen whatever the box's
+//   aspect (CSS's). t is 0 at the centre itself.
+// - diamond: as radial, with the distance |dx| / rx + |dy| / ry (in the box's fractions): straight-edged rings.
+// Stops are positions along t with a colour; colours are interpolated in the stored (gamma-encoded) space with
+// premultiplied alpha, as CSS does by default. Between two stops at one position the colour changes at once (a hard
+// stop). Outside the first and last stop, `spread` decides: pad holds the end colours; repeat tiles the stops with the
+// period last - first, starting at the first stop (CSS's repeating-*-gradient: stops 0 and 0.25 repeat four times
+// along the line); reflect tiles them likewise, every other period mirrored (SVG's spreadMethod="reflect"). With
+// stops at 0 and 1 the period is the whole line.
+//
+// What Canvas::gradient() makes of the fields (what it records, so every sink and the dump see only these):
+// - a kind or spread outside its enum is none (nothing recorded) or pad; count is clamped to kMaxStops; count 0
+//   records nothing, one stop is a flat colour;
+// - a stop position is clamped to 0..1 (not finite: the previous stop's, 0 for the first), and one below an earlier
+//   one is raised to the largest earlier position (CSS's fix-up), so the recorded stops ascend;
+// - repeat and reflect with a period below 1e-6 (every stop at one position) pad instead;
+// - an angle that is not finite is 180; a centre coordinate that is not finite is 0.5; a radius that is not finite
+//   is 0.5, and one below 1 / 1024 is 1 / 1024 (and the spread is then pad: a degenerate ellipse is not tiled).
 //
 // Kind::none is "no gradient": a default-constructed Gradient, which draws nothing.
 
@@ -34,7 +52,7 @@ namespace funkgui
 
         struct Stop
         {
-            float at = 0.0f;                         // 0..1 along the gradient
+            float at = 0.0f;                         // 0..1 along the gradient (t)
             Col   col{};
 
             constexpr bool operator==(const Stop& o) const noexcept

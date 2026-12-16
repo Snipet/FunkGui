@@ -10,9 +10,10 @@
 // - every primitive, byte for byte (its tag included: tags are the only bytes that do not reach the GPU, and comparing
 //   them costs nothing);
 // - every shader draw's id, at, rect, clip, clipped and 16 params;
-// - every image draw's id, at, shaderAt, dst, uv, radius, opacity, clip and clipped.
+// - every image draw's id, at, shaderAt, dst, uv, radius, opacity, clip and clipped;
+// - (v0.29.0) every gradient draw's at, shaderAt, imageAt, rect, radii, opacity, gradient (by value), clip and clipped.
 // Not compared, because no sink draws them: the rest of FrameInfo (frame, dt, fps, the clock and rate, theme,
-// overflows), axes, the missing-glyph and missing-image counts, and the tags and live flags of shader and image draws.
+// overflows), axes, the missing-glyph and missing-image counts, and the tags and live flags of shader, image and gradient draws.
 //
 // What a frame draws also depends on what it names: the pixels of each image id (canvas/Images.h) and the program of
 // each shader id (gpu/ShaderLibrary.h), the font atlas and the surface it is drawn into. Two equal recordings draw

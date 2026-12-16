@@ -39,7 +39,9 @@ namespace funkgui
     // The frame at its physical size (logical size * info.dpi), supersampled per axis and box-filtered down.
     // v0.20.0: image draws (Canvas::image) are drawn, not a placeholder: the pictures of the registry
     // (canvas/Images.h) as it holds them while this runs, by the rule of canvas/PrimList.h ImageDraw, which
-    // shaders/fs_image.sc follows on the GPU.
+    // shaders/fs_image.sc follows on the GPU. v0.29.0: gradient draws (Canvas::gradient) likewise, by the rule of
+    // canvas/PrimList.h GradientDraw, which shaders/fs_gradient.sc follows on the GPU (with supersample 1 the two
+    // evaluate at the same pixel centres; above 1 this box-filters the gradient's hard edges as the GPU does not).
     Image rasterise(const PrimList&, const FontAtlasSdf&, int supersample = 2);
 
     // An RGBA PNG; false when the file cannot be written.
