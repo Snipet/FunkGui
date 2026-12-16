@@ -84,6 +84,8 @@ namespace funkgui
             const int W = view.w, H = view.h;
             if (view.px == nullptr || W <= 0 || H <= 0 || view.px->size() < static_cast<size_t>(W) * static_cast<size_t>(H))
                 return 0.0f;
+            if (!std::isfinite(u) || !std::isfinite(v))
+                return 0.0f;                                  // v0.29.0: a hand-built list's NaN (no int of it)
             const std::vector<uint8_t>& px = *view.px;
             const float fx = std::clamp(u * static_cast<float>(W) - 0.5f, 0.0f, static_cast<float>(W - 1));
             const float fy = std::clamp(v * static_cast<float>(H) - 0.5f, 0.0f, static_cast<float>(H - 1));
@@ -101,6 +103,8 @@ namespace funkgui
         // texel centres, clamped to the edge texels (as sampleAtlas; the sampling rectangle is clamped before).
         Rgba sampleTexels(const uint8_t* px, int w, int h, float u, float v) noexcept
         {
+            if (!std::isfinite(u) || !std::isfinite(v))
+                return {};                                    // v0.29.0: a hand-built list's NaN (no int of it)
             const float fx = std::clamp(u * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
             const float fy = std::clamp(v * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
             const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);

@@ -144,6 +144,11 @@ namespace funkgui
             return 0;
         }
 
+        // v0.29.0: WebGlSink::refuseGradientProgramForTesting, and the fragment shader it substitutes.
+        bool gRefuseGradient = false;
+        constexpr const char* kBrokenFragment = "#version 300 es\nprecision highp float;\n"
+                                                "void main() { this does not compile; }\n";
+
         // Points the program's attributes of kAttributes at the bound buffer (one vertex array is bound).
         void pointAttributes(GLuint program)
         {
@@ -287,6 +292,7 @@ namespace funkgui
     {
         drop();
         error_.clear();
+        gradientError_.clear();
         if (context_ == 0 || emscripten_is_webgl_context_lost(context_))
             return false;                            // nothing to build on; a restore builds
         emscripten_webgl_make_context_current(context_);
@@ -327,26 +333,36 @@ namespace funkgui
         glBindBuffer(GL_ARRAY_BUFFER, buffer_);
         pointAttributes(imageProgram_);
         // ---- v0.29.0: the gradient program (shaders/vs_custom.sc + fs_gradient.sc), its own vertex array over the
-        // same buffer, no texture
-        gradientProgram_ = link(shaders::vs_custom_es300, shaders::fs_gradient_es300, "gradient", context_, error_);
-        if (gradientProgram_ == 0)
+        // same buffer, no texture. Optional: without it every frame still draws, its gradients drawing nothing.
+        const char* gradientText = gRefuseGradient ? kBrokenFragment : shaders::fs_gradient_es300;
+        gradientProgram_ = link(shaders::vs_custom_es300, gradientText, "gradient", context_, gradientError_);
+        if (gradientProgram_ == 0 && emscripten_is_webgl_context_lost(context_))
         {
             drop();
             return false;
         }
-        glUseProgram(gradientProgram_);
-        uGradViewSize_ = glGetUniformLocation(gradientProgram_, "u_viewSize");
-        uGradRect_ = glGetUniformLocation(gradientProgram_, "u_gradRect");
-        uGradRadii_ = glGetUniformLocation(gradientProgram_, "u_gradRadii");
-        uGradGeom_ = glGetUniformLocation(gradientProgram_, "u_gradGeom");
-        uGradParams_ = glGetUniformLocation(gradientProgram_, "u_gradParams");
-        uGradRange_ = glGetUniformLocation(gradientProgram_, "u_gradRange");
-        uGradPos_ = glGetUniformLocation(gradientProgram_, "u_gradPos");
-        uGradCol_ = glGetUniformLocation(gradientProgram_, "u_gradCol");
-        glGenVertexArrays(1, &gradientVertexArray_);
-        glBindVertexArray(gradientVertexArray_);
-        glBindBuffer(GL_ARRAY_BUFFER, buffer_);
-        pointAttributes(gradientProgram_);
+        if (gradientProgram_ == 0)
+        {
+            if (gradientError_.empty())
+                gradientError_ = "the gradient program was not built";
+            while (glGetError() != GL_NO_ERROR) {}   // a failed compile's errors are not the build's
+        }
+        else
+        {
+            glUseProgram(gradientProgram_);
+            uGradViewSize_ = glGetUniformLocation(gradientProgram_, "u_viewSize");
+            uGradRect_ = glGetUniformLocation(gradientProgram_, "u_gradRect");
+            uGradRadii_ = glGetUniformLocation(gradientProgram_, "u_gradRadii");
+            uGradGeom_ = glGetUniformLocation(gradientProgram_, "u_gradGeom");
+            uGradParams_ = glGetUniformLocation(gradientProgram_, "u_gradParams");
+            uGradRange_ = glGetUniformLocation(gradientProgram_, "u_gradRange");
+            uGradPos_ = glGetUniformLocation(gradientProgram_, "u_gradPos");
+            uGradCol_ = glGetUniformLocation(gradientProgram_, "u_gradCol");
+            glGenVertexArrays(1, &gradientVertexArray_);
+            glBindVertexArray(gradientVertexArray_);
+            glBindBuffer(GL_ARRAY_BUFFER, buffer_);
+            pointAttributes(gradientProgram_);
+        }
         glBindVertexArray(vertexArray_);
         glUseProgram(program_);
 
@@ -426,6 +442,9 @@ namespace funkgui
         uint32_t atlasGeneration = 0;
         int atlasSide = 0;
         const uint32_t glyphAtlas = list.textRuns.empty() ? 0u : textAtlas(atlasGeneration, atlasSide);
+        if (glyphAtlas != 0)
+            for (const TextRun& r : list.textRuns)
+                staleTextRuns_ += r.atlas != atlasGeneration ? 1u : 0u;   // v0.29.0: drawn as nothing, counted
 
         // The primitives' vertices, then (v0.20.0) each image draw's six, in list order, in one buffer.
         expand(list, scratch_);
@@ -538,6 +557,11 @@ namespace funkgui
             {
                 // v0.29.0: one gradient draw (BgfxSink's call for call: canvas/PrimList.h GradientDraw).
                 const GradientDraw& g = list.gradients[step.first];
+                if (gradientProgram_ == 0)
+                {
+                    ++gradientsNotDrawn_;            // v0.29.0: no program (gradientError()): the frame draws on
+                    continue;
+                }
                 const PixelRect px = gradientPixels(g, info, physW, physH);
                 if (px.w <= 0 || px.h <= 0)
                     continue;
@@ -588,6 +612,8 @@ namespace funkgui
         lastVertices_ = static_cast<uint32_t>(n);
         return Result::submitted;
     }
+
+    void WebGlSink::refuseGradientProgramForTesting(bool on) noexcept { gRefuseGradient = on; }
 
     // ---- v0.29.0: the glyph atlas texture (web/WebGlSink.h) ---------------------------------------------------------
 

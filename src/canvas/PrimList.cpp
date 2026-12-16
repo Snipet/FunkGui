@@ -29,6 +29,7 @@
 //   shader 7 at 1  rect 10 20 200 100  clip -  params 0.5 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0  live 0  t SLOT_LABEL
 //   image 3 at 1 shader 1  dst 10 20 64 48  uv 0 0.125 1 0.75  radius 6  opacity 1  clip -  live 0  t SLOT_LABEL
 //   images missing 2                                      (only when PrimList::missingImages > 0, after "glyphs")
+//   rejected 3                                            (v0.29.0: only when PrimList::rejected > 0, after those)
 //
 // v0.29.0, gradient draws (Canvas::gradient): a "gradient" line at its place in drawing order (drawSteps), whose
 // "at", "shader" and "image" fields the parser holds to the "p", "shader" and "image" lines before it:
@@ -175,6 +176,7 @@ namespace funkgui
         gradients.clear();
         textRuns.clear();
         runGlyphs.clear();
+        rejected = 0;
         missingGlyphs = 0;
         std::fill(std::begin(missingFirst), std::end(missingFirst), 0u);
     }
@@ -335,6 +337,8 @@ namespace funkgui
 
         if (missingImages > 0)                           // v0.20.0: only a frame that missed a picture has it
             put(fprintfC(f, "images missing %u\n", static_cast<unsigned>(missingImages)));
+        if (rejected > 0)                                // v0.29.0: only a frame that refused a call has it
+            put(fprintfC(f, "rejected %u\n", static_cast<unsigned>(rejected)));
 
         if (info.overflows > 0)
             put(fprintfC(f, "overflow %u\n", static_cast<unsigned>(info.overflows)));
@@ -889,7 +893,7 @@ namespace funkgui
         bool parseLines(std::string_view text, PrimList& out)
         {
             enum : uint32_t { kClear = 1u << 0, kView = 1u << 1, kGlyphs = 1u << 2, kOverflow = 1u << 3,
-                              kImages = 1u << 4 };
+                              kImages = 1u << 4, kRejected = 1u << 5 };
             uint32_t seen = 0;
             bool v2 = false, first = true;
             uint32_t runGlyphsLeft = 0;                  // v0.29.0: "tg" lines the last "text" line still expects
@@ -1029,6 +1033,13 @@ namespace funkgui
                         || !toU32(tk[2], out.missingImages) || out.missingImages == 0)
                         return false;
                     seen |= kImages;
+                }
+                else if (v2 && k == "rejected")
+                {
+                    // v0.29.0: "rejected N", N > 0 (a frame that refused no call has no such line)
+                    if ((seen & kRejected) != 0 || tk.size() != 2 || !toU32(tk[1], out.rejected) || out.rejected == 0)
+                        return false;
+                    seen |= kRejected;
                 }
                 else
                     return false;

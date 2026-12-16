@@ -5,6 +5,7 @@
 
 #include <bgfx/bgfx.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -56,6 +57,8 @@ namespace funkgui::gradients::gpu
             Uniforms            uniforms;
         };
 
+        std::atomic<bool> gRefuse{ false };          // v0.29.0: refuseForTesting
+
         State& state()
         {
             static State* const s = new State();     // never destroyed (the file comment)
@@ -73,7 +76,8 @@ namespace funkgui::gradients::gpu
     bgfx::ProgramHandle program()
     {
         State& st = state();
-        if (!BgfxContext::get().valid() || bgfx::getRendererType() != kRenderer)
+        if (!BgfxContext::get().valid() || bgfx::getRendererType() != kRenderer
+            || gRefuse.load(std::memory_order_relaxed))
             return BGFX_INVALID_HANDLE;
         if (bgfx::isValid(st.program) || st.refused)
             return st.program;
@@ -117,4 +121,11 @@ namespace funkgui::gradients::gpu
         drop(st.uniforms.col);
         st.refused = false;
     }
+}
+
+namespace funkgui::gradients::gpu
+{
+    void refuseForTesting(bool on) noexcept { gRefuse.store(on, std::memory_order_relaxed); }
+
+    bool ready() noexcept { return bgfx::isValid(state().program) && !gRefuse.load(std::memory_order_relaxed); }
 }

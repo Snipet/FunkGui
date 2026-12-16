@@ -57,6 +57,13 @@
 // 3 (1.25), 5 (2); at most 1.41 per mille over 2 (dpi 2); ties 33 samples at dpi 1 (0.057 per mille), 0 at 1.25,
 // 123 at dpi 2 (0.053 per mille), all on hard stops and seams. Not yet measured on Metal.
 //
+// v0.29.0 (FIX-GPU): after the text runs, a frame of them kept and submitted again after the glyph atlas was rebuilt
+// draws its runs as nothing and counts each in staleTextRuns(), as fonts::generation() changes; at the end, a sink
+// built with its gradient program refused (WebGlSink::refuseGradientProgramForTesting: a fragment shader that does not
+// compile) is still ok(), says why in gradientError(), draws the first case byte for byte as the first sink did, and
+// draws the gradients' scene byte for byte as the same scene without its gradients, counting each in
+// gradientsNotDrawn().
+//
 // The bounds are measured, not derived. SoftRaster evaluates in float on the CPU and rounds a frame once at the end; a
 // GPU rounds to 8 bits after every primitive, interpolates the varyings itself, filters the atlas with fixed-point
 // weights and has its own sqrt, inversesqrt and pow. Measured with Chrome 154 on an Apple M5 (2026-10-01), all frames:
@@ -974,8 +981,81 @@ namespace
                 drawAndCompare(std::string("text runs") + (*extra != 0 ? " (new glyphs), " : ", ") + k.name, list,
                                true);
             }
+        // v0.29.0 (FIX-GPU): a kept frame after the atlas was rebuilt.
+        {
+            const Case& k = kCases[0];
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            textScene(*page.canvas, th, face, "");
+            const PrimList kept = page.canvas->end();
+            PrimList bare = kept;
+            bare.textRuns.clear();
+            bare.runGlyphs.clear();
+            page.sink->submit(bare, kLogicalW, kLogicalH);
+            const Image without = page.sink->readPixels();
+            const uint32_t stale0 = page.sink->staleTextRuns();
+            const uint64_t g0 = funkgui::fonts::generation();
+            funkgui::fonts::setAtlasLimits(funkgui::fonts::atlasLimits());
+            funkgui::fonts::prewarm(face, "x");      // an atlas of the new generation for the sink to hold
+            page.sink->submit(kept, kLogicalW, kLogicalH);
+            const Image again = page.sink->readPixels();
+            const uint32_t stale = page.sink->staleTextRuns() - stale0;
+            check(funkgui::fonts::generation() != g0 && stale == kept.textRuns.size() && sameImage(again, without),
+                  "a kept frame submitted after the atlas was rebuilt draws its " + std::to_string(stale)
+                      + " text runs as nothing, counted as stale, and fonts::generation() changed");
+        }
         funkgui::fonts::unload(face);
         funkgui::fonts::unload(symbols);
+    }
+
+    // v0.29.0 (FIX-GPU): a sink whose gradient program did not build still draws every frame.
+    void gradientRefused()
+    {
+        page.sink.reset();
+        WebGlSink::refuseGradientProgramForTesting(true);
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink::refuseGradientProgramForTesting(false);
+        WebGlSink& sink = *page.sink;
+        if (!check(sink.ok() && sink.error()[0] == '\0' && sink.gradientError()[0] != '\0',
+                   std::string("a sink whose gradient program does not compile is ok() and says why: ")
+                       + sink.gradientError()))
+            return;
+        const PrimList first = record(*page.canvas, kCases[0]);
+        sink.submit(first, kLogicalW, kLogicalH);
+        check(!page.before.empty() && sameImage(sink.readPixels(), page.before[0]),
+              "without its gradient program the sink draws the first case byte for byte as before");
+        const Case& k = kCases[0];
+        const Theme th = Theme::byIndex(k.theme);
+        FrameInfo info;
+        info.logicalW = kLogicalW;
+        info.logicalH = kLogicalH;
+        info.dpi = k.dpi;
+        info.clear = th.ground;
+        info.textGamma = th.textGamma;
+        info.theme = k.theme;
+        info.fixedClock = true;
+        page.canvas->begin(info);
+        gradientScene(*page.canvas, th);
+        const PrimList withGradients = page.canvas->end();
+        PrimList without = withGradients;
+        without.gradients.clear();
+        sink.submit(without, kLogicalW, kLogicalH);
+        const Image bare = sink.readPixels();
+        const uint32_t before = sink.gradientsNotDrawn();
+        sink.submit(withGradients, kLogicalW, kLogicalH);
+        const Image drawn = sink.readPixels();
+        const uint32_t counted = sink.gradientsNotDrawn() - before;
+        check(sameImage(drawn, bare) && counted == withGradients.gradients.size(),
+              "without its gradient program the sink draws the gradients' scene as the scene without them, and "
+              "counts the " + std::to_string(counted) + " gradients it did not draw");
     }
 
     // A sink that cannot have a context: it must say so and refuse, never throw.
@@ -1007,6 +1087,7 @@ namespace
             const Image again = drawAndCompare(std::string("second sink, ") + kCases[0].name, list, true);
             check(!page.before.empty() && sameImage(again, page.before[0]),
                   "the second sink draws the first case byte for byte");
+            gradientRefused();                       // v0.29.0 (FIX-GPU)
         }
         verdict();
     }

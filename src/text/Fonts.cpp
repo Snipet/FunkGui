@@ -233,6 +233,10 @@ namespace funkgui::fonts
         // never loads a face (a plug-in) never makes the registry: Canvas::begin() reads only this.
         std::atomic<bool> gFull{ false };
 
+        // v0.29.0: fonts::generation(); outside the registry for the same reason (a plug-in that never loads a face).
+        std::atomic<uint64_t> gGeneration{ 0 };
+        void stale() noexcept { gGeneration.fetch_add(1, std::memory_order_relaxed); }
+
         Registry& registry()
         {
             // Never destroyed (the HR idiom of FontService): a plug-in binary is unloaded while statics are torn down
@@ -552,6 +556,7 @@ namespace funkgui::fonts
         if (r.face(id) == nullptr)
             return false;
         r.faces[id].reset();
+        stale();                                             // v0.29.0: its recorded text is now stale
         return true;
     }
 
@@ -579,7 +584,10 @@ namespace funkgui::fonts
         Registry& r = registry();
         const std::lock_guard<std::mutex> lock(r.m);
         if (Face* f = r.face(id))
+        {
             f->fallbacks.assign(fallbacks.begin(), fallbacks.end());
+            stale();                                         // v0.29.0
+        }
     }
 
     void setGlobalFallbacks(std::span<const uint16_t> fallbacks)
@@ -587,6 +595,7 @@ namespace funkgui::fonts
         Registry& r = registry();
         const std::lock_guard<std::mutex> lock(r.m);
         r.global.assign(fallbacks.begin(), fallbacks.end());
+        stale();                                             // v0.29.0
     }
 
     bool info(uint16_t id, FontInfo& out)
@@ -651,6 +660,7 @@ namespace funkgui::fonts
         l.initial = std::min(powerOfTwoAtLeast(std::clamp(limits.initial, 64, 4096), 64, 4096), l.max);
         r.atlas.limits = l;
         r.atlas.reset(false);
+        stale();                                             // v0.29.0
         gFull.store(false, std::memory_order_relaxed);
     }
 
@@ -723,6 +733,8 @@ namespace funkgui::fonts
 
     // ---- the recorder's and the text utilities' half (FontsDetail.h) -------------------------------------------------
 
+    uint64_t generation() noexcept { return gGeneration.load(std::memory_order_relaxed); }
+
     namespace detail
     {
         void frameBegin() noexcept
@@ -735,6 +747,7 @@ namespace funkgui::fonts
                 return;
             r.atlas.reset(true);
             ++r.atlas.rebuilds;
+            stale();                                         // v0.29.0
             gFull.store(false, std::memory_order_relaxed);
         }
 

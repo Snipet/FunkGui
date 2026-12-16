@@ -33,7 +33,8 @@
 // (shaders/vs_custom.sc with shaders/fs_gradient.sc) over its six vertices (funkgui::expandGradient, after the image
 // draws' in the one buffer), with the UI's state, its scissor funkgui::gradientPixels, no texture, and the uniforms
 // u_viewSize and canvas/Expand.h gradientShading's: u_gradRect, u_gradRadii, u_gradGeom, u_gradParams, u_gradRange,
-// u_gradPos[8], u_gradCol[8]. One whose program bgfx refused or whose scissor is empty makes no draw call. The program
+// u_gradPos[8], u_gradCol[8]. One whose program bgfx refused or whose scissor is empty makes no draw call (the first
+// counted in lastSkipped(): the rest of the frame draws as ever). The program
 // is process-wide, made at the first gradient draw and destroyed when bgfx shuts down. Consecutive gradient draws are
 // not batched (one draw call each).
 //
@@ -46,7 +47,7 @@
 // step is moved past runs of primitives that no glyph of it overlaps and joins the text steps it meets, so a screen of
 // labels over boxes is two draw calls (every box, then every label; fg.desktop.text measures it), and each text step is
 // one draw call. A frame without runs has the plan drawSteps gives, so it is submitted exactly as before. A run of
-// another atlas generation draws nothing (its glyphs are empty quads in the stream). No scissor: the glyphs were cut to
+// another atlas generation draws nothing (its glyphs are empty quads in the stream; counted in lastSkipped()). No scissor: the glyphs were cut to
 // their clip when recorded.
 //
 // v0.26.0, primitives as instances: while BgfxContext::instancing() and its Config::instancing are true, a run of
@@ -108,6 +109,35 @@ namespace funkgui
         Geometry lastGeometry() const noexcept { return lastGeometry_; }
         uint32_t lastUploadBytes() const noexcept { return lastBytes_; }
 
+        // ---- v0.29.0 additions: the optional resources and stale text, made visible --------------------------------
+        // The gradient program and the dynamic glyph atlas's texture are optional: when bgfx refuses either (or a
+        // test refuses it below), the frame is still drawn with the UI program, and only what needs it draws nothing.
+        // Never silent: each draw it costs is counted here.
+        // - gradientsNotDrawn: gradient draws that made no draw call because the gradient program is missing.
+        // - textRunsWithoutAtlas: text runs drawn as nothing because the glyph atlas's texture is missing.
+        // - staleTextRuns: text runs drawn as nothing because their atlas generation is not the atlas's (a kept
+        //   frame drawn again after the atlas was rebuilt; text/Fonts.h generation(): re-record it).
+        // last*: the last submit() that drew (0 otherwise); total*: every sink of the process since it started.
+        struct Skipped
+        {
+            uint32_t gradientsNotDrawn = 0;
+            uint32_t textRunsWithoutAtlas = 0;
+            uint32_t staleTextRuns = 0;
+        };
+        Skipped lastSkipped() const noexcept { return lastSkipped_; }
+        static Skipped totalSkipped() noexcept;
+        // Whether the gradient program exists now (it is made at the first gradient draw: false before one).
+        static bool gradientProgramReady() noexcept;
+
+        // For tests: refuse the gradient program and/or the glyph atlas's texture from now on as bgfx would (an
+        // existing one is kept but not used), or stop refusing them. Process-wide; bgfx's thread.
+        struct TestRefusals
+        {
+            bool gradientProgram = false;
+            bool glyphAtlas = false;
+        };
+        static void setTestRefusals(const TestRefusals&) noexcept;
+
     private:
         std::vector<Vtx> scratch_;                   // 6 * (prims as vertices + shader, image, gradient draws), kept
         std::vector<Inst> instances_;                // v0.26.0: one per primitive as an instance, capacity kept
@@ -118,5 +148,6 @@ namespace funkgui
         uint32_t lastDraws_ = 0;
         uint32_t lastBytes_ = 0;
         Geometry lastGeometry_ = Geometry::instances;
+        Skipped  lastSkipped_{};
     };
 }

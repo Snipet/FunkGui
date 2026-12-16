@@ -144,4 +144,15 @@ namespace funkgui::fonts
     };
     // False when nothing changed since what u describes; else fills the out fields and records the new state in u.
     bool syncAtlas(AtlasUpload& u);
+
+    // ---- v0.29.0 addition: when a kept frame's text runs go stale (hosts) --------------------------------------------
+    // A number that changes whenever a text run recorded before may no longer draw what a new recording would: the
+    // atlas was rebuilt or emptied (a full atlas at Canvas::begin(), setAtlasLimits: the run's texels are gone, and
+    // every sink draws it as nothing, counting it: BgfxSink::lastSkipped().staleTextRuns, WebGlSink::staleTextRuns()),
+    // a face was unloaded (its text should now be missing) or fallbacks were set (another face may now draw a
+    // codepoint). It never changes otherwise (not when glyphs are added or the atlas grows: those keep every texel).
+    // One atomic read, no lock; any thread. 0 before any of those happened in the process.
+    // The host's rule: a frame kept to be drawn again (an unchanged frame skipped, capture(), an exposed window) is
+    // re-recorded when generation() changed since the frame was recorded, as when images::generation() changed.
+    uint64_t generation() noexcept;
 }

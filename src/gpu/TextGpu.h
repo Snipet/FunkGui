@@ -21,4 +21,7 @@ namespace funkgui::fonts::gpu
     // Destroys the texture; the next texture() call after bgfx starts again uploads the whole atlas. Called by
     // BgfxContext::destroyResources() while bgfx is still up.
     void releaseGpu();
+
+    // v0.29.0: for tests (BgfxSink::setTestRefusals): texture() answers invalid while set, as when bgfx refused it.
+    void refuseForTesting(bool on) noexcept;
 }

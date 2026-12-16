@@ -7,6 +7,7 @@
 
 #include <funkgui/gpu/BgfxContext.h>
 
+#include <atomic>
 #include <cstring>
 #include <memory>
 
@@ -57,6 +58,26 @@ namespace funkgui
                 return true;
             return units <= kMostUnits && bgfx::getAvailInstanceDataBuffer(static_cast<uint32_t>(units), 16) >= units;
         }
+
+        // v0.29.0: BgfxSink::totalSkipped(), over every sink of the process.
+        std::atomic<uint32_t> gGradientsNotDrawn{ 0 }, gWithoutAtlas{ 0 }, gStaleRuns{ 0 };
+    }
+
+    BgfxSink::Skipped BgfxSink::totalSkipped() noexcept
+    {
+        Skipped s;
+        s.gradientsNotDrawn = gGradientsNotDrawn.load(std::memory_order_relaxed);
+        s.textRunsWithoutAtlas = gWithoutAtlas.load(std::memory_order_relaxed);
+        s.staleTextRuns = gStaleRuns.load(std::memory_order_relaxed);
+        return s;
+    }
+
+    bool BgfxSink::gradientProgramReady() noexcept { return gradients::gpu::ready(); }
+
+    void BgfxSink::setTestRefusals(const TestRefusals& r) noexcept
+    {
+        gradients::gpu::refuseForTesting(r.gradientProgram);
+        fonts::gpu::refuseForTesting(r.glyphAtlas);
     }
 
     BgfxSink::Result BgfxSink::submit(const PrimList& list, bgfx::ViewId view, bgfx::FrameBufferHandle fb, int physW,
@@ -74,6 +95,7 @@ namespace funkgui
         lastVertices_ = 0;
         lastDraws_ = 0;
         lastBytes_ = 0;
+        lastSkipped_ = Skipped{};
         images::gpu::sweep();                        // v0.20.0: textures of removed or replaced pictures go
         if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty()
             && list.textRuns.empty())
@@ -87,6 +109,14 @@ namespace funkgui
                                                    : fonts::gpu::texture(atlasGeneration, atlasSide);
         // A run's glyphs as the text primitives glyphPrim makes; a run of another atlas generation (or with no atlas
         // texture) as empty quads, so every run keeps its place in the stream and draws nothing.
+        Skipped skipped;                             // v0.29.0: what this frame cannot draw (lastSkipped)
+        for (const TextRun& r : list.textRuns)
+        {
+            if (!bgfx::isValid(glyphAtlas))
+                ++skipped.textRunsWithoutAtlas;
+            else if (r.atlas != atlasGeneration)
+                ++skipped.staleTextRuns;
+        }
         const auto glyphOf = [&](const TextRun& r, const RunGlyph& g) {
             Prim p = glyphPrim(r, g, atlasSide);
             if (r.atlas != atlasGeneration || !bgfx::isValid(glyphAtlas))
@@ -293,8 +323,13 @@ namespace funkgui
                 const GradientDraw& g = list.gradients[step.first];
                 const bgfx::ProgramHandle program = gradients::gpu::program();
                 const PixelRect px = gradientPixels(g, info, physW, physH);
-                if (!bgfx::isValid(program) || px.w <= 0 || px.h <= 0)
-                    continue;                        // no program, or nothing of it on screen
+                if (!bgfx::isValid(program))
+                {
+                    ++skipped.gradientsNotDrawn;     // v0.29.0: the frame draws on, the gradient is counted
+                    continue;
+                }
+                if (px.w <= 0 || px.h <= 0)
+                    continue;                        // nothing of it on screen
                 const GradientShading sh = gradientShading(g);
                 const gradients::gpu::Uniforms& u = gradients::gpu::uniforms();
                 bgfx::setUniform(ctx.uViewSize(), viewSize);
@@ -333,6 +368,10 @@ namespace funkgui
         lastVertices_ = n + nInstances * static_cast<uint32_t>(kVerticesPerPrim);
         lastBytes_ = n * static_cast<uint32_t>(sizeof(Vtx)) + nInstances * static_cast<uint32_t>(kInstanceBytes);
         lastGeometry_ = asInstances ? Geometry::instances : Geometry::vertices;
+        lastSkipped_ = skipped;
+        gGradientsNotDrawn.fetch_add(skipped.gradientsNotDrawn, std::memory_order_relaxed);
+        gWithoutAtlas.fetch_add(skipped.textRunsWithoutAtlas, std::memory_order_relaxed);
+        gStaleRuns.fetch_add(skipped.staleTextRuns, std::memory_order_relaxed);
         return Result::submitted;
     }
 
