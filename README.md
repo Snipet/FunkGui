@@ -809,8 +809,12 @@ void drawCard(funkgui::Canvas& c, const funkgui::Theme& th)
 ```
 
 **Draw calls.** `BgfxSink` draws a frame's primitives as instances of one shared quad (80 bytes each), in one draw
-call. Each shader rectangle, picture and gradient is a draw call of its own, in recording order, and the primitives
-recorded after it start a new run (one more draw call). A shadow is a primitive and costs no draw call. Text in a
+call. Each shader rectangle and picture is a draw call of its own, in recording order, and the primitives recorded
+after it start a new run (one more draw call). Gradients recorded one after another, with nothing between them, are
+one instanced draw call per 256 (60 in a row: 1 call; a gradient with a box or text over it, 60 times: still one call
+each, because order is kept); a device without instancing or RGBA32F textures draws one call per gradient, which is
+also the reference: `BgfxSink::setGradientBatching(GradientBatching::off)` or `FUNKGUI_GRADIENT_BATCH=0` selects it, and
+`lastGradientCalls()` reports what a frame cost. A shadow is a primitive and costs no draw call. Text in a
 loaded face is recorded as text runs beside the primitives and drawn by the same UI program with the dynamic glyph
 atlas bound instead of the bundled one; glyphs are cut to the clip when recorded, so consecutive runs share a draw call:
 200 labels in a loaded face over 200 boxes are 2 draw calls (the boxes, then the text).
