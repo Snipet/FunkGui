@@ -17,10 +17,15 @@
 //
 // The value contract
 // - A value different from the text the field last reported (or adopted) is a new document: the field adopts it
-//   without an undo step, clears undo and redo, and clamps the caret and the selection into it (to caret stops). A
-//   value equal to what it reported changes nothing (one compare of the whole text per build). An adopted value is
-//   shown through the paste filter (below: line ends, control characters, invalid UTF-8), and reported filtered at
-//   the next edit; until then it is not reported, so a value the filter changes does not loop.
+//   without an undo step, clears undo and redo, clamps the caret and the selection into it (to caret stops) and ends
+//   a press in progress (as any change of the text does: a drag after a double or triple press selects again only
+//   after the next press). Only the paragraphs between the common prefix and suffix of the old text and the new one
+//   are wrapped again, so an edit made in another view of the same document costs this one about what it cost there.
+//   A value equal to what it reported changes nothing (one compare of the whole text per build). Every byte that
+//   enters the field (typed, pasted, composed, adopted) goes through the paste filter (below: line ends, control
+//   characters, invalid UTF-8; an input method's text also loses its line feeds): an adopted value is shown filtered
+//   and reported filtered at the next edit; until then it is not reported, so a value the filter changes does not
+//   loop.
 // - documentKey: state (caret, selection, scroll, undo) is kept per key under the one element id, so an application
 //   that shows one note at a time passes the note's id and each note keeps its own (a new key starts at offset 0,
 //   scrolled to the top; a key shown again comes back as it was left). The most recently shown
@@ -31,8 +36,9 @@
 // Text
 // - UTF-8 throughout; the caret is always on a code-point boundary. Caret stops: a code point followed by combining
 //   marks (U+0300-036F, U+1AB0-1AFF, U+1DC0-1DFF, U+20D0-20FF, U+FE20-FE2F), variation selectors (U+FE00-FE0F,
-//   U+E0100-E01EF) or a zero-width joiner (U+200D, with the code point after it) is one stop: Left/Right, a press and
-//   Delete move or delete over it whole; Backspace deletes one code point (so an accent can be taken off).
+//   U+E0100-E01EF) or a zero-width joiner (U+200D, with the code point after it) is one stop: Left/Right, a press, a
+//   double press's word and Delete move, select or delete over it whole; Backspace deletes one code point (so an
+//   accent can be taken off).
 // - Hard breaks at '\n' (a paragraph each). Soft wrapping (wrap = true) at the content width, greedy, CSS's
 //   `white-space: pre-wrap` as a browser's textarea does it: a line breaks after a run of spaces or tabs, the run
 //   stays at the end of its line and hangs (it never causes a wrap and is not counted when aligning the line); a word
@@ -82,10 +88,13 @@
 // :disabled (opacity 0.45). Paint tokens: `caret` (else accent), `selection` (else accentDim) and `selectionInactive`
 // (else ink16), `placeholder` (else ink32). Nothing reads the host's Theme.
 //
-// Cost: the wrapped layout is cached per document for (width, face, size, spacing, weight, tab size, wrap) and an edit
-// re-wraps only the paragraphs it touched; painting walks only the visible lines. A keystroke's cost is the paragraph's
-// re-wrap plus a few copies or compares of the whole text that the value contract implies (the string the
-// application stores and passes back): about memcpy speed. Measured in fg.ui.textarea.
+// Cost: the wrapped layout is cached per document for (width, face, size, spacing, weight, tab size, wrap and
+// fonts::generation(), so fallbacks set or a face unloaded re-wrap it) and an edit re-wraps only the paragraphs it
+// touched; painting walks only the visible lines. A visual line of 256 bytes or more (a long line with wrap = false)
+// keeps its caret stops until an edit touches it, and is painted from its visible part only, so a caret move or a
+// frame does not depend on its length; a keystroke in it measures it again (linear in the line). A keystroke's cost is
+// the paragraph's re-wrap plus a few copies or compares of the whole text that the value contract implies (the string
+// the application stores and passes back): about memcpy speed. Measured in fg.ui.textarea and fg.ui.fixtext.review.
 
 #include <funkgui/ui/Element.h>
 #include <funkgui/ui/View.h>

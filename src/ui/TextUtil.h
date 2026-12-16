@@ -1,9 +1,8 @@
 #pragma once
 
-// Private to src/ui: UTF-8 stepping, caret stops and word classes over std::string, and the paste filter. Shared by the
-// text components (TextArea.cpp now; ComponentText.cpp's textInput can use cont, prevCp, nextCp, boundary, cpCount,
-// classAt, wordLeft, wordRight and sanitize in place of its own copies). Offsets are bytes; every function clamps an
-// offset past the end to the end.
+// Private to src/ui: UTF-8 stepping, caret stops and word classes over std::string, and the filters bytes go through
+// on their way into a field (sanitize: textArea; sanitizeLine: textInput). Shared by the text components (TextArea.cpp;
+// ComponentText.cpp uses the filters). Offsets are bytes; every function clamps an offset past the end to the end.
 
 #include <funkgui/text/TextFit.h>
 
@@ -162,10 +161,13 @@ namespace funkgui::ui::textutil
         return i;
     }
 
-    // The run of one class at offset i (a double press): [a, b); at a line's end, the run before it.
+    // The run of one class at offset i (a double press): [a, b); at a line's end, the run before it. Both ends are
+    // caret stops (FIX-TEXT, REVIEW-E F6: punctuation followed by a combining mark is one stop, never split), and an
+    // offset past the end is the end.
     inline void wordAt(const std::string& s, size_t i, size_t& a, size_t& b) noexcept
     {
         const size_t n = s.size();
+        i = stopFloor(s, i);
         a = b = i;
         if (n == 0)
             return;
@@ -181,6 +183,8 @@ namespace funkgui::ui::textutil
             a = prevCp(s, a);
         while (b < n && classAt(s, b) == k)
             b = nextCp(s, b);
+        a = stopFloor(s, a);
+        b = stopCeil(s, b);
     }
 
     inline void appendUtf8(std::string& out, uint32_t c)
@@ -280,6 +284,21 @@ namespace funkgui::ui::textutil
                     ++i;
             }
         }
+        return changed;
+    }
+
+    // FIX-TEXT (REVIEW-E F2, F5): textInput's one rule for bytes entering it (typed, pasted, composed, adopted from the
+    // application): sanitize() above, then each '\n' and '\t' becomes a space (one line). Returns whether anything
+    // changed.
+    inline bool sanitizeLine(std::string_view in, std::string& out)
+    {
+        bool changed = sanitize(in, out);
+        for (char& c : out)
+            if (c == '\n' || c == '\t')
+            {
+                c = ' ';
+                changed = true;
+            }
         return changed;
     }
 }

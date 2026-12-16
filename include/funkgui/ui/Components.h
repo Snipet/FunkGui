@@ -162,13 +162,21 @@ namespace funkgui::ui
     // - Pointer: a press puts the caret (Shift extends), a drag selects, a double click selects a word. Cursor::text.
     // - Keys: Left/Right (a word with Alt, or Ctrl where the command key is not Meta; the line's ends with Cmd on a Meta
     //   host), Home/End, Shift with any of them extends; Backspace/Delete (by word or to the line's end with the same
-    //   modifiers); Cmd-A selects all, Cmd-C/X/V copy, cut and paste through HostServices (a pasted line break or tab
-    //   is a space; other control characters and DEL are dropped, as typed ones are), Cmd-Z undoes (typing and
+    //   modifiers); Cmd-A selects all, Cmd-C/X/V copy, cut and paste through HostServices (pasted text goes through
+    //   the filter below), Cmd-Z undoes (typing and
     //   deleting coalesce), Cmd-Shift-Z and Cmd-Y redo; Enter calls onSubmit. Typed text arrives through onTextInput
     //   (it replaces the selection). Focus by Tab selects the whole text.
+    // - Bytes in (FIX-TEXT): one filter for every way text enters the field (typed, pasted, composed by an input
+    //   method, the application's value): "\r\n", '\r', '\n' and '\t' become a space, every other C0 control and DEL
+    //   is dropped, and each invalid UTF-8 sequence becomes U+FFFD. The field's text is therefore always valid UTF-8
+    //   on one line. A value the filter changes is shown filtered, reported filtered at the next edit, and not
+    //   adopted again while the application passes the same value.
     // - Undo keeps what each edit removed and inserted (FIX-UI-C): at most 100 steps and 4 MiB of their text. A value
     //   the application passes that differs from the field's text is one undoable step; a value equal to the text
-    //   before the last edit (the application refused it) drops that edit from the history.
+    //   before the last edit (the application refused it) drops that edit from the history. The application's answer
+    //   to an edit in the build after it (a filtering onChange: a length cap, upper-casing, digits only) becomes that
+    //   edit's step instead (from the text before the edit to the value), and its answer to an undo or redo is taken
+    //   without a step (the redo steps are dropped), so undo always gets past such a filter (FIX-TEXT).
     // - Long text (FIX-UI-C): a build measures the text once (text::positions); a shown text over 512 bytes is painted
     //   from the code points in view only, so a repaint costs what the field shows.
     // - Colours: the text in the element's text colour, the caret in the `caret` token (else `accent`), the selection
