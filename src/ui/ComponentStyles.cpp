@@ -235,6 +235,8 @@ namespace funkgui::ui
         bool gRegistered = false;                    // defaults() is process-wide by design (StyleSheet.h)
     }
 
+    void registerMultilineStyles(StyleSheet& defaults);   // MultilineInput.cpp: the multi-line text field's rules
+
     void registerComponentStyles()
     {
         StyleSheet& d = StyleSheet::defaults();
@@ -242,6 +244,7 @@ namespace funkgui::ui
             return;
         gRegistered = true;
         add(d);
+        registerMultilineStyles(d);
     }
 
     Element tooltipElement(const std::string& text)

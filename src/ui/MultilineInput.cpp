@@ -812,14 +812,11 @@ namespace funkgui::ui
                                                   : mix(t.color("ground"), white(), 0.8f));
         }
 
-        // The default rules, once per process (again after StyleSheet::defaults() was cleared). Registered from the
-        // component's first use; the lead moves this into ComponentStyles.cpp's add() at integration.
-        void registerStyles()
+        // The default rules. registerComponentStyles() (ComponentStyles.cpp) adds them with the other components'
+        // through registerMultilineStyles() below, when the first View is made: never from inside a build(), where a
+        // sheet refuses new rules (StyleSheet.h).
+        void addStyles(StyleSheet& d)
         {
-            static size_t sizeAfter = 0;             // defaults() is process-wide by design (StyleSheet.h)
-            StyleSheet& d = StyleSheet::defaults();
-            if (sizeAfter != 0 && d.size() >= sizeAfter)
-                return;
             d.rule("multilineinput", [](Style& st, const Tokens& t)
             {
                 st.p(8).minW(160).shrink0().rounded(t.number("radius", 6.0f)).bg(inputBgTok(t))
@@ -829,7 +826,6 @@ namespace funkgui::ui
             d.rule("multilineinput:focus", [](Style& st, const Tokens& t) { st.borderColor(t.color("accent")); });
             d.rule("multilineinput:focus-visible").outlineNone();
             d.rule("multilineinput:disabled").opacity(0.45f);
-            sizeAfter = d.size();
         }
 
         // ---- the controller: one per element id, kept in cx.state ---------------------------------------------------
@@ -2020,10 +2016,11 @@ namespace funkgui::ui
 
     // ---- multilineInput --------------------------------------------------------------------------------------------
 
+    void registerMultilineStyles(StyleSheet& defaults) { addStyles(defaults); }   // declared in ComponentStyles.cpp
+
     Element multilineInput(BuildContext& cx, std::string_view id, std::string_view value,
                            std::function<void(const std::string&)> onChange, MultilineOptions options)
     {
-        registerStyles();
         Ctl& ctl = cx.state<Ctl>(id);
         ctl.view = &cx.view();
         ctl.id.assign(id);
