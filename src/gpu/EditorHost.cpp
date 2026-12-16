@@ -13,6 +13,7 @@
 #include <funkgui/params/ParamPort.h>
 #include <funkgui/prefs/UiPreferences.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 
 #include <algorithm>
 #include <cmath>
@@ -114,7 +115,8 @@
 // - needsDraw() is asked every frame the Panel is ticked, after tick(), whether or not the editor has a reason of its
 //   own to draw, so a Panel sees one call per tick.
 // - The state a picture is drawn for (detail::SurfaceState) is compared whole: the surface's revision, the drawable's
-//   device size, the Panel's size, the theme index and the two registries' generations. A zoom or backing scale
+//   device size, the Panel's size, the theme index and the two registries' generations (v0.29.0: and
+//   fonts::generation(), so a kept frame whose text runs went stale is recorded again). A zoom or backing scale
 //   change shows as a new device size; a context rebuilt under the editor (the primary closed) as a new revision.
 // - Occlusion counts only where bgfx itself skips the present (macOS): a frame drawn while the window reads occluded
 //   is drawn again on the first frame it does not, and nothing is drawn meanwhile unless the Panel asks. The skip
@@ -672,6 +674,7 @@ namespace funkgui
         state.theme = themeIdx_;
         state.images = images::generation();
         state.shaders = shaders::detail::generation();
+        state.fonts = fonts::generation();
         const bool forced = always || gate_->mustDraw(state, reachesScreen);
         if (!forced && !panelWants)
         {
@@ -703,6 +706,7 @@ namespace funkgui
         info.fullRate = pump.wantedFullRate(this);
         info.overflows = diag_.overflows;
         canvas_.begin(info);
+        state.fonts = fonts::generation();           // the runs' own: begin() rebuilds a full atlas before recording
         panel_->draw(canvas_, theme_);
         const PrimList& list = canvas_.end();
 

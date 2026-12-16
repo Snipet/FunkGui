@@ -3,7 +3,8 @@
 Small, complete desktop applications, one subject each. Every example is one C++ file to read top to bottom and copy
 from: a comment that says what it shows and which calls matter, then the `funkgui::Panel` that is the whole UI, then
 a `main()` that opens it in a window with `funkgui::desktop::App`. They need the `desktop` build of FunkGui (no
-JUCE; bgfx and SDL3).
+JUCE; bgfx and SDL3). Fifteen of them, in the order below; two leave that shape: `app` is a whole application in
+seven files, and `juce_plugin` is a JUCE plug-in, built with JUCE instead.
 
 ## Building and running
 
@@ -24,7 +25,7 @@ funkgui_example_canvas --hidden --frames 60 --shot canvas.png   # 60 frames on a
 
 `examples/common/ExampleApp.h` is that command line: `examples::App` is `funkgui::desktop::App` with `--frames`,
 `--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;`; nothing else
-changes. To use FunkGui from your own project's CMake, see the main README's "Desktop (without JUCE)".
+changes. To use FunkGui from your own project's CMake, see the main README's ["Windows"](../README.md#windows).
 
 ### Download a build
 

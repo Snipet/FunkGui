@@ -6,7 +6,8 @@
 //   start.*     nothing drawn yet: a draw, whether or not a frame would reach the screen
 //   idle.*      the last frame shown and nothing changed: no draw, however often asked
 //   state.*     each part of the state the picture was drawn for (the surface's revision, the drawable's device size,
-//               the Panel's size, the theme, the picture and shader registries): a change draws, once
+//               the Panel's size, the theme, the picture and shader registries, and (v0.29.0) fonts::generation(): a
+//               kept frame's text runs gone stale): a change draws, once
 //   occluded.*  a frame drawn while the window read occluded is not on screen: nothing is drawn while it stays so,
 //               and the first frame that reaches the screen draws; a change while occluded draws too
 //   lost.*      a picture lost (the window hidden or minimised, the surface detached or waiting): drawn again at the
@@ -85,6 +86,7 @@ int main(int argc, char** argv)
     changeRow("theme", [](SurfaceState& x) { x.theme = 1; });
     changeRow("images", [](SurfaceState& x) { x.images += 1; });
     changeRow("shaders", [](SurfaceState& x) { x.shaders += 1; });
+    changeRow("fonts", [](SurfaceState& x) { x.fonts += 1; });   // v0.29.0: the glyph atlas rebuilt (fonts::generation)
 
     // ---- occluded ------------------------------------------------------------------------------------------------
     {

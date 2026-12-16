@@ -18,6 +18,7 @@ namespace funkgui::detail
         int      theme = 0;                          // the theme index
         uint64_t images = 0;                         // images::generation(): pictures replaced or removed
         uint64_t shaders = 0;                        // shaders::detail::generation(): programs replaced or removed
+        uint64_t fonts = 0;                          // fonts::generation(): recorded text runs gone stale (v0.29.0)
 
         bool operator==(const SurfaceState&) const = default;
     };

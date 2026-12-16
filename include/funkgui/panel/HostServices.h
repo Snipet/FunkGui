@@ -282,5 +282,14 @@ namespace funkgui
         // physical height / logical height). A web host: the device pixel ratio times the zoom, as its drawing buffer
         // holds it. EditorHost: the backing scale times the zoom, the number it puts in FrameInfo::dpi. Default: 1.
         virtual float dpi() const { return 1.0f; }
+
+        // Sets the title of the window the Panel is shown in (UTF-8; empty: the host's default, FUNKGUI_PRODUCT_NAME on
+        // the desktop), so a Panel (a ui::View, through host()) can name what it shows without being handed its
+        // window. Any time from attach() on; main thread. A desktop host (DesktopHost, App's Window): the window's
+        // title at once (SDL_SetWindowTitle; Window::title() reads it back). HeadlessHost: logged (log.titles,
+        // log.lastTitle). Not EditorHost: a plug-in's editor is a guest in its host's window, whose title is the
+        // host's. Not a web host: the page's title (document.title) is the page's, and a canvas is one element of it.
+        // Default: nothing.
+        virtual void setWindowTitle(std::string_view /*utf8*/) {}
     };
 }

@@ -221,6 +221,8 @@ namespace funkgui::desktop
         void   announce(std::string_view text, Announce priority) override;   // nothing: no accessibility mirror
         void   a11yFocus(uint32_t itemId) override;                           // nothing, likewise
         float  dpi() const override;                 // v0.29.0: as DesktopHost's
+        // v0.29.0 (HostServices.h): setTitle(), for the Panel: the window's title at once; empty: FUNKGUI_PRODUCT_NAME.
+        void   setWindowTitle(std::string_view utf8) override;
 
     private:
         friend class App;
@@ -288,6 +290,20 @@ namespace funkgui::desktop
         // executable wherever it was started from. Empty when the system cannot tell. Any thread; needs no App and no
         // window (SDL answers it without its video).
         static std::string basePath();
+
+        // v0.29.0: the folder the desktop hosts keep their preferences' file in (DesktopHost.h, "Preferences"), where
+        // an application keeps its own small files beside it (a session, an autosave): <ENV_PREFIX>PREFS_DIR when
+        // that variable is set and not empty (a test's sandbox), else SDL's preferences folder for the application
+        // FUNKGUI_PREFS_FOLDER under the organisation's folder (SDL_GetPrefPath): on macOS
+        // ~/Library/Application Support/<organisation>/<folder>/, on Windows %APPDATA%\<organisation>\<folder>\, on
+        // Linux ~/.local/share/<organisation>/<folder>/ (or under $XDG_DATA_HOME); no organisation folder when it is
+        // empty. As UTF-8, ending with the platform's separator, and made (with its parents) when missing, as SDL
+        // makes its own; empty when the system cannot tell or the folder cannot be made. The organisation is the
+        // process's: AppOptions::prefsOrganisation of the last App made, or, once a window has given UiPreferences
+        // its file store, that window's (the one the file is in); "" before either. The same rule, in one place, names
+        // the store's file, so preferencesPath() + "preferences.txt" is that file. Any thread; needs no window (SDL
+        // answers it without its video).
+        static std::string preferencesPath();
 
     private:
         friend class Window;

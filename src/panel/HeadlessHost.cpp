@@ -720,4 +720,10 @@ namespace funkgui
     {
         return dpi_ > 0.05f ? dpi_ : 1.0f;           // Canvas::begin's rule (NaN included)
     }
+
+    void HeadlessHost::setWindowTitle(std::string_view utf8)
+    {
+        ++log.titles;
+        log.lastTitle.assign(utf8.data(), utf8.size());
+    }
 }

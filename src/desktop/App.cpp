@@ -100,6 +100,7 @@ namespace funkgui::desktop
     bool        Window::copyText(std::string_view utf8) { return impl_->host.copyText(utf8); }
     std::string Window::clipboardText() const { return impl_->host.clipboardText(); }
     float       Window::dpi() const { return impl_->host.dpi(); }
+    void        Window::setWindowTitle(std::string_view utf8) { impl_->host.setTitle(std::string(utf8)); }
 
 #if defined(__APPLE__)
     bool Window::commandKeyIsMeta() const { return true; }
@@ -357,7 +358,10 @@ namespace funkgui::desktop
         };
     }
 
-    App::App(AppOptions options) : impl_(std::make_unique<Impl>(*this, std::move(options))) {}
+    App::App(AppOptions options) : impl_(std::make_unique<Impl>(*this, std::move(options)))
+    {
+        detail::setPrefsOrganisation(impl_->options.prefsOrganisation, false);   // preferencesPath()'s
+    }
 
     App::~App()
     {
@@ -501,4 +505,6 @@ namespace funkgui::desktop
         const char* path = SDL_GetBasePath();        // SDL's own string, kept for the process: not freed here
         return path != nullptr ? std::string(path) : std::string();
     }
+
+    std::string App::preferencesPath() { return detail::prefsFolder(detail::prefsOrganisation()); }
 }

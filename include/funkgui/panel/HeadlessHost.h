@@ -87,6 +87,9 @@ namespace funkgui
             std::vector<std::string> announcements{};   // announce: every text that is not empty, any priority
             uint32_t a11yFocusId = 0;                // a11yFocus: the last id asked for
             int  a11yFocusCalls = 0;                 // a11yFocus calls
+            // v0.29.0: setWindowTitle, every call (an empty title included).
+            int  titles = 0;                         // setWindowTitle calls
+            std::string lastTitle{};                 // the last title asked for
         } log;
 
         // G7c (v0.8.0): the UI zoom a Panel's ZOOM control reads and writes, simulated. HeadlessHost stays logical:
@@ -202,6 +205,8 @@ namespace funkgui
         // v0.29.0: the constructor's dpi, as Canvas::begin takes it (one that is not > 0.05 is 1), whatever the zoom
         // and the size: the dpi every draw() records at.
         float  dpi() const override;
+        // v0.29.0: logged (log.titles, log.lastTitle); there is no window to name.
+        void   setWindowTitle(std::string_view utf8) override;
 
     private:
         // Private state: completed by the implementing card (G3); not part of the frozen API.
