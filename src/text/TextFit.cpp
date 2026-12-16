@@ -47,6 +47,29 @@ namespace funkgui::text
         return cp;
     }
 
+    namespace
+    {
+        // One codepoint of HR SdfCanvas::textWidth's walk (width()'s loop body, shared with fitEllipsis so that both
+        // make the same float operations in the same order).
+        inline void bundledStep(const FontAtlasSdf& f, const TextStyle& st, float scale, float digit, const char*& p,
+                                float& w) noexcept
+        {
+            const uint32_t cp = decodeUtf8(p);
+            if (cp == ' ')
+            {
+                w += f.spaceAdvance() * scale + st.tracking;
+                return;
+            }
+            if (st.tabular && isDigit(cp))
+            {
+                w += digit + st.tracking;
+                return;
+            }
+            if (const auto* g = f.glyph(cp))
+                w += g->advance * scale + st.tracking;
+        }
+    }
+
     float width(const FontAtlasSdf& f, const char* utf8, const TextStyle& st) noexcept
     {
         if (st.font != 0)
@@ -59,21 +82,7 @@ namespace funkgui::text
         const float digit = f.maxDigitAdvance() * scale;
         float w = 0.0f;
         for (const char* p = utf8; *p != 0;)
-        {
-            const uint32_t cp = decodeUtf8(p);
-            if (cp == ' ')
-            {
-                w += f.spaceAdvance() * scale + st.tracking;
-                continue;
-            }
-            if (st.tabular && isDigit(cp))
-            {
-                w += digit + st.tracking;
-                continue;
-            }
-            if (const auto* g = f.glyph(cp))
-                w += g->advance * scale + st.tracking;
-        }
+            bundledStep(f, st, scale, digit, p, w);
         // Tracking is trailing space after the last glyph; excluding it keeps centred and right-aligned runs
         // optically correct.
         return w > 0.0f ? w - st.tracking : 0.0f;
@@ -84,6 +93,15 @@ namespace funkgui::text
         return width(f, utf8, st) <= maxW;
     }
 
+    // v0.29.0 (the security review: it was O(n^2), measuring every candidate from the start): one pass. The rule is
+    // unchanged: the answer is the longest cut `end` (a codepoint boundary: 0, or a byte that is not a continuation
+    // byte, before strlen) whose `keep` (end without the spaces before it) fits the buffer and whose prefix + U+2026
+    // fits maxW. keep never decreases as end grows, and whether a cut qualifies depends on keep alone, so the longest
+    // qualifying cut is the one with the largest qualifying keep: a forward pass that remembers the last qualifying
+    // keep finds it. A candidate is measured by branching the walk's state at keep over the ellipsis: decodeUtf8
+    // never reads past a byte that is not a continuation byte (keep is one, as is the ellipsis's lead), so the prefix
+    // decodes into the same codepoints alone and inside the string, and the sum is the same float operations in the
+    // same order as width(prefix + ellipsis): the result is bit for bit the old search's.
     int fitEllipsis(const FontAtlasSdf& f, const char* utf8, const TextStyle& st, float maxW, char* out,
                     size_t n) noexcept
     {
@@ -100,27 +118,52 @@ namespace funkgui::text
             return static_cast<int>(len);
         }
 
-        // The longest cut first: every codepoint boundary before the end, from the last one down to 0 (the ellipsis
-        // alone). A candidate is written into out (it fits the buffer by construction) and measured there.
-        size_t end = len;
-        while (end > 0)
+        long best = -1;
+        if (st.font != 0)
+            best = fonts::detail::ellipsisKeep(utf8, len, st, maxW, n, kEllipsis, kEllipsisBytes);
+        else
         {
-            do
-                --end;                                   // back to the previous codepoint's lead byte
-            while (end > 0 && (static_cast<unsigned char>(utf8[end]) & 0xC0u) == 0x80u);
-
-            size_t keep = end;
-            while (keep > 0 && utf8[keep - 1] == ' ')
-                --keep;                                  // no space before the ellipsis
-            if (keep + kEllipsisBytes >= n)
-                continue;                                // not in the buffer; a shorter cut may be
-            std::memcpy(out, utf8, keep);
-            std::memcpy(out + keep, kEllipsis, kEllipsisBytes + 1);
-            if (fits(f, out, st, maxW))
-                return static_cast<int>(keep);
+            const bool baked = f.baked();
+            const float scale = st.px / FontAtlasSdf::kBasePx;
+            const float digit = baked ? f.maxDigitAdvance() * scale : 0.0f;
+            float w = 0.0f, atKeep = 0.0f;
+            size_t keep = 0;
+            for (const char* p = utf8;;)
+            {
+                const auto off = static_cast<size_t>(p - utf8);
+                if (off >= len)
+                    break;
+                if ((off == 0 || (static_cast<unsigned char>(utf8[off]) & 0xC0u) != 0x80u) && keep + kEllipsisBytes < n)
+                {
+                    float c = atKeep;
+                    if (baked)
+                        for (const char* e = kEllipsis; *e != 0;)
+                            bundledStep(f, st, scale, digit, e, c);
+                    const float cw = baked && c > 0.0f ? c - st.tracking : 0.0f;
+                    if (cw <= maxW)
+                        best = static_cast<long>(keep);
+                }
+                const bool space = *p == ' ';
+                if (baked)
+                    bundledStep(f, st, scale, digit, p, w);
+                else
+                    decodeUtf8(p);
+                if (!space)
+                {
+                    atKeep = w;
+                    keep = static_cast<size_t>(p - utf8);
+                }
+            }
         }
-        out[0] = 0;
-        return 0;
+        if (best < 0)
+        {
+            out[0] = 0;
+            return 0;
+        }
+        const auto k = static_cast<size_t>(best);
+        std::memcpy(out, utf8, k);
+        std::memcpy(out + k, kEllipsis, kEllipsisBytes + 1);
+        return static_cast<int>(k);
     }
 
     // ---- v0.29.0 -----------------------------------------------------------------------------------------------------
@@ -166,6 +209,14 @@ namespace funkgui::text
         if (st.font != 0)
             return fonts::detail::metrics(st);
         return metrics(FontService::get().atlas(), st);
+    }
+
+    size_t positions(const FontAtlasSdf& f, const char* utf8, const TextStyle& st, float* xs, size_t n,
+                     bool kerning) noexcept
+    {
+        if (st.font != 0)
+            return fonts::detail::positions(utf8, st, xs, n, kerning);
+        return positions(f, utf8, st, xs, n);            // the bundled face has no kerning
     }
 
     size_t positions(const FontAtlasSdf& f, const char* utf8, const TextStyle& st, float* xs, size_t n) noexcept

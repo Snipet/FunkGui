@@ -28,6 +28,14 @@ stb_truetype) and nowhere else; see those files' headers for how every symbol is
   or checked by FunkGui with bounds first, because stb_truetype trusts the file (text/Fonts.h lists what is not
   guarded). The CFF set-up is stb_truetype's own `stbtt_InitFont_internal` sequence run on a buffer of the table's real
   length (stb_truetype gives it 512 MiB); a new stb_truetype may need that copy checked when it is updated.
+  Still unmodified after the v0.29.0 security fixes, which bound the work around it instead: `TrueTypeFace::Impl::cffOps`
+  is a replica of `stbtt__run_charstring` that only counts its steps (same buffer functions, stack, hint-mask skips,
+  subroutine selection, errors) and refuses a glyph over the budget before stb_truetype runs it; `coverage()` makes
+  `stbtt_Rasterize`'s two calls itself (`stbtt_FlattenCurves`, then `stbtt__rasterize`), counting the flattened points
+  first with `stbtt__tesselate_curve`/`_cubic` in their counting mode and checking the edges' extent between the two.
+  A new stb_truetype needs `cffOps` compared with its interpreter again (tools/fonts/measure_budgets.cpp counts both on
+  every glyph of the fonts given to it and reports any glyph where they differ) and `stbtt_Rasterize` compared with
+  that pair of calls.
 
 To update one: clone upstream at the new commit, copy the same files over, update this table (commit, sha256), and
 run `fg.media.*` (stb_truetype: `fg.text.fonts`, `fg.canvas.textrun`) on the `nojuce` and `web` presets.
