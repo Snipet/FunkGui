@@ -1,0 +1,500 @@
+// UI-COMPONENTS: buttons, choices, slider, progress, select, context menus, tabs, separator, badge, virtualList and
+// the overlays (include/funkgui/ui/Components.h). Text fields are ComponentText.cpp, default styles
+// ComponentStyles.cpp.
+
+#include "ViewImpl.h"
+
+#include <funkgui/ui/Components.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+namespace funkgui::ui
+{
+    namespace
+    {
+        // Chevron and tick, drawn in the element's text colour.
+        void paintCheck(Canvas& c, const Rect& r, const PaintInfo& info)
+        {
+            const Col col = faded(info.style->text.color, info.opacity);
+            const float xs[3] = { r.x + r.w * 0.08f, r.x + r.w * 0.38f, r.x + r.w * 0.92f };
+            const float ys[3] = { r.y + r.h * 0.52f, r.y + r.h * 0.80f, r.y + r.h * 0.18f };
+            c.segment(xs[0], ys[0], xs[1], ys[1], 1.8f, col);
+            c.segment(xs[1], ys[1], xs[2], ys[2], 1.8f, col);
+        }
+
+        void paintChevron(Canvas& c, const Rect& r, const PaintInfo& info)
+        {
+            const Col col = faded(info.style->text.color, info.opacity);
+            const float cx = r.centreX(), cy = r.centreY();
+            const float hw = r.w * 0.4f, hh = r.h * 0.22f;
+            c.segment(cx - hw, cy - hh, cx, cy + hh, 1.5f, col);
+            c.segment(cx, cy + hh, cx + hw, cy - hh, 1.5f, col);
+        }
+
+        std::string childId(std::string_view id, int i)
+        {
+            std::string s(id);
+            s.push_back('/');
+            s += std::to_string(i);
+            return s;
+        }
+
+        float clampf(float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
+
+        // A chain on a temporary (div().cls(…)) yields Element&: take() moves it on instead of copying the subtree.
+        Element take(Element& e) { return std::move(e); }
+    }
+
+    // ---- text and buttons ---------------------------------------------------------------------------------------
+
+    Element label(std::string text) { return ui::text(std::move(text)); }
+
+    Element button(std::string label)
+    {
+        Element e = div();
+        e.type("button").focusable().role(A11yRole::button);
+        e.label(label);
+        e.child(ui::text(std::move(label)));
+        return e;
+    }
+
+    Element button(media::SvgPicture& icon, std::string label)
+    {
+        Element e = div();
+        e.type("button").focusable().role(A11yRole::button);
+        e.label(label);
+        e.child(take(svg(icon).cls("button-icon")));
+        e.child(ui::text(std::move(label)));
+        return e;
+    }
+
+    Element iconButton(media::SvgPicture& icon, std::string a11yLabel)
+    {
+        Element e = div();
+        e.type("button").cls("icon").focusable().role(A11yRole::button);
+        e.label(std::move(a11yLabel));
+        e.child(take(svg(icon).cls("button-icon")));
+        return e;
+    }
+
+    // ---- choices ----------------------------------------------------------------------------------------------
+
+    Element checkbox(std::string label, bool checked, std::function<void(bool)> onChange)
+    {
+        Element box = div();
+        box.cls("checkbox-box");
+        if (checked)
+            box.child(take(canvas(&paintCheck).cls("checkbox-mark")));
+        Element e = div();
+        e.type("checkbox").focusable().role(A11yRole::toggleButton).checked(checked);
+        e.label(label);
+        e.onClick([checked, cb = std::move(onChange)] { if (cb) cb(!checked); });
+        e.child(std::move(box));
+        if (!label.empty())
+            e.child(ui::text(std::move(label)));
+        return e;
+    }
+
+    Element toggle(std::string label, bool on, std::function<void(bool)> onChange)
+    {
+        Element e = div();
+        e.type("toggle").focusable().role(A11yRole::toggleButton).checked(on);
+        e.label(label);
+        e.onClick([on, cb = std::move(onChange)] { if (cb) cb(!on); });
+        e.child(take(div().cls("toggle-track").child(take(div().cls("toggle-thumb")))));
+        if (!label.empty())
+            e.child(ui::text(std::move(label)));
+        return e;
+    }
+
+    Element radio(std::string label, bool selected, std::function<void()> onSelect)
+    {
+        Element ring = div();
+        ring.cls("radio-ring");
+        if (selected)
+            ring.child(take(div().cls("radio-dot")));
+        Element e = div();
+        e.type("radio").focusable().role(A11yRole::radioButton).checked(selected);
+        e.label(label);
+        e.onClick([cb = std::move(onSelect)] { if (cb) cb(); });
+        e.child(std::move(ring));
+        if (!label.empty())
+            e.child(ui::text(std::move(label)));
+        return e;
+    }
+
+    Element radioGroup(BuildContext& cx, std::string_view id, int value, const std::vector<std::string>& labels,
+                       std::function<void(int)> onChange)
+    {
+        const int n = static_cast<int>(labels.size());
+        const int stop = value >= 0 && value < n ? value : 0;
+        auto cb = std::make_shared<std::function<void(int)>>(std::move(onChange));
+        Element g = div();
+        g.id(id).type("radiogroup").role(A11yRole::radioGroup);
+        for (int i = 0; i < n; ++i)
+        {
+            Element r = radio(labels[static_cast<size_t>(i)], i == value, [cb, i] { if (*cb) (*cb)(i); });
+            r.id(childId(id, i)).tabIndex(i == stop ? 0 : -1);
+            g.child(std::move(r));
+        }
+        View* v = &cx.view();
+        const std::string gid(id);
+        g.onKeyDown([v, gid, cb, value, n](const KeyboardEvent& e)
+        {
+            if (n <= 0 || e.disabled)
+                return;
+            int to = -1;
+            if (e.key == Key::down || e.key == Key::right)
+                to = value < 0 ? 0 : (value + 1) % n;
+            else if (e.key == Key::up || e.key == Key::left)
+                to = value <= 0 ? n - 1 : value - 1;
+            if (to < 0)
+                return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (*cb)
+                (*cb)(to);
+            v->focus(childId(gid, to));
+        });
+        return g;
+    }
+
+    // ---- slider and progress --------------------------------------------------------------------------------------
+
+    Element slider(float value, std::function<void(float)> onChange, SliderRange range)
+    {
+        const float lo = range.lo, hi = range.hi > range.lo ? range.hi : range.lo;
+        const float span = hi - lo;
+        const float v = clampf(value, lo, hi);
+        const float frac = span > 0.0f ? (v - lo) / span : 0.0f;
+        const float keyStep = range.step > 0.0f ? range.step : span / 100.0f;
+        auto set = [lo, hi, v, range, cb = std::move(onChange)](float x)
+        {
+            float to = clampf(x, lo, hi);
+            if (range.step > 0.0f)
+                to = clampf(lo + std::round((to - lo) / range.step) * range.step, lo, hi);
+            if (to != v && cb)
+                cb(to);
+        };
+        constexpr float kInset = 8.0f;               // the thumb's half width: its centre's travel ends here
+        auto fromPointer = [set, lo, span](float localX, float width)
+        {
+            const float travel = width - 2.0f * kInset;
+            set(lo + (travel > 0.0f ? clampf((localX - kInset) / travel, 0.0f, 1.0f) : 0.0f) * span);
+        };
+        Element e = div();
+        e.type("slider").focusable().role(A11yRole::slider).px(kInset);
+        e.a11yRange(v, lo, hi, range.step);
+        e.onMouseDown([fromPointer](const MouseEvent& m)
+        {
+            if (m.button == Button::left && !m.popup)
+                fromPointer(m.local.x, m.bounds.w);
+        });
+        e.onDrag([fromPointer](const DragEvent& d) { fromPointer(d.local.x, d.bounds.w); });
+        e.onKeyDown([set, v, lo, hi, keyStep](const KeyboardEvent& k)
+        {
+            float to = v;
+            switch (k.key)
+            {
+                case Key::left: case Key::down: to = v - keyStep; break;
+                case Key::right: case Key::up: to = v + keyStep; break;
+                case Key::pageDown: to = v - 10.0f * keyStep; break;
+                case Key::pageUp: to = v + 10.0f * keyStep; break;
+                case Key::home: to = lo; break;
+                case Key::end: to = hi; break;
+                default: return;
+            }
+            k.preventDefault();
+            k.stopPropagation();
+            set(to);
+        });
+        e.onWheel([set, v, keyStep](const MouseWheelEvent& w)
+        {
+            if (w.disabled)
+                return;
+            const float d = w.dy != 0.0f ? w.dy : -w.dx;
+            if (d == 0.0f)
+                return;
+            w.preventDefault();
+            w.stopPropagation();
+            set(v + (d > 0.0f ? keyStep : -keyStep));
+        });
+        e.onA11yAction([set, v, keyStep](A11yAction a, double x)
+        {
+            if (a == A11yAction::increment)
+                set(v + keyStep);
+            else if (a == A11yAction::decrement)
+                set(v - keyStep);
+            else if (a == A11yAction::setValue)
+                set(static_cast<float>(x));
+        });
+        const float pctv = frac * 100.0f;
+        e.child(take(div().cls("slider-track")
+                         .child(take(div().cls("slider-fill").w(pct(pctv))))
+                         .child(take(div().cls("slider-thumb").left(pct(pctv))))));
+        return e;
+    }
+
+    Element progress(float value)
+    {
+        const float v = clampf(value, 0.0f, 1.0f);
+        Element e = div();
+        e.type("progress").role(A11yRole::progressBar);
+        e.a11yRange(v, 0.0, 1.0);
+        e.child(take(div().cls("progress-fill").w(pct(v * 100.0f))));
+        return e;
+    }
+
+    Element progressIndeterminate()
+    {
+        Element e = div();
+        e.type("progress").cls("indeterminate").role(A11yRole::progressBar);
+        e.child(take(canvas([](Canvas& c, const Rect& r, const PaintInfo& info)
+                       {
+                           // a segment of 30 % of the width, sweeping across in 1.4 s
+                           const double cycle = 1.4;
+                           const double ph = std::fmod(info.time, cycle) / cycle;
+                           const float segW = r.w * 0.3f;
+                           const float x0 = r.x - segW + static_cast<float>(ph) * (r.w + segW);
+                           const float a = std::max(r.x, x0), b = std::min(r.right(), x0 + segW);
+                           if (b > a)
+                               c.rrect(a, r.y, b - a, r.h, r.h * 0.5f, faded(info.style->text.color, info.opacity));
+                       })
+                    .cls("progress-fill").animate()));
+        return e;
+    }
+
+    // ---- menus -------------------------------------------------------------------------------------------------
+
+    Element select(BuildContext& cx, int value, std::vector<std::string> options, std::function<void(int)> onChange)
+    {
+        const int n = static_cast<int>(options.size());
+        const std::string current = value >= 0 && value < n ? options[static_cast<size_t>(value)] : std::string();
+        View* v = &cx.view();
+        const Theme theme = cx.theme();
+        auto cb = std::make_shared<std::function<void(int)>>(std::move(onChange));
+        auto opts = std::make_shared<std::vector<std::string>>(std::move(options));
+        auto open = [v, theme, cb, opts, value](const Rect& anchor)
+        {
+            HostServices* h = v->host();
+            if (h == nullptr || opts->empty())
+                return;
+            MenuRequest req;
+            for (size_t i = 0; i < opts->size(); ++i)
+            {
+                MenuItem it;
+                it.id = static_cast<int>(i) + 1;
+                it.label = (*opts)[i];
+                it.radio = true;
+                it.checked = static_cast<int>(i) == value;
+                req.items.push_back(std::move(it));
+            }
+            req.anchor = anchor;
+            req.theme = theme;
+            req.selectedId = value >= 0 ? value + 1 : 0;
+            req.minWidth = anchor.w;
+            h->showMenu(req, [v, cb](int id)
+            {
+                if (id > 0 && *cb)
+                {
+                    (*cb)(id - 1);
+                    v->invalidate();
+                }
+            });
+        };
+        Element e = div();
+        e.type("select").focusable().role(A11yRole::comboBox);
+        e.label(current);
+        e.a11yValue(current);
+        e.onClick([open](const ClickEvent& c) { open(c.bounds); });
+        e.onKeyDown([cb, value, n](const KeyboardEvent& k)
+        {
+            int to = -1;
+            if (k.key == Key::down && value + 1 < n)
+                to = value + 1;
+            else if (k.key == Key::up && value > 0)
+                to = value - 1;
+            if (k.key != Key::down && k.key != Key::up)
+                return;
+            k.preventDefault();
+            k.stopPropagation();
+            if (to >= 0 && *cb)
+                (*cb)(to);
+        });
+        e.onA11yAction([open, v](A11yAction a, double)
+        {
+            (void)v;
+            if (a == A11yAction::showMenu)
+                open(Rect{});
+        });
+        e.child(take(ui::text(current).cls("select-value")));
+        e.child(take(canvas(&paintChevron).cls("select-chevron")));
+        return e;
+    }
+
+    std::function<void(const MouseEvent&)> contextMenu(BuildContext& cx, std::vector<MenuItem> items,
+                                                       std::function<void(int)> onChoose)
+    {
+        View* v = &cx.view();
+        const Theme theme = cx.theme();
+        auto shared = std::make_shared<std::vector<MenuItem>>(std::move(items));
+        auto cb = std::make_shared<std::function<void(int)>>(std::move(onChoose));
+        return [v, theme, shared, cb](const MouseEvent& e)
+        {
+            HostServices* h = v->host();
+            if (h == nullptr)
+                return;
+            MenuRequest req;
+            req.items = *shared;
+            req.anchor = Rect{ e.view.x, e.view.y, 0.0f, 0.0f };
+            req.theme = theme;
+            e.stopPropagation();
+            h->showMenu(req, [v, cb](int id)
+            {
+                if (id > 0 && *cb)
+                {
+                    (*cb)(id);
+                    v->invalidate();
+                }
+            });
+        };
+    }
+
+    // ---- structure ----------------------------------------------------------------------------------------------
+
+    Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
+                 std::function<void(int)> onChange, Element panel)
+    {
+        const int n = static_cast<int>(labels.size());
+        const int stop = active >= 0 && active < n ? active : 0;
+        auto cb = std::make_shared<std::function<void(int)>>(std::move(onChange));
+        Element bar = div();
+        bar.type("tabbar").role(A11yRole::radioGroup);
+        for (int i = 0; i < n; ++i)
+        {
+            Element t = div();
+            t.id(childId(id, i)).type("tab").role(A11yRole::radioButton).selected(i == active)
+                            .checked(i == active).tabIndex(i == stop ? 0 : -1);
+            t.label(labels[static_cast<size_t>(i)]);
+            t.onClick([cb, i, active] { if (*cb && i != active) (*cb)(i); });
+            t.child(ui::text(labels[static_cast<size_t>(i)]));
+            bar.child(std::move(t));
+        }
+        View* v = &cx.view();
+        const std::string tid(id);
+        bar.onKeyDown([v, tid, cb, active, n](const KeyboardEvent& e)
+        {
+            if (n <= 0)
+                return;
+            int to = -1;
+            if (e.key == Key::right)
+                to = active < 0 ? 0 : (active + 1) % n;
+            else if (e.key == Key::left)
+                to = active <= 0 ? n - 1 : active - 1;
+            else if (e.key == Key::home)
+                to = 0;
+            else if (e.key == Key::end)
+                to = n - 1;
+            if (to < 0)
+                return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (*cb && to != active)
+                (*cb)(to);
+            v->focus(childId(tid, to));
+        });
+        return take(div().id(id).type("tabs").child(std::move(bar)).child(take(div().type("tabpanel").child(std::move(panel)))));
+    }
+
+    Element separator(bool vertical)
+    {
+        Element e = div();
+        e.type("separator");
+        if (vertical)
+            e.cls("vertical");
+        return e;
+    }
+
+    Element badge(std::string text)
+    {
+        Element e = div();
+        e.type("badge");
+        e.child(ui::text(std::move(text)));
+        return e;
+    }
+
+    // ---- lists -------------------------------------------------------------------------------------------------
+
+    Element virtualList(BuildContext& cx, std::string_view id, int itemCount, float itemHeight,
+                        const std::function<Element(int)>& row, int overscan)
+    {
+        const int count = std::max(0, itemCount);
+        const float ih = itemHeight > 0.0f ? itemHeight : 1.0f;
+        const Point off = cx.scrollOffset(id);
+        const Rect b = cx.bounds(id);
+        const float viewH = b.h > 0.0f ? b.h : cx.viewSize().h;
+        const int over = std::max(0, overscan);
+        const int first = std::max(0, static_cast<int>(std::floor(off.y / ih)) - over);
+        const int last = std::min(count, static_cast<int>(std::ceil((off.y + viewH) / ih)) + over);
+        Element content = div();
+        content.cls("virtuallist-content").relative().shrink0().h(static_cast<float>(count) * ih);
+        if (row)
+            for (int i = first; i < last; ++i)
+            {
+                Element r = row(i);
+                r.key(static_cast<int64_t>(i)).absolute().left(0).right(0).top(static_cast<float>(i) * ih).h(ih);
+                content.child(std::move(r));
+            }
+        return take(div().id(id).type("virtuallist").onScroll([] {}).child(std::move(content)));
+    }
+
+    // ---- overlays ----------------------------------------------------------------------------------------------
+
+    void popover(BuildContext& cx, std::string_view anchorId, Element content, std::function<void()> onDismiss,
+                 Placement placement)
+    {
+        OverlayOptions o;
+        o.anchorId = std::string(anchorId);
+        o.placement = placement;
+        o.gap = 6.0f;
+        o.dismissOnEscape = true;
+        o.dismissOnOutsidePress = true;
+        o.onDismiss = std::move(onDismiss);
+        const float dy = placement == Placement::above ? 4.0f : (placement == Placement::below ? -4.0f : 0.0f);
+        cx.overlay(take(div().type("popover").appear(0.12f, [dy](Style& s) { s.opacity(0.0f).translateY(dy); })
+                            .child(std::move(content))),
+                   std::move(o));
+    }
+
+    void modal(BuildContext& cx, std::string_view id, Element content, std::function<void()> onClose)
+    {
+        auto cb = std::make_shared<std::function<void()>>(std::move(onClose));
+        OverlayOptions o;
+        o.trapFocus = true;
+        o.dismissOnEscape = true;
+        o.onDismiss = [cb] { if (*cb) (*cb)(); };
+        Element scrim = div();
+        scrim.id(id).type("modal").inset(0)
+                            .appear(0.15f, [](Style& s) { s.opacity(0.0f); })
+                            .onClick([cb] { if (*cb) (*cb)(); });
+        scrim.child(take(div().cls("modal-content")
+                        .appear(0.18f, [](Style& s) { s.translateY(8.0f); })
+                        .onClick([](const ClickEvent& e) { e.stopPropagation(); })
+                        .child(std::move(content))));
+        cx.overlay(std::move(scrim), std::move(o));
+    }
+
+    void dialog(BuildContext& cx, std::string_view id, std::string title, Element body, Element footer,
+                std::function<void()> onClose)
+    {
+        Element d = div();
+        d.type("dialog").role(a11yrole::group);
+        d.label(title);
+        d.child(take(ui::text(std::move(title)).cls("dialog-title")));
+        d.child(take(div().cls("dialog-body").child(std::move(body))));
+        d.child(take(div().cls("dialog-footer").child(std::move(footer))));
+        modal(cx, id, std::move(d), std::move(onClose));
+    }
+}

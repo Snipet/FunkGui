@@ -111,6 +111,7 @@ namespace funkgui::ui
             if (fn == nullptr || !*fn)
                 continue;
             e.bounds = screenBorder(n);
+            e.disabled = d.el->disabled;
             setLocal(e, e.bounds);
             (*fn)(e);
             ran = true;
@@ -146,6 +147,10 @@ namespace funkgui::ui
                 return n;
             return kNone;
         };
+        for (size_t k = overlays.size(); k > 0; --k)  // the overlay layer first, the last on top
+            if (overlays[k - 1].node < nodes.size())
+                if (const uint32_t r = hit(hit, overlays[k - 1].node); r != kNone)
+                    return r;
         return hit(hit, 0);
     }
 
@@ -238,6 +243,24 @@ namespace funkgui::ui
         hoverIdent = ident;
         dirtyStyle = true;
         paintDirty = true;
+        {
+            // the tooltip: the nearest element with one, from the hovered one up
+            uint64_t tip = 0;
+            for (uint32_t k = target; k != kNone && tip == 0; k = nodes[k].parent)
+                if (!nodes[k].el->tooltip.empty())
+                    tip = nodes[k].ident;
+            if (tip != tipIdent)
+            {
+                if (tipShown)
+                {
+                    tipShown = false;
+                    dirtyBuild = true;
+                }
+                tipIdent = tip;
+                tipElapsed = 0.0;
+                tipSuppressed = false;
+            }
+        }
         MouseEvent m;
         if (e != nullptr)
             m = mouseEvent(*e);
@@ -250,6 +273,7 @@ namespace funkgui::ui
             {
                 MouseEvent one = m;
                 one.bounds = screenBorder(n);
+                one.disabled = nodes[n].el->disabled;
                 setLocal(one, one.bounds);
                 nodes[n].el->handlers->mouse[static_cast<int>(Slot::mouseLeave) - static_cast<int>(Slot::doubleClick)](one);
                 handlerRan = true;
@@ -261,6 +285,7 @@ namespace funkgui::ui
             {
                 MouseEvent one = m;
                 one.bounds = screenBorder(n);
+                one.disabled = nodes[n].el->disabled;
                 setLocal(one, one.bounds);
                 nodes[n].el->handlers->mouse[static_cast<int>(Slot::mouseEnter) - static_cast<int>(Slot::doubleClick)](one);
                 handlerRan = true;
@@ -306,9 +331,12 @@ namespace funkgui::ui
     bool View::Impl::moveFocus(bool backwards)
     {
         std::vector<uint32_t> stops;
+        const int trap = topOverlay([](const OverlayOptions& o) { return o.trapFocus; });
         for (uint32_t i = 0; i < nodes.size(); ++i)
         {
             const Node& d = nodes[i];
+            if (trap >= 0 && d.layer != static_cast<uint16_t>(trap + 1))
+                continue;                            // a focus trap: its overlay's elements only
             if (d.el->focusable && !d.el->disabled && d.el->tabIndex >= 0 && d.visible())
                 stops.push_back(i);
         }
@@ -417,6 +445,35 @@ namespace funkgui::ui
 
     bool View::Impl::clickAt(uint32_t n, ClickEvent& e) { return bubble(n, e, Slot::click); }
 
+    // ---- UI-COMPONENTS: tooltips and light dismiss -----------------------------------------------------------------
+
+    void View::Impl::hideTip()
+    {
+        if (tipShown)
+        {
+            tipShown = false;
+            dirtyBuild = true;
+        }
+        tipSuppressed = tipIdent != 0;
+    }
+
+    void View::Impl::dismissOutside(uint32_t target)
+    {
+        for (size_t k = overlays.size(); k > 0; --k)
+        {
+            const OverlayRec& o = overlays[k - 1];
+            const bool inside = target != kNone && nodes[target].layer == k;
+            if (o.opt.dismissOnOutsidePress && o.opt.onDismiss && !inside && !(target != kNone && inOverlayAnchor(o, target)))
+            {
+                const auto dismiss = o.opt.onDismiss;
+                dismiss();
+                handlerRan = true;
+            }
+            if (o.opt.trapFocus)
+                break;                               // a modal: what lies below it was not pressed
+        }
+    }
+
     // ---- View: input --------------------------------------------------------------------------------------------
 
     void View::pointerMove(const PointerEvent& e)
@@ -468,6 +525,8 @@ namespace funkgui::ui
             im.endPress();
         const uint32_t target = im.hitTest(e.x, e.y, false, nullptr, nullptr);
         im.setHover(target, &e);
+        im.hideTip();
+        im.dismissOutside(target);
         bool vertical = false;
         const uint32_t bar = target == kNone ? kNone : im.scrollbarAt(target, e.x, e.y, vertical);
         if (bar != kNone && e.button == Button::left && !e.popup)
@@ -661,6 +720,7 @@ namespace funkgui::ui
     {
         auto& im = *impl_;
         im.beginDispatch();
+        im.hideTip();
         const uint32_t target = im.hitTest(e.x, e.y, false, nullptr, nullptr);
         bool consumed = false;
         if (target != kNone)
@@ -695,6 +755,7 @@ namespace funkgui::ui
             return false;
         im.beginDispatch();
         im.keyboardLast = true;
+        im.hideTip();
         const uint32_t focused = im.nodeByIdent(im.focusIdent);
         const uint32_t from = focused != kNone ? focused : 0;
         KeyboardEvent k;
@@ -708,7 +769,17 @@ namespace funkgui::ui
         {
             const bool chord = e.mods.cmd || e.mods.ctrl;
             const detail::ElementData* fd = focused != kNone ? im.nodes[focused].el : nullptr;
-            if (e.key == Key::tab && !chord && !e.mods.alt)
+            const int esc = e.key == Key::escape
+                ? im.topOverlay([](const OverlayOptions& o) { return o.dismissOnEscape && static_cast<bool>(o.onDismiss); })
+                : -1;
+            if (esc >= 0)
+            {
+                const auto dismiss = im.overlays[static_cast<size_t>(esc)].opt.onDismiss;   // a copy: it may rebuild
+                dismiss();
+                im.handlerRan = true;
+                consumed = true;
+            }
+            else if (e.key == Key::tab && !chord && !e.mods.alt)
                 consumed = im.moveFocus(e.mods.shift) || consumed;
             else if (fd != nullptr && (e.key == Key::enter || (e.key == Key::space && !fd->textInput)) && !chord
                      && !fd->disabled && fd->hasHandlers && fd->handlers && fd->handlers->has(Element::Slot::click))

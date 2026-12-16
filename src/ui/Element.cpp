@@ -78,6 +78,11 @@ namespace funkgui::ui
             measure = nullptr;
             hasIntrinsic = false;
             intrinsicW = intrinsicH = 0.0f;
+            tooltip.clear();
+            hasEnter = false;
+            animates = false;
+            animPeriod = 0.0f;
+            animOrigin = 0.0;
         }
 
         void ElementData::copyFrom(const ElementData& o)
@@ -128,6 +133,17 @@ namespace funkgui::ui
             hasIntrinsic = o.hasIntrinsic;
             intrinsicW = o.intrinsicW;
             intrinsicH = o.intrinsicH;
+            tooltip = o.tooltip;
+            hasEnter = o.hasEnter;
+            if (o.hasEnter && o.enter)
+            {
+                if (!enter)
+                    enter = std::make_unique<EnterSpec>();
+                *enter = *o.enter;
+            }
+            animates = o.animates;
+            animPeriod = o.animPeriod;
+            animOrigin = o.animOrigin;
         }
 
         ElementData* acquire()
@@ -373,6 +389,41 @@ namespace funkgui::ui
         auto& h = mut().h();
         h.files = std::move(f);
         h.mask = h.files ? (h.mask | bit(s)) : (h.mask & ~bit(s));
+        return *this;
+    }
+
+    Element& Element::on(Slot s, std::function<void(const ScrollEvent&)> f)
+    {
+        auto& h = mut().h();
+        h.scroll = std::move(f);
+        h.mask = h.scroll ? (h.mask | bit(s)) : (h.mask & ~bit(s));
+        return *this;
+    }
+
+    Element& Element::tooltip(std::string text)
+    {
+        mut().tooltip = std::move(text);
+        return *this;
+    }
+
+    Element& Element::appear(float seconds, const Style& from, Easing e)
+    {
+        auto& d = mut();
+        if (!d.enter)
+            d.enter = std::make_unique<detail::EnterSpec>();
+        d.enter->from = from;
+        d.enter->seconds = seconds;
+        d.enter->easing = e;
+        d.hasEnter = seconds > 0.0f;
+        return *this;
+    }
+
+    Element& Element::animate(float period, double origin)
+    {
+        auto& d = mut();
+        d.animates = true;
+        d.animPeriod = period > 0.0f ? period : 0.0f;
+        d.animOrigin = origin;
         return *this;
     }
 

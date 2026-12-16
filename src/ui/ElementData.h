@@ -45,6 +45,7 @@ namespace funkgui::ui::detail
         std::function<void(const FocusEvent&)>      focus, blur;
         std::function<void(const DragEvent&)>       drag[3];       // start, drag, end
         std::function<void(const DropEvent&)>       files;
+        std::function<void(const ScrollEvent&)>     scroll;        // UI-COMPONENTS
         A11yActionFn                                a11y;
         uint32_t                                    mask = 0;      // 1 << Slot for each handler set
 
@@ -62,6 +63,7 @@ namespace funkgui::ui::detail
             blur = nullptr;
             for (auto& d : drag) d = nullptr;
             files = nullptr;
+            scroll = nullptr;
             a11y = nullptr;
             mask = 0;
         }
@@ -71,6 +73,14 @@ namespace funkgui::ui::detail
     {
         State state;
         Style style;
+    };
+
+    // UI-COMPONENTS: an enter transition (Element::appear).
+    struct EnterSpec
+    {
+        Style  from{};
+        float  seconds = 0.0f;
+        Easing easing = Easing::easeOut;
     };
 
     struct ElementData
@@ -108,6 +118,13 @@ namespace funkgui::ui::detail
         MeasureFunc measure;
         bool        hasIntrinsic = false;
         float       intrinsicW = 0.0f, intrinsicH = 0.0f;
+        // UI-COMPONENTS
+        std::string tooltip;
+        std::unique_ptr<EnterSpec> enter;           // kept across reuse once allocated
+        bool        hasEnter = false;
+        bool        animates = false;
+        float       animPeriod = 0.0f;
+        double      animOrigin = 0.0;
 
         void reset() noexcept;                      // back to a fresh div, capacity kept
         void copyFrom(const ElementData& o);        // deep

@@ -87,6 +87,24 @@
 //   the keyboard (Tab), not by a press.
 // - Cursor: the computed `cursor` (inherited) of the hovered element, or the pressed one during a press.
 //
+// Overlays (UI-COMPONENTS): BuildContext::overlay(element, options), called inside build(), puts an element on the
+// View's overlay layer for that build: painted above the whole tree (in call order, the last on top; a tooltip above
+// all), hit-tested before it, laid out on its own in the View's size as an absolutely positioned box (its insets are
+// view px; with a placement, it is placed beside its anchor instead and kept inside the view). An overlay is part of
+// the tree in every other way (identity, state, events, focus, styles, a11y; it has no parent, so it inherits from the
+// root's defaults, not from the tree). OverlayOptions: light dismiss (a press outside it and outside its anchor, and
+// Escape, call onDismiss) and a focus trap (Tab stays inside; when it opens the focus moves to its first focusable
+// element, when it closes the focus goes back to where it was, if that element still exists). ui/Components.h builds
+// tooltip, popover, modal and dialog on it.
+//
+// Fonts: the root's (and each overlay's) inherited font is the `font` token (a face id of text/Fonts.h; 0, the bundled
+// face, by default): `StyleSheet::global().set("font", float(fonts::find("Inter")))` sets a whole application's face.
+// Element::font(id) and a rule's font(id) set a subtree's, inherited down as CSS's font-family.
+//
+// Time (UI-COMPONENTS): time() is the sum of every tick's dt; transitions (ui/Transition.h), tweens and springs, caret
+// blinks and tooltip delays all advance with it. wantsFullRate() is also true while a transition, tween or spring
+// moves, or an animate()d element is displayed.
+//
 // Accessibility: accessibility() lists every displayed element with a role (and text() not inside one) with a stable
 // id (from its identity), its bounds, title (label, else its descendants' text), value, range, checked and enabled
 // states. a11yAction press or toggle clicks the element, focus focuses it, and the rest go to onA11yAction.
@@ -99,6 +117,7 @@
 #include <funkgui/ui/StyleSheet.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -109,6 +128,25 @@
 namespace funkgui::ui
 {
     class View;
+
+    // Where an overlay goes (OverlayOptions::placement): beside its anchor, flipped to the other side when it does not
+    // fit there and does on the other, then moved inside the view. none: where its own insets put it.
+    enum class Placement : uint8_t { none, below, above, right, left };
+    enum class PlaceAlign : uint8_t { start, centre, end };   // along the anchor's edge
+
+    struct OverlayOptions
+    {
+        std::string anchorId{};                      // the element whose border box anchors it (after this build's layout)
+        Rect        anchor{};                        // else this rectangle, view px
+        Placement   placement = Placement::none;
+        PlaceAlign  align = PlaceAlign::start;
+        float       gap = 4.0f;                      // px between the anchor and the overlay
+        bool        dismissOnEscape = false;         // Escape that no handler prevented calls onDismiss
+        bool        dismissOnOutsidePress = false;   // a press outside it and its anchor calls onDismiss (the press
+                                                     // goes on to what it hit)
+        bool        trapFocus = false;               // Tab cycles inside; focus moves in when it opens, back when it closes
+        std::function<void()> onDismiss{};
+    };
 
     struct ViewOptions
     {
@@ -168,6 +206,19 @@ namespace funkgui::ui
         T& state(std::string_view id, Init&& init) const;
         template <class T>
         T& state(std::string_view id) const;
+
+        // ---- UI-COMPONENTS ------------------------------------------------------------------------------------------
+        double time() const;                         // View::time()
+        // Puts `e` on the overlay layer for this build (see the top). Only inside build(); ignored elsewhere.
+        void   overlay(Element e, OverlayOptions o = {}) const;
+        // The value of an animated number (see ui/Transition.h). The first call for a key answers `target` at once;
+        // when a later build passes another target, the value moves from where it is to it over `seconds` along
+        // `easing`, and the View rebuilds each tick until it lands (exactly on the target). A key not asked for in a
+        // build is forgotten after it. Keys are the View's own namespace (not element ids).
+        float  tween(std::string_view key, float target, float seconds, Easing easing = Easing::easeInOut) const;
+        // The same with a damped spring (stiffness and damping per unit mass), integrated in fixed 1/240 s steps; it
+        // lands when within 1e-3 of the target at a speed below 1e-3 per second, and then snaps to it.
+        float  spring(std::string_view key, float target, float stiffness = 170.0f, float damping = 26.0f) const;
 
     private:
         View* view_;
@@ -244,6 +295,11 @@ namespace funkgui::ui
         const ViewOptions& options() const noexcept;
         const ViewStats&   stats() const noexcept;
         const Tokens&      tokens() const;
+        double             time() const noexcept;    // UI-COMPONENTS: seconds ticked (the sum of tick(dt)'s dt)
+        // UI-COMPONENTS: what BuildContext's overlay(), tween() and spring() call (the same rules).
+        void  overlay(Element e, OverlayOptions o = {});
+        float tween(std::string_view key, float target, float seconds, Easing easing = Easing::easeInOut);
+        float spring(std::string_view key, float target, float stiffness = 170.0f, float damping = 26.0f);
 
         // ---- Panel ---------------------------------------------------------------------------------------------------
         void     attach(HostServices&) override;
@@ -321,6 +377,16 @@ namespace funkgui::ui
     inline void BuildContext::scrollIntoView(std::string_view id) const { view_->scrollIntoView(id); }
     inline void BuildContext::invalidate() const { view_->invalidate(); }
     inline void BuildContext::requestFrame() const { view_->requestFrame(); }
+    inline double BuildContext::time() const { return view_->time(); }
+    inline void BuildContext::overlay(Element e, OverlayOptions o) const { view_->overlay(std::move(e), std::move(o)); }
+    inline float BuildContext::tween(std::string_view key, float target, float seconds, Easing easing) const
+    {
+        return view_->tween(key, target, seconds, easing);
+    }
+    inline float BuildContext::spring(std::string_view key, float target, float stiffness, float damping) const
+    {
+        return view_->spring(key, target, stiffness, damping);
+    }
 
     template <class T, class Init>
     T& BuildContext::state(std::string_view id, Init&& init) const

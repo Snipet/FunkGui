@@ -25,6 +25,8 @@ namespace funkgui::ui
     {
     public:
         Rect bounds{};                               // the current element's border box, view px
+        bool disabled = false;                       // UI-COMPONENTS: the current element is disabled (only pointer
+                                                     // moves, enter/leave and the wheel reach a disabled element)
 
         void stopPropagation() const noexcept { stopped_ = true; }
         void preventDefault() const noexcept { prevented_ = true; }
@@ -119,5 +121,14 @@ namespace funkgui::ui
     {
         Point local{}, view{};
         std::vector<std::string> paths;
+    };
+
+    // onScroll (UI-COMPONENTS): the element's scroll offset changed (the wheel, a scrollbar drag, scrollTo,
+    // scrollIntoView, Tab, or a clamp after its content shrank). To the element alone, once the input event, tick or
+    // command that moved it is over; `offset` is the new one (px scrolled, x and y). Like every handler it rebuilds the
+    // View, which is how ui::virtualList builds the rows that came into view.
+    struct ScrollEvent : Event
+    {
+        Point offset{};
     };
 }
