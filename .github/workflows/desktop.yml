@@ -368,11 +368,16 @@ jobs:
 
       # the desktop host's own tests next, on every platform: fg.desktop.host opens a real (hidden) window on the
       # platform's GPU path
+      # every fg.desktop.* test the configure defined, by its target's name (fg_desktop_<x>), so that a new one is
+      # built here without being listed (v0.29.0: fg.desktop.app was "Not Run" in the step below)
       - name: Build the desktop tests
         id: desktop-tests
-        run: >-
-          cmake --build "$BUILD" --parallel ${{ matrix.jobs }} --target
-          fg_desktop_files fg_desktop_host fg_desktop_input fg_desktop_menu fg_desktop_png fg_desktop_prefs
+        run: |
+          targets=$(cmake --build "$BUILD" --target help | sed -nE 's/^(fg_desktop_[a-z0-9_]+):.*/\1/p' | sort -u | tr '\n' ' ')
+          echo "targets: $targets"
+          [ -n "$targets" ] || { echo "no fg_desktop_* target in $BUILD"; exit 1; }
+          # shellcheck disable=SC2086
+          cmake --build "$BUILD" --parallel ${{ matrix.jobs }} --target $targets
 
       - name: Test the desktop host
         id: desktop-test
