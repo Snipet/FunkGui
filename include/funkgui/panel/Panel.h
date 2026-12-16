@@ -8,6 +8,7 @@
 // and no preferences file access in tick() or draw().
 
 #include <funkgui/a11y/A11yItem.h>
+#include <funkgui/core/Geometry.h>
 #include <funkgui/panel/Input.h>
 
 #include <cstdint>
@@ -85,5 +86,20 @@ namespace funkgui
         // HeadlessHost and WebHost draw whenever they are asked to, as before. Called on the host's thread, after
         // tick() and never during draw().
         virtual bool  needsDraw() const { return true; }
+
+        // v0.29.0 (the desktop hosts, desktop/App.h and desktop/DesktopHost.h; other hosts never call these). A key
+        // released: keyUp gets the keys that key() gets as keys (named keys, the space bar, chords), never typed text.
+        virtual void  keyUp(const KeyEvent&) {}
+
+        // Text input and input methods. wantsTextInput(): whether the window takes text now (the host starts and stops
+        // the system's text input, and with it an input method and an on-screen keyboard, as the answer changes);
+        // true by default, which is how every host behaved before. textInputRect(): where the text being typed is, in
+        // the Panel's logical px, so an input method puts its candidate window beside it; empty: the host says
+        // nothing. textComposition(): an input method's text in progress (Input.h TextComposition), for the Panel to
+        // draw at its caret; committed text still arrives as Key::character events. Polled after each tick and input
+        // event; called on the host's thread, never during draw().
+        virtual bool  wantsTextInput() const { return true; }
+        virtual Rect  textInputRect() const { return {}; }
+        virtual void  textComposition(const TextComposition&) {}
     };
 }

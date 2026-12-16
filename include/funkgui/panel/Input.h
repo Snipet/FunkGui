@@ -4,6 +4,7 @@
 // Panel never sees a juce::MouseEvent. Coordinates are logical px in the Panel's own space.
 
 #include <cstdint>
+#include <string>
 
 namespace funkgui
 {
@@ -44,14 +45,18 @@ namespace funkgui
         Mods  mods{};
     };
 
+    // v0.29.0 appended f1..f12 and insert (the first fifteen keep their numbers). Only App's windows
+    // (desktop/App.h) deliver them; EditorHost, WebHost, HeadlessHost and DesktopHost never do, as before.
     enum class Key : uint8_t { character, tab, up, down, left, right, pageUp, pageDown, home, end,
-                               escape, enter, backspace, del, space };
+                               escape, enter, backspace, del, space,
+                               f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, insert };
 
     struct KeyEvent
     {
         Key      key = Key::character;
         Mods     mods{};
         char32_t ch = 0;                         // the character, for Key::character
+        bool     repeat = false;                 // v0.29.0: the key is held and the system repeats it (desktop)
     };
 
     // What Panel::cursor() asks its host to show. The last four are FSynth G1's, appended: the first five keep their
@@ -62,6 +67,24 @@ namespace funkgui
     // closed-hand or not-allowed cursor there), so a refusal must also show in what is drawn. A web host shows the
     // CSS cursors grab, grabbing, copy and not-allowed. HeadlessHost shows nothing and reports the value
     // (HeadlessHost::cursor()).
+    //
+    // v0.29.0 appended six (the first nine keep their numbers): text (the I-beam), resizeNwSe and resizeNeSw (the
+    // diagonal resize arrows: top-left to bottom-right, top-right to bottom-left), resizeAll (four arrows), wait (busy)
+    // and progress (busy, but still taking input). The desktop host shows SDL's system cursor for each; EditorHost
+    // JUCE's IBeam, corner-resize, UpDownLeftRight and Wait cursors (progress as wait); a web host the CSS keywords
+    // text, nwse-resize, nesw-resize, move, wait and progress; HeadlessHost reports the value.
     enum class Cursor : uint8_t { normal, leftRight, upDown, pointingHand, crosshair,
-                                  grab, grabbing, copy, notAllowed };
+                                  grab, grabbing, copy, notAllowed,
+                                  text, resizeNwSe, resizeNeSw, resizeAll, wait, progress };
+
+    // v0.29.0: an input method's text in progress (Panel::textComposition): `text` is the composition in UTF-8 (empty:
+    // the composition ended, committed or cancelled; committed text arrives as Key::character events as always);
+    // `cursor` is the caret's place in it and `selection` the length of the part the input method marks as selected,
+    // both in code points, -1 when the input method says nothing.
+    struct TextComposition
+    {
+        std::string text;
+        int cursor = -1;
+        int selection = -1;
+    };
 }

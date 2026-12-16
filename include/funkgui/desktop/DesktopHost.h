@@ -67,8 +67,16 @@
 // gestures, releases the window from BgfxContext (which shuts bgfx down when it was the last), then destroys the
 // window. The Panel is not touched after that.
 //
-// Not here in this release (README, "Desktop", lists each): a second window, popup windows, the system menu bar,
-// accessibility, input methods, drag and drop, Wayland.
+// v0.29.0: DesktopHost is a façade over the implementation App's windows share (desktop/App.h: an application with
+// any number of windows, timers, post() from other threads, close vetoes). Its API and behaviour are v0.28.0's, plus
+// what every Panel's defaults leave unchanged: Panel::keyUp and KeyEvent::repeat, Panel::wantsTextInput (SDL's text
+// input follows it; true by default, as before), textInputRect and textComposition (an input method's text in
+// progress), and dropped files (filesInterest, then filesDragEnter at the drop's place and filesDropped; App.h says
+// why nothing arrives while a drag moves). F1..F12 and Insert stay App's alone (DesktopInput.h extraKeyFromSdl).
+// Several DesktopHosts may be open at once: each pump() routes every event to the window it names and draws its own.
+//
+// Not here in this release (README, "Desktop", lists each): popup windows, the system menu bar, accessibility,
+// Wayland.
 
 #include <funkgui/panel/HostServices.h>
 #include <funkgui/panel/Panel.h>
