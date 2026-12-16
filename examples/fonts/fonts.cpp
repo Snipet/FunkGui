@@ -13,8 +13,8 @@
 // - TextStyle::font selects the face (0 is the bundled one). TextStyle::px is ascent + descent, not the em:
 //   text::metrics(style) gives ascent, descent, cap height, x-height and the em; a CSS size s is s * px / em.
 // - text::width measures a run (with kerning); there is no paragraph call: wrap() below is the whole of it.
-//   text::fitEllipsis cuts a line to a width. Kerning cannot be switched off: the "unkerned" pairs are each letter
-//   drawn alone at its own advance, and the number is width("AV") - width("A") - width("V").
+//   text::fitEllipsis cuts a line to a width. text::positions(…, kerning = false) gives every pen position at the
+//   advances alone: the "unkerned" pairs are placed with it, and the number is the kerned pen minus the unkerned one.
 // - fonts::atlasStats(): the dynamic glyph atlas every loaded face shares.
 
 #include <funkgui/canvas/Canvas.h>
@@ -222,13 +222,18 @@ private:
             if (!fonts::info(id, fi))
                 return s;
             char v[128];
-            std::snprintf(v, sizeof v, "Face %u · %d glyphs · %s", static_cast<unsigned>(id), fi.glyphCount, more);
+            // "" for more: the file the face was read from (FontInfo::source), which is how loadSystemUi() says
+            // which of the system's fonts it took.
+            const std::string from = more[0] != '\0' ? std::string(more)
+                                                     : std::filesystem::path(fi.source).filename().string();
+            std::snprintf(v, sizeof v, "Face %u · %d glyphs · %s", static_cast<unsigned>(id), fi.glyphCount,
+                          from.c_str());
             return std::string(v);
         };
         const std::string rows[5][2] = {
             { "INTER-REGULAR-LATIN.TTF", said(inter_, interWhy_, "the face shown below") },
             { "JETBRAINSMONO-REGULAR.TTF", said(mono_, monoWhy_, "Inter’s fallback") },
-            { "LOADSYSTEMUI()", system_ ? said(system_, "", "its file is not reported") : "None found: not an error" },
+            { "LOADSYSTEMUI()", system_ ? said(system_, "", "") : "None found: not an error" },
             { "NO-SUCH-FONT.TTF", said(0, missingWhy_, "") },
             { "LICENSE.TXT", said(0, notFontWhy_, "") } };
         const uint16_t ids[5] = { inter_, mono_, system_, 0, 0 };
@@ -350,9 +355,12 @@ private:
         {
             const float x = r.x + static_cast<float>(i) * cell;
             c.text(pairs[i][0], x, r.y, st, th.ink100);                                 // kerned: one run
+            float kerned[2] = {}, plain[2] = {};                    // the pen after each letter, with and without kerning
+            funkgui::text::positions(atlas(), pairs[i][0], st, kerned, 2, true);
+            funkgui::text::positions(atlas(), pairs[i][0], st, plain, 2, false);
             c.text(pairs[i][1], x, r.y + 48.0f, st, th.ink52);          // unkerned: each letter at its own advance
-            c.text(pairs[i][2], x + measure(pairs[i][1], st), r.y + 48.0f, st, th.ink52);
-            const float kern = measure(pairs[i][0], st) - measure(pairs[i][1], st) - measure(pairs[i][2], st);
+            c.text(pairs[i][2], x + plain[0], r.y + 48.0f, st, th.ink52);
+            const float kern = kerned[1] - plain[1];
             char d[24];
             std::snprintf(d, sizeof d, "%+.1f PX", static_cast<double>(kern));
             note(c, th, d, x, r.y + 98.0f, cell, th.ink52);

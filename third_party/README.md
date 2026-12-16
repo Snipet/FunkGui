@@ -12,7 +12,9 @@ stb_truetype) and nowhere else; see those files' headers for how every symbol is
 - **stb_image** (`src/media/StbImage.cpp`): `STB_IMAGE_STATIC` (internal linkage), `STBI_NO_STDIO`, `STBI_NO_HDR`,
   `STBI_NO_LINEAR`, `STBI_ONLY_PNG/JPEG/GIF/BMP/PNM`, `STBI_MAX_DIMENSIONS 16384`, `STBI_FAILURE_USERMSG`. The GIF
   frames are read one at a time through stb_image's internal `stbi__gif_load_next` (the loop of its
-  `stbi__load_gif_main`), so a new stb_image may need that loop checked when it is updated.
+  `stbi__load_gif_main`), so a new stb_image may need that loop checked when it is updated. Its allocations go through
+  `STBI_MALLOC` / `STBI_REALLOC` / `STBI_FREE`, defined as a counting allocator with a per-thread limit set for one call
+  (`kMaxDecodeBytes` in media/Bitmap.h): a file whose decoding would hold more than that fails to decode.
 - **nanosvg** (`src/media/NanoSvg.cpp`): `NANOSVG_CPLUSPLUS` / `NANOSVGRAST_CPLUSPLUS` (no `extern "C"`), included inside
   an unnamed namespace (internal linkage for its functions, types and its non-static colour table), its C headers
   included first at global scope. Known upstream behaviour FunkGui works around or documents (media/Svg.h): no default
