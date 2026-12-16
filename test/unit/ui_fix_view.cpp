@@ -100,7 +100,9 @@ namespace
 int main(int argc, char** argv)
 {
     T::Probe P("fg.ui.fix.view", "", argc, argv);
-    const std::filesystem::path tmp = std::filesystem::temp_directory_path();
+    // Beside the test, not the system's temporary folder: two build trees running this test at once (two agents, two
+    // presets) wrote the same fg_ui_fix_*.dump there and one of them read the other's.
+    const std::filesystem::path tmp = std::filesystem::current_path();
 
     // ---- #1: a focus handler outside a dispatch that flushes a rebuild ----------------------------------------------
     {
