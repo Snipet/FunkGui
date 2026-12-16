@@ -37,29 +37,40 @@
 
 namespace T = funkgui::test;
 
-// Live heap bytes, counted with a size header (alignment-preserving), for the pool's bound.
+// Live heap bytes for the pool's bound, read from the C heap's own record of each block (no header in front of a
+// block: a header of alignof(max_align_t) = 8 bytes under-aligned every allocation on Windows x64, whose operator new
+// promises 16, and a block that a runtime DLL allocated and this program freed had no header to read: a segfault on
+// the Desktop workflow's windows-x64). The count is the heap's usable size, a little over what was asked for.
+#if defined(_WIN32)
+#include <malloc.h>
+namespace { std::size_t heapBlockBytes(void* p) { return _msize(p); } }
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+namespace { std::size_t heapBlockBytes(void* p) { return malloc_size(p); } }
+#else
+#include <malloc.h>
+namespace { std::size_t heapBlockBytes(void* p) { return malloc_usable_size(p); } }
+#endif
+
 namespace
 {
     std::atomic<long long> gLive{ 0 };
-    constexpr std::size_t kHeader = alignof(std::max_align_t);
 }
 
 void* operator new(std::size_t n)
 {
-    void* raw = std::malloc(n + kHeader);
-    if (raw == nullptr)
+    void* p = std::malloc(n > 0 ? n : 1);
+    if (p == nullptr)
         throw std::bad_alloc();
-    *static_cast<std::size_t*>(raw) = n;
-    gLive += static_cast<long long>(n);
-    return static_cast<char*>(raw) + kHeader;
+    gLive += static_cast<long long>(heapBlockBytes(p));
+    return p;
 }
 void operator delete(void* p) noexcept
 {
     if (p == nullptr)
         return;
-    char* raw = static_cast<char*>(p) - kHeader;
-    gLive -= static_cast<long long>(*reinterpret_cast<std::size_t*>(raw));
-    std::free(raw);
+    gLive -= static_cast<long long>(heapBlockBytes(p));
+    std::free(p);
 }
 void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
 void* operator new[](std::size_t n) { return operator new(n); }
@@ -114,8 +125,8 @@ namespace
     };
 
     // nest() below recurses once per level, each frame holding the chain's temporaries: that is the test's own
-    // recursion, not the library's (whose passes ui::kMaxDepth bounds). Windows' main thread has a 1 MB stack, where
-    // 1,000 such frames overflowed (a segfault on the Desktop workflow's windows-x64): 200 levels there.
+    // recursion, not the library's (whose passes ui::kMaxDepth bounds). Windows' main thread has a 1 MB stack, so
+    // 200 levels there (a precaution: the segfault on windows-x64 was the allocator above, not this).
 #if defined(_WIN32)
     constexpr int kNestDepth = 200;
 #else
@@ -150,8 +161,11 @@ int main(int argc, char** argv)
     const funkgui::HeadlessGuiScope gui;
     T::Probe P("fg.ui.builder_copies", "", argc, argv);
     using U::Element;
+    // Where the run is, on stderr and unbuffered: a crash on a platform nobody can debug says which part it was in.
+    const auto stage = [](const char* name) { std::fprintf(stderr, "stage %s\n", name); std::fflush(stderr); };
 
     // ---- types ------------------------------------------------------------------------------------------------------
+    stage("types");
     {
         static_assert(std::is_same_v<decltype(std::declval<Element&>().p(4)), Element&>);
         static_assert(std::is_same_v<decltype(U::div().p(4)), Element&&>);
@@ -172,6 +186,7 @@ int main(int argc, char** argv)
     }
 
     // ---- zero copies in idiomatic builds ------------------------------------------------------------------------------
+    stage("zero");
     {
         Counter v;
         P.eq("zero.readme_counter", static_cast<int64_t>(copiesOf(v, v)), 0);
@@ -198,6 +213,7 @@ int main(int argc, char** argv)
     }
 
     // ---- explicit copies count ---------------------------------------------------------------------------------------
+    stage("explicit");
     {
         const uint64_t c0 = Element::deepCopies();
         Element a = U::div().id("a").child(U::text("t"));
@@ -219,6 +235,7 @@ int main(int argc, char** argv)
     }
 
     // ---- performance --------------------------------------------------------------------------------------------------
+    stage("perf");
     {
         const auto t0 = std::chrono::steady_clock::now();
         size_t n = 0;
@@ -237,6 +254,7 @@ int main(int argc, char** argv)
     }
 
     // ---- the pool's bounds ------------------------------------------------------------------------------------------
+    stage("pool");
     {
         {
             Element big = U::text(std::string(50u << 20, 'x'));
