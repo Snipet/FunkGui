@@ -103,6 +103,7 @@ namespace funkgui::ui
         float dpi = 1.0f;                            // device px per logical px (Canvas::dpi)
         bool  hovered = false, active = false, focused = false, focusVisible = false;
         bool  disabled = false, checked = false, selected = false;
+        double time = 0.0;                           // UI-COMPONENTS: the View's clock (View::time()), seconds
     };
 
     using PaintFn = std::function<void(Canvas&, const Rect& bounds, const PaintInfo&)>;
@@ -218,6 +219,7 @@ namespace funkgui::ui
         template <class F> Element& onDrag(F&& f) { return bind<DragEvent>(Slot::drag, std::forward<F>(f)); }
         template <class F> Element& onDragEnd(F&& f) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
         template <class F> Element& onFilesDropped(F&& f) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
+        template <class F> Element& onScroll(F&& f) { return bind<ScrollEvent>(Slot::scroll, std::forward<F>(f)); }
         // An assistive technology's setValue, increment, decrement or showMenu on this element's item (press and
         // toggle click it; focus focuses it).
         Element& onA11yAction(A11yActionFn f);
@@ -243,6 +245,30 @@ namespace funkgui::ui
         Element& a11yValue(std::string text);
         Element& a11yRange(double v, double lo, double hi, double step = 0.0);   // A11yItem's value interface
 
+        // ---- UI-COMPONENTS: tooltips, enter transitions, animation ----------------------------------------------------
+        // tooltip(): while the pointer rests on the element (or a descendant without a tooltip of its own) for the
+        // `tooltipDelay` token's seconds (0.5 by default) the View shows the text in a `tooltip` element on its overlay
+        // layer, below the element (above it when there is no room), kept inside the view; a press, a key, the wheel or
+        // the pointer leaving hides it. Styled by the sheets' `tooltip` rules (ui/Components.h).
+        Element& tooltip(std::string text);
+        // appear(): an enter transition (ui/Transition.h). When the element is new in the tree, it starts at its style
+        // refined by `from` (f runs at once on an empty Style; its paint properties count: opacity, translate, colours)
+        // and transitions to its style over `seconds`.
+        template <class F>
+            requires std::is_invocable_v<F&, Style&>
+        Element& appear(float seconds, F&& f, Easing e = Easing::easeOut)
+        {
+            Style st;
+            f(st);
+            return appear(seconds, st, e);
+        }
+        Element& appear(float seconds, const Style& from, Easing e = Easing::easeOut);
+        // animate(): the element's paint changes with time alone (a canvas() callback reading PaintInfo::time, a
+        // blinking caret, a spinner). period 0: it repaints every tick and keeps wantsFullRate() true while displayed;
+        // period > 0: it repaints whenever floor((View::time() - origin) / period) changes, without full rate (a caret
+        // blinking at a host's idle rate).
+        Element& animate(float period = 0.0f, double origin = 0.0);
+
         // ---- content ---------------------------------------------------------------------------------------------
         Element& objectFit(ObjectFit f);            // image()
         Element& imageId(uint32_t id);              // image(): the picture (canvas/Images.h)
@@ -266,7 +292,7 @@ namespace funkgui::ui
         enum class Slot : uint8_t
         {
             click, doubleClick, contextMenu, mouseDown, mouseUp, mouseMove, mouseEnter, mouseLeave, wheel, keyDown,
-            textInput, focus, blur, dragStart, drag, dragEnd, filesDropped, keyUp, composition, count
+            textInput, focus, blur, dragStart, drag, dragEnd, filesDropped, keyUp, composition, scroll, count
         };
 
     private:
@@ -291,12 +317,14 @@ namespace funkgui::ui
         Element& on(Slot, std::function<void(const FocusEvent&)>);
         Element& on(Slot, std::function<void(const DragEvent&)>);
         Element& on(Slot, std::function<void(const DropEvent&)>);
+        Element& on(Slot, std::function<void(const ScrollEvent&)>);
 
         detail::ElementData* d_ = nullptr;
     };
 
     // The element functions. Outside a ui::View (which has its own members of these names), write ui::text(…) when
-    // `using namespace funkgui;` is also in force: funkgui::text is a namespace.
+    // `using namespace funkgui;` is also in force: funkgui::text is a namespace. ui::label(…) (ui/Components.h) is the
+    // same text() under a name that never clashes, for free functions that build components.
     Element div();
     Element text(std::string content);
     Element image(uint32_t imageId);                 // a picture of funkgui::images; its texels are logical px

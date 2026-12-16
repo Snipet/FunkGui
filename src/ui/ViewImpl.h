@@ -11,6 +11,7 @@
 #include <funkgui/ui/View.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -22,11 +23,49 @@ namespace funkgui::ui
 
     inline constexpr uint32_t stateBit(State s) noexcept { return 1u << static_cast<unsigned>(s); }
 
+    // UI-COMPONENTS: a transition of an element's paint properties (ui/Transition.h).
+    struct TransitionRec
+    {
+        Style    from{}, to{}, shown{};              // computed styles: where it started, its target, what it shows
+        PropSet  props{};                            // what is interpolated
+        PropSet  ownMask{};                          // the properties the element's own cascade set (the target's)
+        double   elapsed = 0.0;
+        float    seconds = 0.0f, delay = 0.0f;
+        Easing   easing = Easing::ease;
+        bool     running = false;
+    };
+
     struct Retained
     {
         float    scrollX = 0.0f, scrollY = 0.0f;
         Rect     bounds{};
         uint32_t seen = 0;                           // the generation that last saw it
+        // UI-COMPONENTS
+        std::unique_ptr<TransitionRec> trans;
+        float    reportedX = 0.0f, reportedY = 0.0f; // the scroll offset onScroll last reported
+        int64_t  animStep = -1;                      // animate(period): the step last painted
+    };
+
+    // UI-COMPONENTS: an overlay of the current build (BuildContext::overlay).
+    struct OverlayRec
+    {
+        Element        el;
+        OverlayOptions opt;
+        uint64_t       anchorIdent = 0;              // an element's identity (the tooltip's anchor), else opt's
+        uint32_t       node = 0xFFFFFFFFu;           // its root node
+        Point          offset{};                     // added to its layout boxes (placement)
+        bool           tooltip = false;
+    };
+
+    // UI-COMPONENTS: BuildContext::tween / spring.
+    struct TweenRec
+    {
+        float    value = 0.0f, from = 0.0f, to = 0.0f, vel = 0.0f;
+        float    seconds = 0.0f, k = 0.0f, c = 0.0f;
+        double   elapsed = 0.0;
+        Easing   easing = Easing::easeInOut;
+        bool     running = false, spring = false;
+        uint32_t used = 0;                           // the generation that last asked for it
     };
 
     struct UserState
@@ -60,6 +99,8 @@ namespace funkgui::ui
         Style    computed{};
         NodeId   lay = kNoNode;
         bool     displayed = false;
+        bool     fresh = false;                      // UI-COMPONENTS: its identity is new in this build
+        uint16_t layer = 0;                          // UI-COMPONENTS: 0 the tree, k + 1 overlays[k]
         bool     blockLike = false;                  // no layer set its display or flex-direction
         Rect     border{}, padding{}, content{};    // view px, before any scrolling
         Size     scrollSize{};
@@ -211,6 +252,22 @@ namespace funkgui::ui
         float    drawnDpi = 0.0f;                    // what the last draw() saw
         bool     animating = false;                  // an animated image in the tree is playing
 
+        // UI-COMPONENTS: time, overlays, transitions, tweens, tooltips, scroll events, animate()d elements
+        double   time = 0.0;
+        std::vector<OverlayRec> overlays, pendingOverlays;
+        LayoutTree overlayLayout;
+        uint32_t mainCount = 0;                      // nodes [0, mainCount) are the tree, the rest overlays
+        bool     transitioning = false;              // a transition runs
+        std::unordered_map<uint64_t, TweenRec> tweens;
+        bool     tweening = false;
+        std::vector<uint32_t> animNodes, scrollWatch;
+        bool     animFull = false;                   // an animate(0) element is displayed
+        uint64_t tipIdent = 0;                       // the hovered element whose tooltip is pending or shown
+        double   tipElapsed = 0.0;
+        bool     tipShown = false, tipSuppressed = false;
+        std::string tipText;
+        std::unordered_map<uint64_t, uint64_t> trapSaved;   // a focus-trapping overlay's identity -> the focus before
+
         // flags
         bool     attached = false;
         bool     dirtyBuild = true, dirtyStyle = false;
@@ -252,6 +309,15 @@ namespace funkgui::ui
         void     refresh();                          // end of an event or tick: rebuild / restyle as needed
         void     runCommands();
         void     updateA11y();
+        Style    transitionOf(Node& n, const Style& s, const PropSet& ownMask, bool afterBuild);
+        void     advance(float dt);                  // transitions, tweens, tooltip, animate()d elements
+        void     checkScroll();
+        void     trapFocus();
+        int      topOverlay(bool (*pred)(const OverlayOptions&)) const;   // the topmost overlay matching, or -1
+        bool     inOverlayAnchor(const OverlayRec& r, uint32_t n) const;
+        Point    placeOverlay(const OverlayRec& r, const Rect& laidOut) const;   // the offset that places it
+        void     hideTip();                          // a press, a key, the wheel: hidden until the hover moves on
+        void     dismissOutside(uint32_t target);    // a press at target: light-dismiss the overlays it is outside of
         void     mergeTokens();
         const Style& layerStyle(int layer, const detail::SheetState& st, uint32_t rule);
         uint32_t nodeById(std::string_view id) const;
@@ -298,8 +364,8 @@ namespace funkgui::ui
     void paintShadow(Canvas& c, const Rect& r, const BoxShadow& s, const Corners<float>& radii, float opacity);
     Col  faded(Col c, float opacity) noexcept;
 
-    // Every font metric the UI layer reads, in px for the style's size (and, once TextStyle names a font, its font):
-    // the one place to re-point when text::metrics() arrives. Today FontService's atlas scaled by px / kBasePx.
+    // Every font metric the UI layer reads, in px for the style's size and font: the bundled face from FontService's
+    // atlas scaled by px / kBasePx (as before), a loaded face from text::metrics().
     struct FontMetrics
     {
         float ascent = 0.0f, descent = 0.0f, lineHeight = 0.0f, capHeight = 0.0f;
@@ -307,4 +373,9 @@ namespace funkgui::ui
     };
     FontMetrics fontMetrics(const TextStyle& ts) noexcept;
     const FontAtlasSdf& textAtlas() noexcept;        // the atlas text::width and text::fitEllipsis measure with
+
+    // UI-COMPONENTS (src/ui/ComponentStyles.cpp): the components' default rules in StyleSheet::defaults(), once per
+    // process (again after a clear()); every View's constructor calls it. And the tooltip's element.
+    void registerComponentStyles();
+    Element tooltipElement(const std::string& text);
 }

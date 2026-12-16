@@ -32,8 +32,10 @@
 //   defers to width/height; inset auto is "not set". aspectRatio is width / height of the border box; 0 is none.
 // - borderColor is per side (one setter sets all four); its default is transparent (CSS's is currentColor). Border
 //   widths are px only. Radii are px per corner; roundedFull() is 9999 px (a painter clamps to half the short side).
-// - fontSize is FunkGui's TextStyle::px (13 by default, the type scale's body; CSS's is 16 and its own unit); fontWeight
-//   is TextStyle::weight, an SDF threshold shift (0 regular; bold() sets kBoldWeight); fontId 0 is the bundled face.
+// - fontSize is FunkGui's TextStyle::px for the bundled face (13 by default, the type scale's body; CSS's is 16 and its
+//   own unit) and the em (CSS's meaning) for a loaded face (textStyle()); fontWeight is TextStyle::weight, an SDF
+//   threshold shift (0 regular; bold() sets kBoldWeight); fontId 0 is the bundled face, any other a face of
+//   text/Fonts.h (TextStyle::font). A View's default face is its `font` token (ui/View.h).
 //   lineHeight is a Length: auto is "normal" (the font's own), px is absolute, a percentage is of fontSize (so the
 //   setter lineHeight(1.25f), a unitless multiplier as CSS's, stores pct(125)). textAlign uses funkgui::Align.
 // - Inherited (CSS's list): color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace,
@@ -43,12 +45,17 @@
 //   outlineWidth px in outlineColor, following the corner radii (each grown by the offset); width 0 (the default) is
 //   none. It takes no space and is paint-only. ui::View draws its default keyboard-focus indication with it (a
 //   `:focus-visible` rule below every sheet), so outlineNone() in any rule or refinement removes that.
+// - translate (UI-COMPONENTS addition, CSS's `translate`): moves the element's box and its whole subtree by (x, y)
+//   logical px when painted and hit-tested, after layout; it takes no space (paint-only), as CSS's transforms.
+// - transition (UI-COMPONENTS addition; the field `motion`, as the setter is transition()): the TransitionSpec of
+//   ui/Transition.h that paint changes of this element animate with; not inherited, paint-only. Style::transitions(P) lists what is interpolated.
 
 #include <funkgui/canvas/Gradient.h>
 #include <funkgui/core/Col.h>
 #include <funkgui/panel/Input.h>
 #include <funkgui/text/TextStyle.h>
 #include <funkgui/ui/Length.h>
+#include <funkgui/ui/Transition.h>
 
 #include <cstdint>
 
@@ -125,6 +132,7 @@ namespace funkgui::ui
         float         outlineWidth = 0.0f;                     // px; 0: no outline
         float         outlineOffset = 0.0f;                    // px outside the border box (negative: inside)
         Col           outlineColor{ 0, 0, 0, 0 };
+        float         translateX = 0.0f, translateY = 0.0f;   // px, paint-only (UI-COMPONENTS)
     };
 
     struct TextProps
@@ -159,6 +167,7 @@ namespace funkgui::ui
         outlineWidth, outlineOffset, outlineColor,
         color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace, textOverflow,
         tabularNums,
+        translateX, translateY, transition,          // UI-COMPONENTS: paint-only, not inherited
         count
     };
 
@@ -391,6 +400,16 @@ namespace funkgui::ui
         D& outline(float wv, Col c)       { outlineWidth(wv); return outlineColor(c); }
         D& outline(float wv, Col c, float offset) { outline(wv, c); return outlineOffset(offset); }
         D& outlineNone()                  { return outlineWidth(0.0f); }
+        D& translateX(float v)            { return set(Prop::translateX, vis().translateX, v); }
+        D& translateY(float v)            { return set(Prop::translateY, vis().translateY, v); }
+        D& translate(float x, float y)    { translateX(x); return translateY(y); }
+
+        // transitions (ui/Transition.h): paint changes of this element animate over `seconds` after `delay`
+        D& transition(float seconds, Easing e = Easing::ease, float delay = 0.0f)
+        {
+            return set(Prop::transition, st().motion, TransitionSpec{ seconds, delay, e });
+        }
+        D& transitionNone()               { return set(Prop::transition, st().motion, TransitionSpec{}); }
 
         // text (inherited, but textOverflow)
         D& textColor(Col c)               { return set(Prop::color, txt().color, c); }
@@ -437,6 +456,7 @@ namespace funkgui::ui
         VisualProps visual{};
         TextProps   text{};
         PropSet     setMask{};
+        TransitionSpec motion{};                                // UI-COMPONENTS: the transition (Prop::transition)
 
         Style& styleRef() noexcept { return *this; }
         const Style& styleRef() const noexcept { return *this; }
@@ -454,6 +474,8 @@ namespace funkgui::ui
 
         static bool inherits(Prop p) noexcept;
         static bool affectsLayout(Prop p) noexcept;
+        // Interpolated by a transition (ui/Transition.h): the interpolable paint properties.
+        static bool transitions(Prop p) noexcept;
 
         // Value comparisons (the set masks are ignored).
         bool equals(Prop p, const Style& o) const noexcept;
@@ -462,16 +484,13 @@ namespace funkgui::ui
         Change changes(const Style& o) const noexcept;          // layout if any layout property differs, else paint if
                                                                 // any property differs, else none
 
-        // The text properties as the recorder's TextStyle (px, tracking, weight, tabular).
-        TextStyle textStyle() const noexcept
-        {
-            TextStyle t;
-            t.px = text.fontSize;
-            t.tracking = text.letterSpacing;
-            t.weight = text.fontWeight;
-            t.tabular = text.tabularNums;
-            return t;
-        }
+        // The text properties as the recorder's TextStyle (px, tracking, weight, tabular, font). fontSize means:
+        // - font 0 (the bundled face): TextStyle::px, ascent + descent, as before (13 is the type scale's body);
+        // - a loaded face (text/Fonts.h): CSS's font-size, the em, so 16 is the em of a 16 px CSS font: px becomes
+        //   fontSize * fontSize / text::metrics({fontSize, …, font}).em (about 1.21 × fontSize for Inter). A face that
+        //   is not loaded keeps px = fontSize.
+        // Every measurement and every paint of the UI layer goes through this, so they agree.
+        TextStyle textStyle() const noexcept;
 
         // The line height in px; `normalPx` stands for auto ("normal": the font's own, which only the text layer knows).
         float usedLineHeight(float normalPx) const noexcept { return text.lineHeight.resolve(text.fontSize, normalPx); }
@@ -488,4 +507,8 @@ namespace funkgui::ui
     //   shapes) is discrete and switches to b's value at t >= 0.5, as CSS's discrete animation.
     // The result's set mask is the union of a's and b's.
     Style lerp(const Style& a, const Style& b, float t) noexcept;
+
+    // A transition's frame (UI-COMPONENTS): `to`, with each property in `props` that Style::transitions() names taken
+    // from lerp(from, to, t). Everything else (layout, discrete paint properties, the rest) is `to`'s at once.
+    Style transitionLerp(const Style& from, const Style& to, float t, const PropSet& props) noexcept;
 }

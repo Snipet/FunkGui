@@ -21,14 +21,25 @@ namespace funkgui::ui
 
     FontMetrics fontMetrics(const TextStyle& ts) noexcept
     {
-        const FontAtlasSdf& a = textAtlas();
-        const float k = ts.px / FontAtlasSdf::kBasePx;
         FontMetrics m;
-        m.ascent = a.ascent() * k;
-        m.descent = a.descent() * k;
-        m.lineHeight = a.lineHeight() * k;
-        m.capHeight = a.capHeight() * k;
-        m.space = a.spaceAdvance() * k;
+        if (ts.font == 0)
+        {
+            // the bundled face, as it always was measured (bit for bit)
+            const FontAtlasSdf& a = textAtlas();
+            const float k = ts.px / FontAtlasSdf::kBasePx;
+            m.ascent = a.ascent() * k;
+            m.descent = a.descent() * k;
+            m.lineHeight = a.lineHeight() * k;
+            m.capHeight = a.capHeight() * k;
+            m.space = a.spaceAdvance() * k;
+            return m;
+        }
+        const text::TextMetrics t = text::metrics(ts);   // a loaded face (text/Fonts.h)
+        m.ascent = t.ascent;
+        m.descent = t.descent;
+        m.lineHeight = t.lineHeight;
+        m.capHeight = t.capHeight;
+        m.space = text::width(textAtlas(), " ", ts);
         return m;
     }
 
@@ -392,6 +403,7 @@ namespace funkgui::ui
                         info.disabled = n.el->disabled;
                         info.checked = n.el->checked;
                         info.selected = n.el->selected;
+                        info.time = time;
                         n.el->paint(c, content, info);
                     }
                     break;
@@ -425,5 +437,8 @@ namespace funkgui::ui
         if (im.nodes.empty())
             return;
         im.paint(c, th, 0, c.clipDepth());
+        for (const OverlayRec& o : im.overlays)      // the overlay layer, in call order
+            if (o.node < im.nodes.size())
+                im.paint(c, th, o.node, c.clipDepth());
     }
 }

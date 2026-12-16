@@ -4,6 +4,7 @@
 #include "ViewImpl.h"
 
 #include <funkgui/canvas/Images.h>
+#include <funkgui/core/Ease.h>
 #include <funkgui/media/Picture.h>
 #include <funkgui/media/Svg.h>
 #include <funkgui/text/FontService.h>
@@ -34,6 +35,7 @@ namespace funkgui::ui
         : self(v), opt(o), w(o.width > 0 ? o.width : 1), h(o.height > 0 ? o.height : 1), cx(v)
     {
         builtin.rule("*:focus-visible", [](Style& s, const Tokens& t) { s.outline(2.0f, t.color("focus"), 2.0f); });
+        registerComponentStyles();
     }
 
     View::Impl::~Impl()
@@ -104,15 +106,44 @@ namespace funkgui::ui
         dirtyStyle = false;
         ++generation;
         ++stats.builds;
+        if (tipShown)                                // the tooltip's text as its element has it now
+            if (const uint32_t k = nodeByIdent(tipIdent); k != kNone)
+                tipText = nodes[k].el->tooltip;
+        pendingOverlays.clear();
         inBuild = true;
         Element fresh = self.build(cx);
         inBuild = false;
         dirtyBuild = false;                          // an invalidate() inside build() asks for nothing more
+        if (tipShown)
+        {
+            OverlayRec r;
+            r.el = tooltipElement(tipText);
+            r.opt.placement = Placement::below;
+            r.opt.align = PlaceAlign::centre;
+            r.opt.gap = 6.0f;
+            r.anchorIdent = tipIdent;
+            r.tooltip = true;
+            pendingOverlays.push_back(std::move(r));
+        }
 
         Element old = std::move(root);               // the old tree lives until the end of this function
+        std::vector<OverlayRec> oldOverlays = std::move(overlays);
         root = std::move(fresh);
+        overlays = std::move(pendingOverlays);
+        pendingOverlays.clear();
         flatten();
         stats.nodes = static_cast<uint32_t>(nodes.size());
+        for (auto it = tweens.begin(); it != tweens.end();)
+            it = it->second.used != generation ? tweens.erase(it) : std::next(it);
+        if (tipIdent != 0 && nodeByIdent(tipIdent) == kNone)
+        {
+            tipIdent = 0;
+            if (tipShown)
+            {
+                tipShown = false;
+                dirtyBuild = true;                   // again, without the tooltip of an element that went
+            }
+        }
 
         for (auto it = retained.begin(); it != retained.end();)
             it = it->second.seen != generation ? retained.erase(it) : std::next(it);
@@ -142,7 +173,11 @@ namespace funkgui::ui
         restyle(true);
         relayout();
         runCommands();
+        trapFocus();
         updateA11y();
+        animFull = false;
+        for (uint32_t i : animNodes)
+            animFull = animFull || (nodes[i].visible() && !(nodes[i].el->animPeriod > 0.0f));
         paintDirty = true;
     }
 
@@ -153,6 +188,10 @@ namespace funkgui::ui
         byIdent.clear(expect);
         byId.clear(expect);
         hasSvg = false;
+        animNodes.clear();
+        scrollWatch.clear();
+        uint64_t rootSeed = 0x726f6f74ull;
+        uint16_t layerNow = 0;
 
         struct Frame
         {
@@ -174,7 +213,8 @@ namespace funkgui::ui
             n.index = index;
             n.idHash = n.el->idHash;
 
-            const uint64_t parentIdent = parent == kNone ? 0x726f6f74ull : nodes[parent].ident;
+            n.layer = layerNow;
+            const uint64_t parentIdent = parent == kNone ? rootSeed : nodes[parent].ident;
             uint64_t ident;
             if (n.el->idHash != 0)
                 ident = detail::mix(0x69642d6e616d65ull, n.el->idHash);
@@ -190,8 +230,13 @@ namespace funkgui::ui
             if (nodes[i].el->kind == ElementKind::svg)
                 hasSvg = true;
             Retained& r = retained[ident];
+            nodes[i].fresh = r.seen == 0;
             r.seen = generation;
             nodes[i].ret = &r;
+            if (nodes[i].el->animates)
+                animNodes.push_back(i);
+            if (nodes[i].el->hasHandlers && nodes[i].el->handlers && nodes[i].el->handlers->has(Element::Slot::scroll))
+                scrollWatch.push_back(i);
 
             if (nodes[i].el->kind != ElementKind::div)
                 return i;                            // leaves: children are ignored
@@ -215,6 +260,13 @@ namespace funkgui::ui
             return i;
         };
         add(add, root.data(), kNone, 0, 0);
+        mainCount = static_cast<uint32_t>(nodes.size());
+        for (size_t k = 0; k < overlays.size(); ++k)
+        {
+            rootSeed = detail::mix(0x6f7665726c6179ull, static_cast<uint64_t>(k));
+            layerNow = static_cast<uint16_t>(k + 1);
+            overlays[k].node = add(add, overlays[k].el.data(), kNone, 0, 0);
+        }
     }
 
     // ---- tokens and the cascade -------------------------------------------------------------------------------
@@ -304,6 +356,8 @@ namespace funkgui::ui
 
         Style base;
         base.text.color = theme_.ink100;
+        base.text.fontId = static_cast<uint16_t>(merged.number("font", 0.0f));   // the View's default face
+        transitioning = false;
 
         const detail::SheetState* layers[4] = { &builtin.state(), &StyleSheet::defaults().state(),
                                                 &StyleSheet::global().state(), &sheet.state() };
@@ -357,7 +411,10 @@ namespace funkgui::ui
             // flex-shrink (so a scrolling list of fixed rows overflows, as CSS's block layout would).
             if (n.parent != kNone && nodes[n.parent].blockLike && !s.has(Prop::flexShrink))
                 s.layout.flexShrink = 0.0f;
+            const PropSet ownMask = s.setMask;
             s.inheritFrom(n.parent == kNone ? base : nodes[n.parent].computed);
+            if (s.motion.active() || n.ret->trans || (afterBuild && n.fresh && n.el->hasEnter))
+                s = transitionOf(n, s, ownMask, afterBuild);
             if (!layoutChanged && !n.computed.layoutEquals(s))
                 layoutChanged = true;
             n.computed = s;
@@ -446,19 +503,41 @@ namespace funkgui::ui
     {
         ++stats.layouts;
         layout.clear();
-        layout.reserve(nodes.size());
+        layout.reserve(mainCount);
         words.clear();
+        NodeId overlayRoot = kNoNode;
+        if (mainCount < nodes.size())
+        {
+            overlayLayout.clear();
+            LayoutProps rp;
+            rp.width = static_cast<float>(w);
+            rp.height = static_cast<float>(h);
+            overlayRoot = overlayLayout.add(kNoNode, rp);
+        }
         for (Node& n : nodes)
         {
-            n.lay = layout.add(n.parent == kNone ? kNoNode : nodes[n.parent].lay, n.computed);
+            LayoutTree& lt = n.layer == 0 ? layout : overlayLayout;
+            if (n.layer != 0 && n.parent == kNone)
+            {
+                // an overlay: absolutely positioned in the view; with a placement, laid out at (0, 0) and placed later
+                LayoutProps lp = n.computed.layout;
+                lp.position = Position::absolute;
+                if (overlays[n.layer - 1u].opt.placement != Placement::none)
+                    lp.inset = { Length(0.0f), auto_(), auto_(), Length(0.0f) };
+                n.lay = lt.add(overlayRoot, lp);
+            }
+            else
+                n.lay = lt.add(n.parent == kNone ? kNoNode : nodes[n.parent].lay, n.computed);
             const ElementKind k = n.el->kind;
             if (k == ElementKind::text)
                 prepareText(n);
             if (k != ElementKind::div || n.el->measure || n.el->hasIntrinsic)
                 if (n.childCount == 0)
-                    layout.setMeasure(n.lay, &Impl::measureNode, &n);
+                    lt.setMeasure(n.lay, &Impl::measureNode, &n);
         }
         layout.compute(static_cast<float>(w), static_cast<float>(h), opt.layoutGrid);
+        if (overlayRoot != kNoNode)
+            overlayLayout.compute(static_cast<float>(w), static_cast<float>(h), opt.layoutGrid);
         place();
     }
 
@@ -468,18 +547,26 @@ namespace funkgui::ui
         for (uint32_t i = 0; i < nodes.size(); ++i)
         {
             Node& n = nodes[i];
-            const LayoutBox& b = layout.box(n.lay);
+            const LayoutBox& b = (n.layer == 0 ? layout : overlayLayout).box(n.lay);
             n.displayed = b.displayed;
-            n.border = b.absRect;
-            n.padding = { b.absRect.x + b.paddingRect.x, b.absRect.y + b.paddingRect.y, b.paddingRect.w,
-                          b.paddingRect.h };
-            n.content = { b.absRect.x + b.contentRect.x, b.absRect.y + b.contentRect.y, b.contentRect.w,
-                          b.contentRect.h };
+            Rect abs = b.absRect;
+            if (n.layer != 0)
+            {
+                OverlayRec& ov = overlays[n.layer - 1u];
+                if (n.parent == kNone)
+                    ov.offset = placeOverlay(ov, abs);
+                abs.x += ov.offset.x;
+                abs.y += ov.offset.y;
+            }
+            n.border = abs;
+            n.padding = { abs.x + b.paddingRect.x, abs.y + b.paddingRect.y, b.paddingRect.w, b.paddingRect.h };
+            n.content = { abs.x + b.contentRect.x, abs.y + b.contentRect.y, b.contentRect.w, b.contentRect.h };
             n.scrollSize = b.scrollSize;
             clampScroll(n);
+            const float tx = n.computed.visual.translateX, ty = n.computed.visual.translateY;
             if (n.parent == kNone)
             {
-                n.shift = { 0.0f, 0.0f };
+                n.shift = { -tx, -ty };
                 n.opacity = clampf(n.computed.visual.opacity, 0.0f, 1.0f);
                 n.clipDepth = 0;
                 n.clipped = false;
@@ -488,7 +575,7 @@ namespace funkgui::ui
             else
             {
                 const Node& p = nodes[n.parent];
-                n.shift = { p.shift.x + p.ret->scrollX, p.shift.y + p.ret->scrollY };
+                n.shift = { p.shift.x + p.ret->scrollX - tx, p.shift.y + p.ret->scrollY - ty };
                 n.opacity = p.opacity * clampf(n.computed.visual.opacity, 0.0f, 1.0f);
                 n.clipDepth = p.clipDepth;
                 n.clipped = p.clipped;
@@ -561,6 +648,7 @@ namespace funkgui::ui
         // A rebuild may run commands (a focus) whose handlers ask for another: a few rounds at most.
         for (int round = 0; round < 4; ++round)
         {
+            checkScroll();
             if (handlerRan)
             {
                 handlerRan = false;
@@ -823,6 +911,8 @@ namespace funkgui::ui
     const ViewOptions& View::options() const noexcept { return impl_->opt; }
     const ViewStats& View::stats() const noexcept { return impl_->stats; }
 
+    double View::time() const noexcept { return impl_->time; }
+
     const Tokens& View::tokens() const
     {
         impl_->mergeTokens();
@@ -877,6 +967,7 @@ namespace funkgui::ui
                 im.place();
         }
         im.tickMedia(dt);
+        im.advance(dt);
         im.inTick = true;
         ++im.dispatchDepth;                          // update() may call invalidate(): one rebuild after it
         update(dt);
@@ -885,7 +976,11 @@ namespace funkgui::ui
         im.refresh();
     }
 
-    bool View::wantsFullRate() const { return impl_->frameRequested || impl_->animating; }
+    bool View::wantsFullRate() const
+    {
+        const auto& im = *impl_;
+        return im.frameRequested || im.animating || im.transitioning || im.tweening || im.animFull;
+    }
     bool View::needsDraw() const { return impl_->paintDirty || impl_->frameRequested; }
 
     bool View::resizable() const { return impl_->opt.resizable; }

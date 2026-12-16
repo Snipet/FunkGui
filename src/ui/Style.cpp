@@ -1,5 +1,6 @@
 // ui::Style: refine, inheritance, comparison and interpolation (include/funkgui/ui/Style.h).
 
+#include <funkgui/text/TextFit.h>
 #include <funkgui/ui/Style.h>
 
 #include <bit>
@@ -38,7 +39,8 @@ namespace funkgui::ui
         X(outlineColor, visual.outlineColor)                                                                        \
         X(color, text.color) X(fontSize, text.fontSize) X(fontWeight, text.fontWeight) X(fontId, text.fontId)        \
         X(letterSpacing, text.letterSpacing) X(lineHeight, text.lineHeight) X(textAlign, text.textAlign)             \
-        X(whiteSpace, text.whiteSpace) X(textOverflow, text.textOverflow) X(tabularNums, text.tabularNums)
+        X(whiteSpace, text.whiteSpace) X(textOverflow, text.textOverflow) X(tabularNums, text.tabularNums)         \
+        X(translateX, visual.translateX) X(translateY, visual.translateY) X(transition, motion)
 
         template <class T>
         bool same(const T& a, const T& b) noexcept { return a == b; }
@@ -266,6 +268,8 @@ namespace funkgui::ui
         V.outlineOffset = mixf(va.outlineOffset, vb.outlineOffset, t);
         V.outlineColor = mixCol(va.outlineColor, vb.outlineColor, t);
         V.opacity = mixf(va.opacity, vb.opacity, t);
+        V.translateX = mixf(va.translateX, vb.translateX, t);
+        V.translateY = mixf(va.translateY, vb.translateY, t);
         {
             const Gradient &ga = va.backgroundGradient, &gb = vb.backgroundGradient;
             if (ga.kind == gb.kind && ga.count == gb.count && ga.spread == gb.spread && !ga.isNone())
@@ -304,6 +308,53 @@ namespace funkgui::ui
         X.fontWeight = mixf(a.text.fontWeight, b.text.fontWeight, t);
         X.letterSpacing = mixf(a.text.letterSpacing, b.text.letterSpacing, t);
         X.lineHeight = mixLen(a.text.lineHeight, b.text.lineHeight, t);
+        return r;
+    }
+
+    TextStyle Style::textStyle() const noexcept
+    {
+        TextStyle t;
+        t.px = text.fontSize;
+        t.tracking = text.letterSpacing;
+        t.weight = text.fontWeight;
+        t.tabular = text.tabularNums;
+        t.font = text.fontId;
+        if (t.font != 0)
+        {
+            const float em = text::metrics(t).em;      // at px = fontSize
+            if (em > 0.0f)
+                t.px = text.fontSize * text.fontSize / em;
+        }
+        return t;
+    }
+
+    bool Style::transitions(Prop p) noexcept
+    {
+        switch (p)
+        {
+            case Prop::borderTopColor: case Prop::borderRightColor: case Prop::borderBottomColor:
+            case Prop::borderLeftColor: case Prop::borderTopLeftRadius: case Prop::borderTopRightRadius:
+            case Prop::borderBottomRightRadius: case Prop::borderBottomLeftRadius: case Prop::background:
+            case Prop::backgroundGradient: case Prop::opacity: case Prop::boxShadow: case Prop::outlineWidth:
+            case Prop::outlineOffset: case Prop::outlineColor: case Prop::color: case Prop::translateX:
+            case Prop::translateY:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    Style transitionLerp(const Style& from, const Style& to, float t, const PropSet& props) noexcept
+    {
+        Style r = to;
+        if (props.empty())
+            return r;
+        const Style l = lerp(from, to, t);
+        forEach(props, [&](Prop p)
+        {
+            if (Style::transitions(p))
+                copyProp(r, l, p);
+        });
         return r;
     }
 
