@@ -25,7 +25,8 @@ funkgui_example_canvas --hidden --frames 60 --shot canvas.png   # 60 frames on a
 
 `examples/common/ExampleApp.h` is that command line: `examples::App` is `funkgui::desktop::App` with `--frames`,
 `--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;`; nothing else
-changes. To use FunkGui from your own project's CMake, see the main README's ["Windows"](../README.md#windows).
+changes. To use FunkGui from your own project's CMake, see the main README's ["A first
+application"](../README.md#a-first-application) and ["Using FunkGui from CMake"](../README.md#using-funkgui-from-cmake).
 
 ### Download a build
 
