@@ -1,0 +1,123 @@
+#pragma once
+
+// Private: what an Element holds (include/funkgui/ui/Element.h), read by the View (src/ui/View*.cpp). Pooled per
+// thread: a destroyed Element's storage is cleared (capacity kept) and reused by the next one made on that thread.
+
+#include <funkgui/ui/Element.h>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace funkgui::ui::detail
+{
+    // FNV-1a 64 of a name (types, ids, classes, string keys). 0 is never returned (0 means "none").
+    inline uint64_t nameHash(std::string_view s) noexcept
+    {
+        uint64_t h = 1469598103934665603ull;
+        for (char c : s)
+        {
+            h ^= static_cast<uint8_t>(c);
+            h *= 1099511628211ull;
+        }
+        return h == 0 ? 1 : h;
+    }
+
+    inline uint64_t mix(uint64_t a, uint64_t b) noexcept
+    {
+        uint64_t h = a ^ (b + 0x9e3779b97f4a7c15ull + (a << 6) + (a >> 2));
+        h ^= h >> 33;
+        h *= 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+        return h == 0 ? 1 : h;
+    }
+
+    struct Handlers
+    {
+        std::function<void(const ClickEvent&)>      click;
+        std::function<void(const MouseEvent&)>      mouse[8];      // Slot::doubleClick .. mouseLeave
+        std::function<void(const MouseWheelEvent&)> wheel;
+        std::function<void(const KeyboardEvent&)>   keyDown, keyUp;
+        std::function<void(const CompositionEvent&)> composition;
+        std::function<void(const TextInputEvent&)>  textInput;
+        std::function<void(const FocusEvent&)>      focus, blur;
+        std::function<void(const DragEvent&)>       drag[3];       // start, drag, end
+        std::function<void(const DropEvent&)>       files;
+        A11yActionFn                                a11y;
+        uint32_t                                    mask = 0;      // 1 << Slot for each handler set
+
+        bool has(Element::Slot s) const noexcept { return (mask >> static_cast<unsigned>(s)) & 1u; }
+        void clear() noexcept
+        {
+            click = nullptr;
+            for (auto& m : mouse) m = nullptr;
+            wheel = nullptr;
+            keyDown = nullptr;
+            keyUp = nullptr;
+            composition = nullptr;
+            textInput = nullptr;
+            focus = nullptr;
+            blur = nullptr;
+            for (auto& d : drag) d = nullptr;
+            files = nullptr;
+            a11y = nullptr;
+            mask = 0;
+        }
+    };
+
+    struct Refinement
+    {
+        State state;
+        Style style;
+    };
+
+    struct ElementData
+    {
+        ElementKind kind = ElementKind::div;
+        Style       style{};
+        uint64_t    typeHash = 0;                   // 0: the kind's own name
+        uint64_t    idHash = 0;                     // 0: no id
+        uint64_t    keyHash = 0;                    // 0: no key
+        std::string typeName;                       // empty: the kind's own name
+        std::string idName;
+        std::vector<uint64_t> classes;              // hashes, in the order given (duplicates kept)
+        std::string classText;                      // the names, space-separated (reading back)
+        std::vector<Element> children;
+        std::vector<Refinement> refinements;
+        std::unique_ptr<Handlers> handlers;         // kept across reuse once allocated
+        bool        hasHandlers = false;            // handlers holds something this time round
+        bool        disabled = false, checked = false, checkedSet = false, selected = false;
+        bool        focusable = false;
+        bool        textInput = false, hasCaret = false;
+        Rect        caret{};
+        int         tabIndex = 0;
+        bool        hasRole = false;
+        A11yRole    role = A11yRole::staticText;
+        std::string label, a11yValue;
+        bool        hasRange = false;
+        double      v = 0.0, lo = 0.0, hi = 1.0, step = 0.0;
+        // content
+        std::string text;
+        uint32_t    imageId = 0;
+        media::AnimatedPicture* anim = nullptr;
+        media::SvgPicture*      svg = nullptr;
+        ObjectFit   fit = ObjectFit::fill;
+        PaintFn     paint;
+        MeasureFunc measure;
+        bool        hasIntrinsic = false;
+        float       intrinsicW = 0.0f, intrinsicH = 0.0f;
+
+        void reset() noexcept;                      // back to a fresh div, capacity kept
+        void copyFrom(const ElementData& o);        // deep
+        Handlers& h();
+    };
+
+    ElementData* acquire();                         // from the pool (or new)
+    void release(ElementData*) noexcept;            // cleared and back to the pool
+
+    const char* kindName(ElementKind k) noexcept;
+    uint64_t kindHash(ElementKind k) noexcept;
+    inline uint64_t typeHashOf(const ElementData& d) noexcept { return d.typeHash != 0 ? d.typeHash : kindHash(d.kind); }
+}

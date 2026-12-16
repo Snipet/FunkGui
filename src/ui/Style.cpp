@@ -34,6 +34,8 @@ namespace funkgui::ui
         X(background, visual.background) X(backgroundGradient, visual.backgroundGradient)                          \
         X(opacity, visual.opacity) X(zIndex, visual.zIndex) X(cursor, visual.cursor)                                \
         X(pointerEvents, visual.pointerEvents) X(visibility, visual.visibility)                                     \
+        X(outlineWidth, visual.outlineWidth) X(outlineOffset, visual.outlineOffset)                                 \
+        X(outlineColor, visual.outlineColor)                                                                        \
         X(color, text.color) X(fontSize, text.fontSize) X(fontWeight, text.fontWeight) X(fontId, text.fontId)        \
         X(letterSpacing, text.letterSpacing) X(lineHeight, text.lineHeight) X(textAlign, text.textAlign)             \
         X(whiteSpace, text.whiteSpace) X(textOverflow, text.textOverflow) X(tabularNums, text.tabularNums)
@@ -260,6 +262,9 @@ namespace funkgui::ui
                            mixf(va.borderRadius.bottomRight, vb.borderRadius.bottomRight, t),
                            mixf(va.borderRadius.bottomLeft, vb.borderRadius.bottomLeft, t) };
         V.background = mixCol(va.background, vb.background, t);
+        V.outlineWidth = mixf(va.outlineWidth, vb.outlineWidth, t);
+        V.outlineOffset = mixf(va.outlineOffset, vb.outlineOffset, t);
+        V.outlineColor = mixCol(va.outlineColor, vb.outlineColor, t);
         V.opacity = mixf(va.opacity, vb.opacity, t);
         {
             const Gradient &ga = va.backgroundGradient, &gb = vb.backgroundGradient;
