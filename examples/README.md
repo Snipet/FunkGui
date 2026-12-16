@@ -96,6 +96,45 @@ picture below is the GPU's (Vulkan, Mesa's lavapipe).
 
 ![custom_shader](pictures/custom_shader.png)
 
+### styling
+
+The first of the `funkgui::ui` examples: a `ui::View` (a Panel whose picture is an element tree that `build()`
+returns) and CSS's vocabulary as C++ calls, with no markup and no style sheet. Sixteen cards, built with loops and
+small functions that return `Element`s: backgrounds (a colour and each kind of gradient), borders (uniform and per
+side), corner radii, box shadows at five elevations, opacity, padding and an auto margin, text (sizes, weight, colour,
+tracking, alignment, line height, wrapping, an ellipsis), widths in px and percent, overflow hidden and scrolling,
+a badge placed with `absolute()` and tiles stacked by `z()`, cursors, buttons with `hover`, `active` and `focusVisible`
+refinements, an `image()` with each `objectFit`, an `svg()` icon tinted by its text colour and a `canvas()` chart laid
+out with the rest. Look for `div()`, `text()`, `bg(Gradient)`, `shadow`/`addShadow`, `absolute().top().right()`,
+`hover(...)`, `focusable()` with `onClick`, `objectFit` and `canvas(...)`.
+
+![styling](pictures/styling.png)
+
+### flexbox
+
+A flexbox playground: chips (plain clickable elements) switch a container's `flexDirection`, `flexWrap`,
+`justifyContent`, `alignItems`, `gap` and its number of items, and give item 2 `grow`, a `basis`, a width with and
+without `shrink0()` or `selfEnd()`; the container's and the hovered item's rectangles are read back with `bounds()`.
+Below, the same engine makes an app shell (toolbar, sidebar, content, status bar), a wrapping grid of cards and a modal
+centred over a scrim (`absolute().inset(0)`). Resize the window: everything reflows, and the page scrolls when it no
+longer fits. Look for `flex()`, `flexWrap()`, `grow`/`basis`/`flex1()`, `spacer()`, `w(ui::pct(32))`, `maxW`,
+`onMouseEnter`, and `View::update`, `bounds` and `requestFrame` for the readout.
+
+![flexbox](pictures/flexbox.png)
+
+### stylesheet
+
+A settings screen that `build()` describes with class names, ids and types only, styled by a `StyleSheet` made in C++:
+type, `.class`, `#id`, compound, descendant and child selectors; `:hover`, `:active`, `:focus-visible`, `:disabled`,
+`:checked` (the switches), `:selected` (the output device), `:first-child` and `:nth-child(odd)` (the stripes);
+specificity and source order shown by the badges, and the cascade's layers (`StyleSheet::defaults()` < `global()` <
+the View's sheet < inline) by four chips. The chips at the top swap the token set (the window's theme, graphite, paper,
+or a palette of our own) with `setTokens`: the colour rules are functions of the tokens, so everything restyles and no
+rule is rebuilt. Look for `styleSheet().rule(...)`, `rule(selector, [](Style&, const Tokens&) {...})`, `Tokens::set`,
+`StyleSheet::setTokens`, `cls`, `type`, `selected` and `checked`.
+
+![stylesheet](pictures/stylesheet.png)
+
 ## Adding an example
 
 1. Write `examples/<name>/<name>.cpp` in the shape of the others: the comment, the Panel, then `main()` inside
