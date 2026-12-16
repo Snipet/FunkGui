@@ -34,6 +34,27 @@ namespace funkgui
                 && sameRect(a.uv, b.uv) && sameBits(a.radius, b.radius) && sameBits(a.opacity, b.opacity)
                 && sameRect(a.clip, b.clip) && a.clipped == b.clipped;
         }
+
+        // v0.29.0. The gradient by its fields' bits (Gradient's operator== compares floats by value).
+        bool sameGradient(const GradientDraw& a, const GradientDraw& b) noexcept
+        {
+            const Gradient& x = a.gradient;
+            const Gradient& y = b.gradient;
+            if (x.kind != y.kind || x.spread != y.spread || x.count != y.count || !sameBits(x.angle, y.angle)
+                || !sameBits(x.cx, y.cx) || !sameBits(x.cy, y.cy) || !sameBits(x.rx, y.rx) || !sameBits(x.ry, y.ry))
+                return false;
+            for (int i = 0; i < x.count && i < Gradient::kMaxStops; ++i)
+            {
+                const Gradient::Stop& s = x.stops[i];
+                const Gradient::Stop& t = y.stops[i];
+                if (!sameBits(s.at, t.at) || s.col.r != t.col.r || s.col.g != t.col.g || s.col.b != t.col.b
+                    || s.col.a != t.col.a)
+                    return false;
+            }
+            return a.at == b.at && a.shaderAt == b.shaderAt && a.imageAt == b.imageAt && sameRect(a.rect, b.rect)
+                && std::memcmp(a.radii, b.radii, sizeof a.radii) == 0 && sameBits(a.opacity, b.opacity)
+                && sameRect(a.clip, b.clip) && a.clipped == b.clipped;
+        }
     }
 
     bool sameDrawing(const PrimList& a, const PrimList& b) noexcept
@@ -48,7 +69,7 @@ namespace funkgui
             return false;
 
         if (a.prims.size() != b.prims.size() || a.shaders.size() != b.shaders.size()
-            || a.images.size() != b.images.size())
+            || a.images.size() != b.images.size() || a.gradients.size() != b.gradients.size())
             return false;
         if (!a.prims.empty() && std::memcmp(a.prims.data(), b.prims.data(), a.prims.size() * sizeof(Prim)) != 0)
             return false;
@@ -57,6 +78,9 @@ namespace funkgui
                 return false;
         for (std::size_t i = 0; i < a.images.size(); ++i)
             if (!sameImage(a.images[i], b.images[i]))
+                return false;
+        for (std::size_t i = 0; i < a.gradients.size(); ++i)
+            if (!sameGradient(a.gradients[i], b.gradients[i]))
                 return false;
         return true;
     }

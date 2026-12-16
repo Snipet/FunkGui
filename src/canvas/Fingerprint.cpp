@@ -218,6 +218,32 @@ namespace funkgui
             fp.maxY = std::max(fp.maxY, m.dst.bottom());
             countTag(fp.tagCounts, m.tag);
         }
+        // v0.29.0: the gradient draws, after the image draws (Fingerprint.h says what is hashed). None: nothing mixed.
+        for (const GradientDraw& d : list.gradients)
+        {
+            if (d.live)
+                ++fp.live;
+            if (d.live && opt.excludeLive)
+                continue;
+            const Gradient& g = d.gradient;
+            mix32(geometry, d.at);
+            mix32(geometry, d.shaderAt);
+            mix32(geometry, d.imageAt);
+            mix32(geometry, d.clipped ? 1u : 0u);
+            mix32(geometry, static_cast<uint32_t>(g.kind) | (static_cast<uint32_t>(g.spread) << 8)
+                                | (static_cast<uint32_t>(g.count) << 16));
+            const std::array<float, 17> v = { d.rect.x,   d.rect.y,   d.rect.w,   d.rect.h,   d.radii[0], d.radii[1],
+                                              d.radii[2], d.radii[3], g.angle,    g.cx,       g.cy,       g.rx,
+                                              g.ry,       d.clip.x,   d.clip.y,   d.clip.w,   d.clip.h };
+            for (const float x : v)
+                mix32(geometry, static_cast<uint32_t>(quantise(x, quantum)));
+            for (int i = 0; i < g.count && i < Gradient::kMaxStops; ++i)
+                mix32(geometry, static_cast<uint32_t>(quantise(g.stops[i].at, quantum)));
+            ++fp.gradients;
+            fp.maxX = std::max(fp.maxX, d.rect.right());
+            fp.maxY = std::max(fp.maxY, d.rect.bottom());
+            countTag(fp.tagCounts, d.tag);
+        }
         fp.geometry = geometry;
         fp.text = text;
         return fp;
@@ -241,6 +267,8 @@ namespace funkgui
             P.num(pre + ".shaders", fp.shaders, T::Tol::exact());
         if (fp.images != 0)                              // v0.20.0: only a frame with image draws has the row
             P.num(pre + ".images", fp.images, T::Tol::exact());
+        if (fp.gradients != 0)                           // v0.29.0: likewise
+            P.num(pre + ".gradients", fp.gradients, T::Tol::exact());
         for (const auto& [tag, count] : fp.tagCounts)
         {
             // Golden keys are lower case: SLOT_LABEL -> <prefix>.tag.slot_label; an unnamed tag by its number.

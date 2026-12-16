@@ -122,6 +122,11 @@ namespace funkgui
         std::size_t m = images.size();
         while (m > 0 && images[m - 1].at > clip.first)
             --m;
+        // v0.29.0: the gradient draws likewise.
+        std::vector<GradientDraw>& gradients = list_.gradients;
+        std::size_t g = gradients.size();
+        while (g > 0 && gradients[g - 1].at > clip.first)
+            --g;
 
         std::vector<Prim>& prims = list_.prims;
         std::size_t keep = clip.first;
@@ -131,6 +136,8 @@ namespace funkgui
                 shaders[s].at = static_cast<uint32_t>(keep);
             for (; m < images.size() && images[m].at <= i; ++m)
                 images[m].at = static_cast<uint32_t>(keep);
+            for (; g < gradients.size() && gradients[g].at <= i; ++g)
+                gradients[g].at = static_cast<uint32_t>(keep);
             Prim p = prims[i];
             const bool outside = !(p.x1 > cx0) || !(p.x0 < cx1) || !(p.y1 > cy0) || !(p.y0 < cy1);
             if (outside || clip.r.isEmpty())
@@ -161,6 +168,8 @@ namespace funkgui
             shaders[s].at = static_cast<uint32_t>(keep); // recorded after the clip's last primitive
         for (; m < images.size(); ++m)
             images[m].at = static_cast<uint32_t>(keep);
+        for (; g < gradients.size(); ++g)
+            gradients[g].at = static_cast<uint32_t>(keep);
         prims.resize(keep);                              // shrinking keeps the capacity
     }
 

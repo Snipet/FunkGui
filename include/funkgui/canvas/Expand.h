@@ -51,10 +51,10 @@ namespace funkgui
     // (v0.20.0) one image draw with the image program.
     struct DrawStep
     {
-        enum class Kind : uint8_t { prims, shader, image };
+        enum class Kind : uint8_t { prims, shader, image, gradient };   // v0.29.0: gradient
         Kind     kind = Kind::prims;
         uint32_t first = 0;                      // prims: the run's first primitive; shader: its index in list.shaders;
-                                                 // image: its index in list.images
+                                                 // image: its index in list.images; gradient: in list.gradients
         uint32_t count = 0;                      // prims: how many (>= 1); shader, image: 1
     };
 
@@ -65,6 +65,9 @@ namespace funkgui
     // i < its shaderAt and before the others). A draw whose `at` is past the end draws after every primitive; one whose
     // `at` is below an earlier draw's (out of order: Canvas never records that) draws right after that earlier one.
     // The dump and SoftRaster follow these steps too.
+    // v0.29.0: gradient draws join the same order: one comes after the shader and image draws recorded before it
+    // (shaders[0 .. shaderAt), images[0 .. imageAt)) and before the others; a list without them gives the steps it
+    // always gave.
     void drawSteps(const PrimList&, std::vector<DrawStep>& out);
 
     // A rectangle of physical pixels (BgfxSink's scissor): x, y from the top-left, w x h of them.
@@ -166,4 +169,42 @@ namespace funkgui
     // bit on Metal by fg.gpu.instancing). BgfxSink passes the 256 values to the shader as the uniform u_unorm8 (64
     // vec4): a table, so the value never depends on how a shader compiler divides.
     const float* unorm8Values() noexcept;
+
+    // ---- v0.29.0 additions: gradient draws (Canvas::gradient, PrimList::gradients) -------------------------------------
+    // The gradient program's half of the work as pure functions, shared by SoftRaster, BgfxSink and WebGlSink.
+
+    // The six vertices of one gradient draw's quad, as expandImage's over rect grown by kImageApron: d0 = (u, v, px, py)
+    // with px, py logical px from rect's top-left corner. The vertex shader is shaders/vs_custom.sc.
+    void expandGradient(const GradientDraw&, Vtx* out) noexcept;
+
+    // The pixels a gradient draw may write (imagePixels' rule: rect grown by kImageApron, ∩ the clip when clipped).
+    PixelRect gradientPixels(const GradientDraw&, const FrameInfo&, int physW, int physH) noexcept;
+
+    // What every sink evaluates a gradient draw with (shaders/fs_gradient.sc's uniforms, in its order), computed once
+    // here in double and rounded to float:
+    // - geom: linear (A, B, C, 0) with t = A px + B py + C; radial and diamond (Sx, Sy, Ox, Oy) with the point
+    //   q = (px Sx + Ox, py Sy + Oy) (t = |q|, or |q.x| + |q.y|); conic (centre x, centre y in px from rect's top-left,
+    //   the start in turns 0..1, 0);
+    // - params: (kind 1..4 as Gradient::Kind, spread 0..2 as Gradient::Spread, opacity, stop count 1..8);
+    // - range: (the first stop's position, the period last - first; 0 when the spread is pad or the period is below
+    //   1e-6: no tiling), 0, 0;
+    // - pos[i].x: stop i's position (the unused ones repeat the last); col[i]: its colour premultiplied, channels / 255
+    //   (the unused ones repeat the last);
+    // - radii: tl, tr, br, bl.
+    struct GradientShading
+    {
+        float rect[4] = {};
+        float radii[4] = {};
+        float geom[4] = {};
+        float params[4] = {};
+        float range[4] = {};
+        float pos[Gradient::kMaxStops][4] = {};
+        float col[Gradient::kMaxStops][4] = {};
+    };
+    GradientShading gradientShading(const GradientDraw&) noexcept;
+
+    // The conic angle every sink takes, in turns 0..1 clockwise from up, of the vector (x, y) (y down): a polynomial
+    // arctangent (Abramowitz and Stegun 4.4.49, within about 1e-6 radians in float), the expression fs_gradient.sc
+    // evaluates; 0 for (0, 0).
+    float gradientTurns(float x, float y) noexcept;
 }

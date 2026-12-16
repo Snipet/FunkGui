@@ -185,6 +185,72 @@ namespace funkgui
                      (c1.b * sa + c0.b * fa * (1.0f - sa)) * k, oA };
         }
 
+        // v0.29.0: shaders/fs_gradient.sc's main() at v_px = (px, py), line for line: straight colour and alpha.
+        Rgba shadeGradient(const GradientShading& g, float px, float py, float aa) noexcept
+        {
+            // The mask: rrect4's signed distance, the radius of the sample's quadrant, centre-relative.
+            const float bx = g.rect[2] * 0.5f, by = g.rect[3] * 0.5f;
+            const float lx = px - bx, ly = py - by;
+            const float rTop = lx > 0.0f ? g.radii[1] : g.radii[0];
+            const float rBot = lx > 0.0f ? g.radii[2] : g.radii[3];
+            const float r = std::min(ly > 0.0f ? rBot : rTop, std::min(bx, by));
+            const float qx = std::abs(lx) - bx + r, qy = std::abs(ly) - by + r;
+            const float mx = std::max(qx, 0.0f), my = std::max(qy, 0.0f);
+            const float d = std::sqrt(mx * mx + my * my) + std::min(std::max(qx, qy), 0.0f) - r;
+            const float cover = (1.0f - smoothstep(-aa, aa, d)) * g.params[2];
+
+            // The gradient parameter.
+            const float kind = g.params[0];
+            float t = 0.0f;
+            if (kind < 1.5f)
+                t = px * g.geom[0] + py * g.geom[1] + g.geom[2];
+            else if (kind < 2.5f)
+            {
+                const float ux = px * g.geom[0] + g.geom[2], uy = py * g.geom[1] + g.geom[3];
+                t = std::sqrt(ux * ux + uy * uy);
+            }
+            else if (kind < 3.5f)
+            {
+                t = gradientTurns(px - g.geom[0], py - g.geom[1]) - g.geom[2];
+                t = t - std::floor(t);
+            }
+            else
+            {
+                const float ux = px * g.geom[0] + g.geom[2], uy = py * g.geom[1] + g.geom[3];
+                t = std::abs(ux) + std::abs(uy);
+            }
+
+            // The spread.
+            const float period = g.range[1];
+            if (period > 0.0f)
+            {
+                float u = (t - g.range[0]) / period;
+                if (g.params[1] < 1.5f)
+                    u = u - std::floor(u);
+                else
+                {
+                    u = u - 2.0f * std::floor(u * 0.5f);
+                    u = u > 1.0f ? 2.0f - u : u;
+                }
+                t = g.range[0] + u * period;
+            }
+
+            // The stops, premultiplied.
+            float c[4] = { g.col[0][0], g.col[0][1], g.col[0][2], g.col[0][3] };
+            for (int i = 1; i < Gradient::kMaxStops; ++i)
+            {
+                if (!(static_cast<float>(i) < g.params[3]))
+                    continue;
+                const float p0 = g.pos[i - 1][0], p1 = g.pos[i][0];
+                const float w = p1 > p0 ? clamp01((t - p0) / (p1 - p0)) : (t >= p1 ? 1.0f : 0.0f);
+                for (int k = 0; k < 4; ++k)
+                    c[k] = mixf(c[k], g.col[i][k], w);
+            }
+            const float a = clamp01(c[3] * cover);
+            const float inv = 1.0f / std::max(c[3], 1e-5f);
+            return { std::min(c[0] * inv, 1.0f), std::min(c[1] * inv, 1.0f), std::min(c[2] * inv, 1.0f), a };
+        }
+
         // The first sample index whose centre (i + 0.5) / scale is >= edge.
         int firstAtOrAfter(float edge, float scale) noexcept
         {
@@ -322,6 +388,50 @@ namespace funkgui
             }
         };
 
+        // v0.29.0: a gradient draw (canvas/PrimList.h GradientDraw has the rule; shaders/fs_gradient.sc is its GPU twin,
+        // and this follows it step for step in float).
+        const auto gradient = [&fb, W, H, scale, aa](const GradientDraw& g)
+        {
+            if (!(g.rect.w > 0.0f) || !(g.rect.h > 0.0f))
+                return;
+            float x0 = g.rect.x - kImageApron, y0 = g.rect.y - kImageApron;
+            float x1 = g.rect.x + g.rect.w + kImageApron, y1 = g.rect.y + g.rect.h + kImageApron;
+            if (g.clipped)
+            {
+                x0 = std::max(x0, g.clip.x);
+                y0 = std::max(y0, g.clip.y);
+                x1 = std::min(x1, g.clip.x + g.clip.w);
+                y1 = std::min(y1, g.clip.y + g.clip.h);
+            }
+            if (!(x1 > x0) || !(y1 > y0))
+                return;
+            const int sx0 = std::max(0, firstAtOrAfter(x0, scale)), sx1 = std::min(W, firstAtOrAfter(x1, scale));
+            const int sy0 = std::max(0, firstAtOrAfter(y0, scale)), sy1 = std::min(H, firstAtOrAfter(y1, scale));
+            const GradientShading sh = gradientShading(g);
+            for (int y = sy0; y < sy1; ++y)
+            {
+                const float fy = (static_cast<float>(y) + 0.5f) / scale;
+                if (fy < y0 || !(fy < y1))
+                    continue;                                 // the half-open rule, as for a primitive
+                Rgba* row = &fb[static_cast<size_t>(y) * static_cast<size_t>(W)];
+                for (int x = sx0; x < sx1; ++x)
+                {
+                    const float fx = (static_cast<float>(x) + 0.5f) / scale;
+                    if (fx < x0 || !(fx < x1))
+                        continue;
+                    const Rgba s = shadeGradient(sh, fx - g.rect.x, fy - g.rect.y, aa);
+                    const float a = clamp01(s.a);
+                    if (!(a > 0.0f))
+                        continue;
+                    Rgba& o = row[x];
+                    o.r = s.r * a + o.r * (1.0f - a);
+                    o.g = s.g * a + o.g * (1.0f - a);
+                    o.b = s.b * a + o.b * (1.0f - a);
+                    o.a = a + o.a * (1.0f - a);
+                }
+            }
+        };
+
         // One primitive: fs_ui.sc per sample (the file comment).
         const auto primitive = [&fb, W, H, scale, aa, &field](const Prim& p)
         {
@@ -372,6 +482,8 @@ namespace funkgui
                 placeholder(list.shaders[step.first]);
             else if (step.kind == DrawStep::Kind::image)
                 image(list.images[step.first]);
+            else if (step.kind == DrawStep::Kind::gradient)
+                gradient(list.gradients[step.first]);            // v0.29.0
             else
                 for (std::size_t i = step.first; i < static_cast<std::size_t>(step.first) + step.count; ++i)
                     primitive(list.prims[i]);

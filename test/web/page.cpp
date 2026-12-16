@@ -40,6 +40,14 @@
 // restore of 6 proves the textures come back. After the hard edges, a picture replaced under its id is drawn in its new
 // pixels and a removed one draws nothing, both within the same bounds of SoftRaster (which reads the same registry).
 //
+// v0.29.0, gradients and shadows (Canvas::gradient, Canvas::shadow): after the pictures, per case a frame of ten
+// gradient draws (every kind and spread, hard and translucent stops, one and four radii, a clip) among primitives, a
+// shadow, text and a picture, then the gradient draws alone, each compared with SoftRaster within the same bounds once
+// the ties on a gradient's own edges (hard stops, repeat seams, a conic's start through a pixel centre) are set aside
+// by takeSeamTies' rule. Measured on ANGLE/SwiftShader (Chromium, Linux, 2026-12-16): largest difference 4 (dpi 1),
+// 3 (1.25), 5 (2); at most 1.41 per mille over 2 (dpi 2); ties 33 samples at dpi 1 (0.057 per mille), 0 at 1.25,
+// 123 at dpi 2 (0.053 per mille), all on hard stops and seams. Not yet measured on Metal.
+//
 // The bounds are measured, not derived. SoftRaster evaluates in float on the CPU and rounds a frame once at the end; a
 // GPU rounds to 8 bits after every primitive, interpolates the varyings itself, filters the atlas with fixed-point
 // weights and has its own sqrt, inversesqrt and pow. Measured with Chrome 154 on an Apple M5 (2026-10-01), all frames:
@@ -63,6 +71,7 @@
 // their y edges left on pixel centres.
 
 #include <funkgui/canvas/Canvas.h>
+#include <funkgui/canvas/Gradient.h>
 #include <funkgui/canvas/Images.h>
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
@@ -486,15 +495,60 @@ namespace
         return "?";
     }
 
+    // A gradient's discontinuities (a hard stop, a repeat's seam, a conic's start) are edges of their own, and one
+    // through a pixel centre is a tie that a float decides either way (the hard edges of 4 below are the same tie for
+    // quads). A sample over kWorst is taken as such a tie, and given SoftRaster's value before the comparison, when
+    // SoftRaster's own 3 x 3 neighbourhood of it holds an edge (two of its values differ by more than kWorst in that
+    // channel) and WebGL's value lies within that neighbourhood's range (with kWorst of room): the other side of an
+    // edge, one pixel away. Anything else over kWorst still fails, and at most kTiesPerMille per mille may be ties.
+    constexpr double kTiesPerMille = 1.0;
+
+    std::size_t takeSeamTies(Image& gl, const Image& soft)
+    {
+        if (gl.w != soft.w || gl.h != soft.h || gl.rgba.size() != soft.rgba.size()
+            || gl.rgba.size() != static_cast<std::size_t>(gl.w) * static_cast<std::size_t>(gl.h) * 4u)
+            return 0;
+        std::size_t ties = 0;
+        const Image glBefore = gl;
+        for (int y = 0; y < gl.h; ++y)
+            for (int x = 0; x < gl.w; ++x)
+                for (int ch = 0; ch < 4; ++ch)
+                {
+                    const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(gl.w)
+                                           + static_cast<std::size_t>(x)) * 4u + static_cast<std::size_t>(ch);
+                    const int g = glBefore.rgba[i], r = soft.rgba[i];
+                    if (std::abs(g - r) <= kWorst)
+                        continue;
+                    int lo = 255, hi = 0;
+                    for (int ny = std::max(0, y - 1); ny <= std::min(gl.h - 1, y + 1); ++ny)
+                        for (int nx = std::max(0, x - 1); nx <= std::min(gl.w - 1, x + 1); ++nx)
+                        {
+                            const int v = soft.rgba[(static_cast<std::size_t>(ny) * static_cast<std::size_t>(gl.w)
+                                                     + static_cast<std::size_t>(nx)) * 4u
+                                                    + static_cast<std::size_t>(ch)];
+                            lo = std::min(lo, v);
+                            hi = std::max(hi, v);
+                        }
+                    if (hi - lo > kWorst && g >= lo - kWorst && g <= hi + kWorst)
+                    {
+                        gl.rgba[i] = static_cast<uint8_t>(r);
+                        ++ties;
+                    }
+                }
+        return ties;
+    }
+
     // One list through the sink and through SoftRaster. `label` names it in the log; the WebGL image is returned.
-    Image drawAndCompare(const std::string& label, const PrimList& list, bool mustDraw)
+    // `seams` lets a gradient's discontinuities tie (takeSeamTies above); only the gradient frames ask for it.
+    Image drawAndCompare(const std::string& label, const PrimList& list, bool mustDraw, bool seams = false)
     {
         const Image soft = funkgui::rasterise(list, *page.atlas, 1);
         const uint32_t framesBefore = page.sink->frameCount();
         const WebGlSink::Result result = page.sink->submit(list, soft.w, soft.h);
         const Image gl = page.sink->readPixels();
         const bool drew = result == WebGlSink::Result::submitted && page.sink->frameCount() == framesBefore + 1
-                       && page.sink->lastVertexCount() == (list.prims.size() + list.images.size()) * 6u;
+                       && page.sink->lastVertexCount()
+                              == (list.prims.size() + list.images.size() + list.gradients.size()) * 6u;
         if (!drew)
         {
             fail(label + ": submit() returned " + resultName(result) + " (frame count "
@@ -502,7 +556,19 @@ namespace
                  + std::to_string(page.sink->lastVertexCount()) + ", error '" + page.sink->error() + "')");
             return gl;
         }
-        const Diff d = compare(gl, soft);
+        Image judged = gl;
+        const std::size_t ties = seams ? takeSeamTies(judged, soft) : 0u;
+        const Diff d = compare(judged, soft);
+        if (seams)
+        {
+            const double tiesPerMille = d.samples > 0 ? static_cast<double>(ties) * 1000.0
+                                                            / static_cast<double>(d.samples) : 0.0;
+            say("         %s: %zu samples over %d taken as ties on a gradient's edge (%.3f per mille)", label.c_str(),
+                ties, kWorst, tiesPerMille);
+            if (tiesPerMille > kTiesPerMille)
+                fail(label + ": " + std::to_string(ties) + " samples on a gradient's edges differ by more than "
+                     + std::to_string(kWorst) + ", more than ties make");
+        }
         const std::size_t glDrawn = drawnPixels(gl, list.info.clear), softDrawn = drawnPixels(soft, list.info.clear);
         say("         %s: %d x %d px, %zu prims, %zu pictures, %u vertices, frame %u; pixels drawn WebGL %zu, "
             "SoftRaster %zu",
@@ -725,6 +791,90 @@ namespace
         check(sameImage(back, first), "the pictures registered again draw the first frame byte for byte");
     }
 
+    // ---- v0.29.0: gradients and shadows (Canvas::gradient, Canvas::shadow) -------------------------------------------
+    // Every kind and spread, smooth, translucent and hard stops, rounded (one and four radii), translucent, one under a
+    // clip on device px, interleaved with primitives, a shadow and a picture. Hard edges are kept off pixel centres
+    // where a box can do it (fractional boxes, a conic centre off the pixel grid), but a slanted hard stop crosses
+    // some centre at every dpi: those ties are what takeSeamTies sets aside, not a difference of the sinks.
+    void gradientScene(Canvas& c, const Theme& th)
+    {
+        using funkgui::Gradient;
+        using funkgui::Rect;
+        const Col red{ 230, 30, 40, 255 }, blue{ 30, 60, 230, 255 }, yellow{ 250, 220, 20, 255 };
+        const Col clear{ 30, 200, 120, 0 }, half{ 255, 255, 255, 128 };
+        c.rrect(4.0f, 4.0f, 472.0f, 292.0f, 8.0f, th.ink16);
+        c.shadow(Rect{ 16.3f, 16.2f, 100.0f, 60.0f }, 10.0f, 3.0f, 5.0f, 12.0f, 0.0f, Col{ 0, 0, 0, 160 });
+        c.gradient(Rect{ 16.3f, 16.2f, 100.0f, 60.0f },
+                   Gradient::linear(120.0f, { { 0, red }, { 0.5f, half }, { 1, blue } }), 10.0f);
+        c.rrect(30.0f, 50.0f, 30.0f, 10.0f, 3.0f, yellow);
+        c.gradient(Rect{ 132.1f, 16.4f, 100.0f, 60.0f },
+                   Gradient::radial({ { 0, yellow }, { 0.6f, red }, { 1, clear } }, 0.41f, 0.53f, 0.4f, 0.6f), 4.0f,
+                   20.0f, 0.0f, 12.0f);
+        c.image(kPictureChecker, { 150.0f, 40.0f, 30.0f, 30.0f }, 6.0f, 0.8f);
+        c.gradient(Rect{ 248.3f, 16.1f, 90.0f, 60.0f },
+                   Gradient::conic(41.0f, { { 0, red }, { 0.25f, red }, { 0.25f, blue }, { 0.5f, yellow } }, 0.507f,
+                                   0.493f)
+                       .withSpread(Gradient::Spread::repeat),
+                   30.0f);
+        c.gradient(Rect{ 352.2f, 16.3f, 110.0f, 60.0f },
+                   Gradient::conic(200.0f, { { 0, yellow }, { 1, blue } }, 0.3f, 0.6f), 6.0f, 0.75f);
+        c.gradient(Rect{ 16.3f, 96.2f, 100.0f, 60.0f },
+                   Gradient::diamond({ { 0, yellow }, { 0.3f, blue }, { 0.6f, red } }, 0.5f, 0.5f, 0.3f, 0.4f)
+                       .withSpread(Gradient::Spread::reflect),
+                   8.0f, 0.7f);
+        {
+            const Canvas::ClipScope clip(c, Rect{ 136.0f, 108.0f, 80.0f, 40.0f });
+            c.gradient(Rect{ 132.1f, 96.3f, 100.0f, 60.0f },
+                       Gradient::linear(10.0f, { { 0.2f, blue }, { 0.3f, yellow } }).withSpread(Gradient::Spread::repeat),
+                       12.0f);
+            c.rrect(150.0f, 120.0f, 20.0f, 20.0f, 10.0f, red);
+        }
+        c.gradient(Rect{ 248.3f, 96.1f, 90.0f, 60.0f },
+                   Gradient::radial(red, blue).withSpread(Gradient::Spread::repeat), 0.0f);
+        c.gradient(Rect{ 352.2f, 96.3f, 110.0f, 60.0f },
+                   Gradient::diamond({ { 0, red }, { 1, clear } }, 0.4f, 0.6f, 0.5f, 0.5f), 30.0f);
+        c.gradient(Rect{ 16.3f, 176.2f, 446.0f, 50.0f },
+                   Gradient::linear(90.0f, { { 0, Col{ 10, 10, 10, 255 } }, { 1, Col{ 240, 240, 240, 255 } } }),
+                   25.0f);
+        c.text("GRADIENT", 180.0f, 190.0f, funkgui::type::kLabel, th.ink100);
+        c.gradient(Rect{ 16.3f, 240.2f, 446.0f, 40.0f },
+                   Gradient::linear(75.0f, { { 0, red }, { 0.33f, yellow }, { 0.66f, blue }, { 1, half } })
+                       .withSpread(Gradient::Spread::reflect),
+                   4.0f, 4.0f, 18.0f, 18.0f, 0.9f);
+    }
+
+    void gradients()
+    {
+        for (const Case& k : kCases)
+        {
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            gradientScene(*page.canvas, th);
+            const PrimList list = page.canvas->end();
+            say("frame    gradients, %s: %zu gradient draws, %zu prims, %zu pictures", k.name, list.gradients.size(),
+                list.prims.size(), list.images.size());
+            if (list.gradients.size() != 10)
+                fail(std::string("gradients, ") + k.name + ": the scene did not record its ten gradient draws");
+            drawAndCompare(std::string("gradients, ") + k.name, list, true, true);
+            for (std::size_t i = 0; i < list.gradients.size(); ++i)
+            {
+                PrimList alone;
+                alone.info = list.info;
+                alone.gradients.push_back(list.gradients[i]);
+                alone.gradients[0].at = alone.gradients[0].shaderAt = alone.gradients[0].imageAt = 0;
+                drawAndCompare("gradient " + std::to_string(i) + " alone, " + k.name, alone, true, true);
+            }
+        }
+    }
+
     // A sink that cannot have a context: it must say so and refuse, never throw.
     void refuses(const char* selector, const char* what)
     {
@@ -896,6 +1046,7 @@ namespace
         drawCases("first", true, page.before);
         hardEdges();
         pictures();
+        gradients();                                 // v0.29.0
 
         // ---- 5. the loss (continues in afterLoss, once the browser has delivered the event)
         if (fg_page_lose() == 0)

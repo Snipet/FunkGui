@@ -10,6 +10,7 @@
 // emit(), which stamps the current tag and live flag.
 
 #include <funkgui/canvas/Axis.h>
+#include <funkgui/canvas/Gradient.h>
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/core/Col.h>
@@ -165,6 +166,46 @@ namespace funkgui
         // web host.
         void image(uint32_t id, const Rect& dst, float radius = 0.0f, float opacity = 1.0f,
                    const Rect& uv = { 0.0f, 0.0f, 1.0f, 1.0f });
+
+        // ---- v0.29.0 additions: gradients and shadows (src/canvas/CanvasPaint.cpp) ------------------------------------
+        // gradient: records a gradient draw (canvas/PrimList.h GradientDraw, whose rule every sink draws by): the
+        // rounded rectangle r (logical px) filled with g (canvas/Gradient.h, whose geometry is relative to r), its edge
+        // antialiased as rrect()'s, its alpha multiplied by opacity, at this point in the order as image() is. Kept
+        // with it: the clip in force (a scissor when drawn; the quad is never cut), the current tag and live flag.
+        // - Records nothing when r is not finite or not > 0 wide and high, when g is none (Kind::none, a kind outside
+        //   the enum, or no stop), or when the clip in force leaves nothing of r.
+        // - g is sanitised as canvas/Gradient.h says (stops clamped and ascending, geometry finite) and recorded so.
+        // - A radius that is negative or not finite is 0, and one larger than half the shorter side is that half (a
+        //   pill, as rrect()); opacity is clamped to 0..1 (not finite: 0) and recorded even when 0.
+        // Drawn by every sink: SoftRaster, BgfxSink and WebGlSink. Plain C++: the same everywhere.
+        void gradient(const Rect& r, const Gradient& g, float radius = 0.0f, float opacity = 1.0f);
+        void gradient(const Rect& r, const Gradient& g, float rTL, float rTR, float rBR, float rBL,
+                      float opacity = 1.0f);
+
+        // shadow: CSS's outer box-shadow of the box `box` with corner radius `radius` (or four radii, as rrect4):
+        // offset (dx, dy), blur radius `blur` (CSS's: a Gaussian of standard deviation sigma = blur / 2) and spread
+        // `spread` (grows the box on every side, shrinks it when negative; the radii grow by CSS's rule, so a sharp
+        // corner stays sharp), in `colour`. One rrect primitive with softness (the main batch: no new kind, no shader,
+        // no dump field), so it is drawn wherever an rrect is:
+        // - the shadow's box = box grown by spread and moved by (dx, dy); its radii are CSS's spread radii, then at
+        //   least kShadowCornerPerSigma * sigma (a Gaussian rounds a sharp corner), at most half the shorter side;
+        // - softness = kShadowSoftPerSigma * sigma, the width at which the rrect's smoothstep edge is nearest to the
+        //   Gaussian's (the largest difference over a straight edge is 0.02 of the colour's alpha);
+        // - the colour's alpha times erf(hw / (sigma sqrt 2)) erf(hh / (sigma sqrt 2)) / (the rrect's own coverage at
+        //   its centre), at most 1 (hw, hh: the shadow box's half sizes), so a box small against the blur is as faint
+        //   at its middle as the Gaussian makes it.
+        // Measured against a Gaussian blur of the same box at one sample a pixel (fg.canvas.shadow, nine boxes): the
+        // largest difference is 0.1 of the colour's alpha (at a rounded corner), 0.06 for a sharp box, 0.02 along a
+        // straight edge far from corners; the mean over the frame is below 0.01.
+        // CSS paints the shadow only outside the box's border box; this primitive cannot cut a hole, so the shadow
+        // also lies under the box: draw the box over it (an opaque box hides that; a translucent one shows it). There
+        // is no inset shadow. Records nothing when the box or an argument is not finite, the shadow's box is empty,
+        // blur < 0 or the colour's alpha is 0. Blur 0 is a crisp shadow (rrect()'s antialiased edge).
+        static constexpr float kShadowSoftPerSigma = 2.1f;
+        static constexpr float kShadowCornerPerSigma = 1.75f;
+        void shadow(const Rect& box, float radius, float dx, float dy, float blur, float spread, Col colour);
+        void shadow(const Rect& box, float rTL, float rTR, float rBR, float rBL, float dx, float dy, float blur,
+                    float spread, Col colour);
 
     protected:
         // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind (K3 #16): the HR
