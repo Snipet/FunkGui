@@ -15,11 +15,12 @@ fingerprints or rasterises from finite input differs, and no shader file that ex
 `fg.ui.element`, `fg.ui.events`, `fg.ui.layout`, `fg.ui.layout_robust`, `fg.ui.media`, `fg.ui.paint`, `fg.ui.style`,
 `fg.ui.stylesheet`, `fg.ui.text`, `fg.ui.view`, `fg.ui.components`, `fg.ui.components.fonts`,
 `fg.ui.components.sheet`, `fg.ui.transition`, `fg.ui.textarea`, `fg.ui.codeeditor`, `fg.ui.builder_copies`,
-`fg.ui.fix.selector`, `fg.ui.fix.view`, `fg.ui.fixc.api`, `fg.ui.fixc.review`, `fg.media.decode`, `fg.media.picture`,
+`fg.ui.fix.selector`, `fg.ui.fix.view`, `fg.ui.fixc.api`, `fg.ui.fixc.review`, `fg.ui.fixd.review`,
+`fg.ui.fixtext.review`, `fg.media.decode`, `fg.media.picture`,
 `fg.media.robust`, `fg.media.svg`, `fg.media.budget`, `fg.canvas.gradient`, `fg.canvas.gradient_guard`,
 `fg.canvas.guard`, `fg.canvas.shadow`, `fg.canvas.textrun`, `fg.text.fonts`, `fg.text.hostile`, `fg.text.ellipsis`,
 `fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options` and `fg.examples`; with `FUNKGUI_WITH_DESKTOP`
-`fg.desktop.app`, `fg.desktop.gradient`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
+`fg.desktop.app`, `fg.desktop.gradient`, `fg.desktop.gradient_batch`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
 `fg.ui.desktop` and `fg.examples.run.<name>`; with JUCE and bgfx `fg.ui.editorhost` and `fg.editorhost.keys`; under
 Emscripten the page `fg.web.view` (label `live`). `fg.desktop.menu`'s 40 golden rows are still candidates from v0.28.0
 (`tools/verify.sh` lists them as MISSING; the test passes). `fg.shader.hash` does not pin `fs_gradient` yet: its rows
@@ -166,6 +167,28 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   counts a press in a child as inside its parents; `textInput` paints only what is in view and caps its undo;
   `radioGroup`, `tabs` and `select` clamp an out-of-range index; a waiting transition no longer asks for full rate;
   the code editor's caret blinks through `onTick`, not in `draw()`.
+- **Text fields** (an independent review's ten findings, `fg.ui.fixtext.review`): `textArea`: a held double or triple
+  press no longer keeps stale word bounds when the text changes (a heap overflow, and bytes deleted that were never
+  selected), every stored offset is checked again when the text changes by any route, a double press never splits a
+  combining mark, the wrap cache follows `fonts::generation()`, a long line without wrapping keeps its caret stops and
+  paints only its visible part, and a value adopted from the application re-wraps only the paragraphs that changed (one
+  character at 1 MB: 9.6 ms → 2.1 ms). `textInput`: one filter for typed, pasted, composed and application text (line
+  breaks and tabs become a space, other control characters are dropped, invalid UTF-8 becomes U+FFFD; no read before
+  the pen positions on a leading NUL), and undo gets past an `onChange` that filters. `codeEditor`: the editor's box
+  is the content box everywhere (no layout per frame with a border or padding, the IME rectangle in the right place),
+  and `draw()` changes no state. Read-only `textArea` and `codeEditor` say so to accessibility
+  (`Element::a11yReadOnly`). The fields' fuzzers, unrestricted, under ASan and UBSan: 9.7 million operations, 0 errors.
+- **View** (a second review's nine findings, `fg.ui.fixd.review`): no element callback runs on a tree the application
+  invalidated from outside (a heap use-after-free in `onTick` and `a11yValueFn`): tick, input, commands and
+  accessibility actions rebuild first, accessibility answers its last values meanwhile, and `draw()` leaves `canvas()`
+  callbacks out. One `SvgPicture` in several Views keeps every View's rasters (`SvgPicture::pinVariant`), and a colour
+  transition no longer rasterises a variant per frame: the icon takes the transition's end colour. Overlays follow an
+  anchor that a restyle translated; hover is hit-tested again after a layout, a geometry restyle or a sheet edit. A
+  View lays out again when `fonts::generation()` moves. `focus()` or `blur()` from a focus or blur handler runs after
+  the change in progress (at most 8 rounds). Re-registering a style group reuses its slots (8,000 times: 4.25 s →
+  0.09 s; a `Rule&` of a removed rule may now name the next rule added). A scroll container narrower than its
+  scrollbar keeps it. New: `View::contentBounds(id)`. Incremental restyle against a full one, and culling against
+  none, over 1,500 random sequences: 0 mismatches.
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
 24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;
