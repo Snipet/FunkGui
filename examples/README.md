@@ -135,6 +135,20 @@ rule is rebuilt. Look for `styleSheet().rule(...)`, `rule(selector, [](Style&, c
 
 ![stylesheet](pictures/stylesheet.png)
 
+### fonts
+
+Loadable TrueType and OpenType faces set with the Canvas, as a type specimen: Inter (the Latin subset in
+`fonts/Inter/`, copied beside the executable) loaded from a file, the reasons for a missing file and a file that is not
+a font, the system's UI face when one is found (none is not an error), a size ladder beside the bundled monospaced
+face, the SDF weight, tracking, proportional and tabular digits in a live column, alignment, Latin-1 and Latin
+Extended words, quotes, dashes, arrows and €, a fallback face (the bundled face's upstream file) for what Inter lacks,
+kerning (each pair beside its letters drawn alone), the vertical metrics drawn over a large word, a paragraph wrapped
+to the window and a line cut with an ellipsis, and the glyph atlas's numbers. Look for `fonts::loadFile`, `find`,
+`loadSystemUi`, `setFallbacks`, `hasGlyph`, `prewarm` and `atlasStats` (all in `attach()`, never in `draw()`),
+`TextStyle::font`, `text::metrics`, `text::width` (the example's `wrap()`) and `text::fitEllipsis`.
+
+![fonts](pictures/fonts.png)
+
 ## Adding an example
 
 1. Write `examples/<name>/<name>.cpp` in the shape of the others: the comment, the Panel, then `main()` inside

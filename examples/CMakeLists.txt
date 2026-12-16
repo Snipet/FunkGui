@@ -133,3 +133,7 @@ funkgui_add_example(custom_shader SHADERS custom_shader/plasma.main.sc)
 funkgui_add_example(styling)
 funkgui_add_example(flexbox)
 funkgui_add_example(stylesheet)
+funkgui_add_example(fonts ASSETS ../fonts/Inter)    # Inter and its licence, from the repository's fonts/Inter/
+add_custom_command(TARGET funkgui_example_fonts POST_BUILD    # and the bundled face's upstream file, its fallback
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/fonts/upstream/JetBrainsMono-Regular.ttf
+            $<TARGET_FILE_DIR:funkgui_example_fonts>/assets/fonts/JetBrainsMono-Regular.ttf VERBATIM)
