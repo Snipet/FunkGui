@@ -14,6 +14,9 @@
 //
 //   tools/web/check-page.mjs build-web/test/web --page host
 //
+// and the others the same way: --page services (fg.web.services) and --page view (v0.29.0, fg.web.view: a
+// funkgui::ui::View on WebHost, test/web/view.cpp). A new page needs no entry here, only its <stem>.html and module.
+//
 // What it does: serves <dir> with `python3 -m http.server` on 127.0.0.1 (a free port), starts Chrome headless with its
 // own throwaway profile, opens index.html through the DevTools protocol, waits until document.title is "PASS" or
 // starts with "FAIL", prints the page's log (its <pre>), and stops Chrome and the server whatever happened.
