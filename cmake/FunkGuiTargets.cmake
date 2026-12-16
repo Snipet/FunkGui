@@ -8,7 +8,8 @@
 #
 # Every source list is a per-directory glob with CONFIGURE_DEPENDS, so later cards add files, never CMake edits
 # (03 §1.1, K3 #2):
-#   src/{core,text,canvas,panel,params,widgets,a11y,live,prefs,juce}/**   -> FunkGuiCore  (C++ only, no bgfx, no ObjC)
+#   src/{core,text,canvas,panel,params,widgets,a11y,live,prefs,media,ui,juce}/**   -> FunkGuiCore  (C++ only, no bgfx,
+#                                                                              no ObjC)
 #     FUNKGUI_WITH_JUCE=OFF (v0.12.0): src/nojuce/** in place of src/juce/**. Everything in core that includes JUCE
 #     lives under src/juce/ (the atlas bake, the PNG encoder, the properties-file preferences, JuceParamPort,
 #     MenuLook, …); src/nojuce/ holds what a JUCE-free build defines instead. The other nine directories are
@@ -343,7 +344,9 @@ endif()
 #=======================================================================================================================
 # Source globs, per directory (02 §1.1: anything that includes bgfx or Objective-C lives under gpu/)
 #=======================================================================================================================
-set(_fg_core_modules core text canvas panel params widgets a11y live prefs)
+# v0.29.0: media (decoders: PNG, JPEG, GIF, SVG, over the vendored third_party/) and ui (styles, flexbox layout,
+# elements, style sheets, components): plain C++, in every configuration.
+set(_fg_core_modules core text canvas panel params widgets a11y live prefs media ui)
 if(FUNKGUI_WITH_JUCE)
   list(APPEND _fg_core_modules juce)                 # what includes JUCE outside gpu/ and presets/
 else()
