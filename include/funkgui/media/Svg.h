@@ -33,6 +33,17 @@ namespace funkgui::media
         everything                                   // every solid paint and gradient stop: a monochrome rendition
     };
 
+    // The most rasterisation work parse() accepts: nanosvg's cost, estimated once at parse time for the largest raster
+    // the document can be asked for (its longer side images::kMaxSide), in edge steps (one active edge stepped on one
+    // of a row's 5 sub-scanlines; a row cleared, an edge inserted into the sorted active list, flattened and sorted are
+    // counted in the same unit; src/media/NanoSvg.cpp has the formula). It bounds what grows faster than the text:
+    // many canvas-high curves (each flattened into up to 1024 edges, all active on every row), a fan of crossing
+    // edges, thousands of shapes (each walks every row: about 3000 at the budget), wide round-joined strokes. Just
+    // under it, the worst families measured rasterise at 4096 px in 0.5 to 0.65 s of CPU on a 4-core Linux container
+    // under load 12, and nanosvg holds at most about 64 MB of edges. Ordinary icons estimate far below it (a few
+    // shapes: about 10^5..10^6).
+    inline constexpr int64_t kMaxSvgWork = int64_t{ 1 } << 27;
+
     class SvgDocument
     {
     public:
@@ -50,7 +61,9 @@ namespace funkgui::media
         // non-finite point, bound or opacity is hidden, a non-finite or negative stroke width is 0, a gradient with a
         // non-finite (or larger than 1e12) transform is painted with its first stop's colour, a stop's non-finite
         // offset is 0, and a dash pattern that is non-finite, not positive or would cut the shape's outline into more
-        // than 10000 dashes is dropped (a solid stroke).
+        // than 10000 dashes is dropped (a solid stroke), and a stroke wider than twice the diagonal of the box holding
+        // the canvas and the shape (which already covers every pixel) is narrowed to that. A document whose
+        // estimatedWork() exceeds kMaxSvgWork is refused (empty, with *why).
         static SvgDocument parse(std::string_view text, std::string* why = nullptr);
         static SvgDocument parse(std::span<const uint8_t> bytes, std::string* why = nullptr);
         static SvgDocument fromFile(const char* utf8Path, std::string* why = nullptr);   // readFile(), kMaxSvgBytes
@@ -62,6 +75,7 @@ namespace funkgui::media
         float width() const noexcept;
         float height() const noexcept;
         bool  usesCurrentColor() const noexcept;     // whether the text names currentColor anywhere
+        double estimatedWork() const noexcept;       // kMaxSvgWork's estimate for this document; 0 when empty
 
         // The contain rectangle (preserveAspectRatio="xMidYMid meet") of the document in `box`: the largest rectangle
         // of the document's aspect inside box, centred in it. An empty document or box gives box as it is.

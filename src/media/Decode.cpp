@@ -48,12 +48,12 @@ namespace funkgui::media
 
         namespace
         {
-            // One source row, box-filtered horizontally into nw premultiplied texels (4 doubles each) and added to acc
-            // with weight wy.
-            void addRow(const uint8_t* row, int w, int nw, double wy, std::vector<double>& acc)
+            // One source row, box-filtered horizontally into the destination texels xa <= x < xb (4 premultiplied
+            // doubles each, acc[0] for xa) and added to acc with weight wy.
+            void addRow(const uint8_t* row, int w, int nw, int xa, int xb, double wy, std::vector<double>& acc)
             {
                 const double sx = static_cast<double>(w) / static_cast<double>(nw);
-                for (int x = 0; x < nw; ++x)
+                for (int x = xa; x < xb; ++x)
                 {
                     const double x0 = sx * x, x1 = sx * (x + 1);
                     int i0 = static_cast<int>(std::floor(x0));
@@ -72,7 +72,7 @@ namespace funkgui::media
                         b += t[2] * ta;
                         a += ta;
                     }
-                    double* d = acc.data() + static_cast<std::size_t>(x) * 4u;
+                    double* d = acc.data() + static_cast<std::size_t>(x - xa) * 4u;
                     d[0] += r * wy;
                     d[1] += g * wy;
                     d[2] += b * wy;
@@ -92,10 +92,22 @@ namespace funkgui::media
             out.w = nw;
             out.h = nh;
             out.rgba.assign(static_cast<std::size_t>(nw) * static_cast<std::size_t>(nh) * 4u, 0);
+            resampleRegion(src, w, h, 0, 0, nw, nh, out);
+        }
+
+        void resampleRegion(const uint8_t* src, int w, int h, int ox0, int oy0, int ox1, int oy1, Bitmap& out)
+        {
+            const int nw = out.w, nh = out.h;
+            ox0 = std::max(ox0, 0);
+            oy0 = std::max(oy0, 0);
+            ox1 = std::min(ox1, nw);
+            oy1 = std::min(oy1, nh);
+            if (ox1 <= ox0 || oy1 <= oy0)
+                return;
             const double sy = static_cast<double>(h) / static_cast<double>(nh);
             const double area = sy * (static_cast<double>(w) / static_cast<double>(nw));
-            std::vector<double> acc(static_cast<std::size_t>(nw) * 4u);
-            for (int y = 0; y < nh; ++y)
+            std::vector<double> acc(static_cast<std::size_t>(ox1 - ox0) * 4u);
+            for (int y = oy0; y < oy1; ++y)
             {
                 std::fill(acc.begin(), acc.end(), 0.0);
                 const double y0 = sy * y, y1 = sy * (y + 1);
@@ -105,18 +117,23 @@ namespace funkgui::media
                     const double cover = std::min(y1, static_cast<double>(j + 1))
                                          - std::max(y0, static_cast<double>(j));
                     if (cover > 0.0)
-                        addRow(src + static_cast<std::size_t>(j) * static_cast<std::size_t>(w) * 4u, w, nw, cover, acc);
+                        addRow(src + static_cast<std::size_t>(j) * static_cast<std::size_t>(w) * 4u, w, nw, ox0, ox1,
+                               cover, acc);
                 }
                 uint8_t* d = out.rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(nw) * 4u;
-                for (int x = 0; x < nw; ++x)
+                for (int x = ox0; x < ox1; ++x)
                 {
-                    const double* s = acc.data() + static_cast<std::size_t>(x) * 4u;
+                    const double* s = acc.data() + static_cast<std::size_t>(x - ox0) * 4u;
+                    uint8_t* t = d + static_cast<std::size_t>(x) * 4u;
                     const double a = s[3];                   // the sum of alpha * coverage (alpha in 0..255)
                     if (a <= 0.0)
-                        continue;                            // fully transparent: 0 0 0 0
+                    {
+                        t[0] = t[1] = t[2] = t[3] = 0;       // fully transparent: 0 0 0 0
+                        continue;
+                    }
                     for (int c = 0; c < 3; ++c)
-                        d[x * 4 + c] = byteOf(s[c] / a);
-                    d[x * 4 + 3] = byteOf(a / area);
+                        t[c] = byteOf(s[c] / a);
+                    t[3] = byteOf(a / area);
                 }
             }
         }
@@ -205,10 +222,17 @@ namespace funkgui::media
             return true;
         }
 
-        // ---- A GIF's structure, walked without decoding (the frame count, the size, the loop count) ----------------
+        // ---- A GIF's structure, walked without decoding (the frames' rectangles and disposals, the size, the loops)
+        struct GifFrameScan
+        {
+            int x = 0, y = 0, w = 0, h = 0;                  // the frame's rectangle, clipped to the canvas
+            int dispose = 0;                                 // its disposal (stb_image keeps the last one given)
+        };
+
         struct GifScan
         {
             int w = 0, h = 0, frames = 0, loops = 1;
+            std::vector<GifFrameScan> frame;                 // the first kMaxAnimationFrames
         };
 
         GifScan scanGif(std::span<const uint8_t> b)
@@ -221,6 +245,7 @@ namespace funkgui::media
             std::size_t p = 13;
             if ((b[10] & 0x80) != 0)
                 p += 3u * (2u << (b[10] & 7));
+            int dispose = 0;
             // Skips sub-blocks from p; false when the data ends first.
             const auto skipBlocks = [&](std::size_t& q) {
                 while (q < b.size())
@@ -253,6 +278,8 @@ namespace funkgui::media
                             r.loops = n == 0 ? 0 : n + 1;
                         }
                     }
+                    if (label == 0xF9 && p + 1 < b.size() && b[p] == 4)
+                        dispose = (b[p + 1] & 0x1c) >> 2;        // as stb_image reads a graphic control extension
                     if (!skipBlocks(p))
                         break;
                 }
@@ -260,6 +287,14 @@ namespace funkgui::media
                 {
                     if (p + 9 > b.size())
                         break;
+                    GifFrameScan f;
+                    const int x = b[p] | (b[p + 1] << 8), y = b[p + 2] | (b[p + 3] << 8);
+                    const int w = b[p + 4] | (b[p + 5] << 8), h = b[p + 6] | (b[p + 7] << 8);
+                    f.x = std::min(x, r.w);
+                    f.y = std::min(y, r.h);
+                    f.w = std::min(w, r.w - f.x);
+                    f.h = std::min(h, r.h - f.y);
+                    f.dispose = dispose;
                     const uint8_t flags = b[p + 8];
                     p += 9;
                     if ((flags & 0x80) != 0)
@@ -267,6 +302,8 @@ namespace funkgui::media
                     ++p;                                     // the LZW minimum code size
                     if (p > b.size())
                         break;
+                    if (r.frames < kMaxAnimationFrames)
+                        r.frame.push_back(f);
                     ++r.frames;
                     if (!skipBlocks(p))
                         break;
@@ -275,6 +312,137 @@ namespace funkgui::media
                     break;
             }
             return r;
+        }
+
+        // ---- The work of decoding a GIF's frames (media/Bitmap.h kMaxAnimationWork) -------------------------------
+        // The canvas pixels touched: stb_image clears the canvas for the first frame, then each frame disposes of the
+        // previous one's rectangle (when it asks to be restored) and draws its own; the copy kept for "restore to
+        // previous" follows the same rectangles; a kept frame is copied (fw x fh texels) and, when scaled, resampled
+        // where the canvas changed since the previous kept frame: each changed rectangle widened to the destination
+        // texels it touches, all of their source texels read. Each row of a rectangle also counts kRowWork.
+        struct GifPlan
+        {
+            int fw = 0, fh = 0, step = 1, frames = 1;        // frame size, decimation, frames read
+            double work = 0.0;
+        };
+
+        // The destination texels [o0, o1) whose box (detail::resample, the same arithmetic) reads any of the source
+        // texels [s0, s1) of a side n scaled to m: texel o reads floor(o * n / m) .. ceil((o + 1) * n / m) - 1.
+        void touched(int s0, int s1, int n, int m, int& o0, int& o1) noexcept
+        {
+            const double k = static_cast<double>(m) / static_cast<double>(n);
+            const double sx = static_cast<double>(n) / static_cast<double>(m);
+            o0 = std::clamp(static_cast<int>(std::floor(s0 * k)) - 1, 0, m);
+            o1 = std::clamp(static_cast<int>(std::ceil(s1 * k)) + 1, 0, m);
+            while (o0 < o1 && std::min(n, static_cast<int>(std::ceil(sx * (o0 + 1)))) <= s0)
+                ++o0;
+            while (o1 > o0 && static_cast<int>(std::floor(sx * (o1 - 1))) >= s1)
+                --o1;
+        }
+
+        // A row of a rectangle costs about as much as 64 of its pixels besides them (a row is a cache and TLB miss on
+        // a large canvas: a rectangle one pixel wide is all rows).
+        constexpr double kRowWork = 64.0;
+
+        double resampleWork(const GifFrameScan& r, int w, int h, int fw, int fh) noexcept
+        {
+            if (r.w <= 0 || r.h <= 0)
+                return 0.0;
+            int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+            touched(r.x, r.x + r.w, w, fw, x0, x1);
+            touched(r.y, r.y + r.h, h, fh, y0, y1);
+            const double sx = static_cast<double>(w) / fw, sy = static_cast<double>(h) / fh;
+            const double rows = static_cast<double>(y1 - y0) * (std::ceil(sy) + 1.0);
+            return static_cast<double>(x1 - x0) * (std::ceil(sx) + 1.0) * rows + rows * kRowWork;
+        }
+
+        // The work of reading the first `frames` frames with this frame size and step.
+        double gifWork(const GifScan& scan, int frames, int fw, int fh, int step)
+        {
+            const double canvas = static_cast<double>(scan.w) * scan.h;
+            const bool scaled = fw != scan.w || fh != scan.h;
+            bool restores = false;
+            for (int i = 0; i < frames && i < static_cast<int>(scan.frame.size()); ++i)
+                restores = restores || scan.frame[static_cast<std::size_t>(i)].dispose == 3;
+            double work = canvas * (restores ? 2.0 : 1.0);    // the first frame's clear (and copy)
+            for (int i = 0; i < frames; ++i)
+            {
+                const GifFrameScan none;
+                const bool scanned = i < static_cast<int>(scan.frame.size());
+                const GifFrameScan& f = scanned ? scan.frame[static_cast<std::size_t>(i)] : none;
+                const GifFrameScan* prev = i > 0 && i - 1 < static_cast<int>(scan.frame.size())
+                                               ? &scan.frame[static_cast<std::size_t>(i - 1)] : nullptr;
+                const bool disposes = prev != nullptr && (prev->dispose == 2 || prev->dispose == 3);
+                double changed = static_cast<double>(f.w) * f.h + static_cast<double>(f.h) * kRowWork;
+                if (disposes)
+                    changed += static_cast<double>(prev->w) * prev->h + static_cast<double>(prev->h) * kRowWork;
+                work += changed * (restores ? 2.0 : 1.0);
+                if (scaled)
+                {
+                    const bool same = disposes && prev->x == f.x && prev->y == f.y && prev->w == f.w && prev->h == f.h;
+                    work += resampleWork(f, scan.w, scan.h, fw, fh);
+                    if (disposes && !same)
+                        work += resampleWork(*prev, scan.w, scan.h, fw, fh);
+                }
+                if (i % step == 0)
+                    work += static_cast<double>(fw) * fh;    // the kept frame's copy
+            }
+            if (scaled)
+                work += canvas;                              // the first kept frame, resampled whole
+            return work;
+        }
+
+        // The frame size and step for `frames` frames under the texel cap (media/Bitmap.h): fit kMaxSide, then scale
+        // down to the cap but not below kMinAnimationSide, then keep every k-th frame.
+        GifPlan planGif(const GifScan& scan, int frames, int64_t cap)
+        {
+            GifPlan g;
+            g.frames = frames;
+            int fw = 0, fh = 0;
+            detail::fittedSize(scan.w, scan.h, images::kMaxSide, fw, fh);
+            const auto total = [&](int w, int h, int n) { return static_cast<int64_t>(w) * h * n; };
+            if (total(fw, fh, frames) > cap)
+            {
+                const double f = std::sqrt(static_cast<double>(cap) / static_cast<double>(total(fw, fh, frames)));
+                int side = std::max(kMinAnimationSide, static_cast<int>(std::floor(std::max(fw, fh) * f)));
+                side = std::min(side, std::max(fw, fh));
+                detail::fittedSize(scan.w, scan.h, side, fw, fh);
+                while (side > kMinAnimationSide && total(fw, fh, frames) > cap)
+                    detail::fittedSize(scan.w, scan.h, --side, fw, fh);
+            }
+            while (fw * fh > 1 && total(fw, fh, 1) > cap)                // even one frame is too many: smaller still
+                detail::fittedSize(scan.w, scan.h, std::max(1, std::max(fw, fh) - 1), fw, fh);
+            int step = 1;
+            while (total(fw, fh, (frames + step - 1) / step) > cap)
+                ++step;
+            g.fw = fw;
+            g.fh = fh;
+            g.step = step;
+            return g;
+        }
+
+        // The frames read: all of them (up to kMaxAnimationFrames) when their work fits kMaxAnimationWork, else as
+        // many from the start as fit (fewer frames never make the frame size or the step smaller).
+        GifPlan planFrames(const GifScan& scan, int64_t cap)
+        {
+            const int n = std::clamp(scan.frames, 1, kMaxAnimationFrames);
+            GifPlan plan = planGif(scan, n, cap);
+            plan.work = gifWork(scan, n, plan.fw, plan.fh, plan.step);
+            if (plan.work <= static_cast<double>(kMaxAnimationWork))
+                return plan;
+            int lo = 1, hi = n;                              // the most frames whose work fits: lo fits, hi + 1 not
+            while (lo < hi)
+            {
+                const int mid = lo + (hi - lo + 1) / 2;
+                const GifPlan p = planGif(scan, mid, cap);
+                if (gifWork(scan, mid, p.fw, p.fh, p.step) <= static_cast<double>(kMaxAnimationWork))
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            plan = planGif(scan, lo, cap);
+            plan.work = gifWork(scan, lo, plan.fw, plan.fh, plan.step);
+            return plan;
         }
 
         int clampDelay(int ms) noexcept { return ms <= 10 ? 100 : ms; }
@@ -299,6 +467,16 @@ namespace funkgui::media
         }
         if (!checkSize(w, h, why))
             return false;
+        const double perPixel = detail::stbPeakBytesPerPixel(bytes);
+        if (static_cast<double>(w) * h * perPixel > static_cast<double>(kMaxDecodeBytes))
+        {
+            char text[48];
+            std::snprintf(text, sizeof text, "%.4g", perPixel);
+            setWhy(why, "the picture is too large to decode (" + std::to_string(w) + " x " + std::to_string(h)
+                            + " at " + text + " bytes a pixel while decoding; at most "
+                            + std::to_string(kMaxDecodeBytes) + " bytes)");
+            return false;
+        }
         if (!detail::stbDecode(bytes, out, why))
             return false;
         if (out.w != w || out.h != h)                        // header and data disagree: never trust either
@@ -380,6 +558,28 @@ namespace funkgui::media
         return out;
     }
 
+    bool planAnimation(std::span<const uint8_t> bytes, AnimationPlan& out, std::string* why, int64_t maxTexels)
+    {
+        out = AnimationPlan{};
+        if (sniff(bytes) != Format::gif)
+        {
+            setWhy(why, "not a GIF");
+            return false;
+        }
+        const GifScan scan = scanGif(bytes);
+        if (!checkSize(scan.w, scan.h, why))
+            return false;
+        const GifPlan plan = planFrames(scan, std::max<int64_t>(1, maxTexels));
+        out.framesInFile = scan.frames;
+        out.framesRead = plan.frames;
+        out.framesKept = (plan.frames + plan.step - 1) / plan.step;
+        out.frameW = plan.fw;
+        out.frameH = plan.fh;
+        out.step = plan.step;
+        out.work = plan.work;
+        return true;
+    }
+
     bool decodeAnimation(std::span<const uint8_t> bytes, Animation& out, std::string* why, int64_t maxTexels)
     {
         out = Animation{};
@@ -393,8 +593,8 @@ namespace funkgui::media
             out.sourceFrames = 1;
             int fw = 0, fh = 0;
             detail::fittedSize(b.w, b.h, images::kMaxSide, fw, fh);
-            while (maxTexels > 0 && fw > 1 && static_cast<int64_t>(fw) * fh > maxTexels)
-                detail::fittedSize(b.w, b.h, std::max(fw, fh) - 1, fw, fh);
+            while (maxTexels > 0 && fw * fh > 1 && static_cast<int64_t>(fw) * fh > maxTexels)
+                detail::fittedSize(b.w, b.h, std::max(1, std::max(fw, fh) - 1), fw, fh);
             out.frames.push_back(fw == b.w && fh == b.h ? std::move(b) : fitted(b, std::max(fw, fh)));
             out.delaysMs.push_back(0);
             out.loops = 1;
@@ -404,46 +604,47 @@ namespace funkgui::media
         const GifScan scan = scanGif(bytes);
         if (!checkSize(scan.w, scan.h, why))
             return false;
-        const int n = std::clamp(scan.frames, 1, kMaxAnimationFrames);
         const int64_t cap = std::max<int64_t>(1, maxTexels);
-
-        // The frame size and the decimation step (media/Bitmap.h): fit kMaxSide, then scale down to the cap but not
-        // below kMinAnimationSide, then keep every k-th frame.
-        int fw = 0, fh = 0;
-        detail::fittedSize(scan.w, scan.h, images::kMaxSide, fw, fh);
-        const auto total = [&](int w, int h, int frames) { return static_cast<int64_t>(w) * h * frames; };
-        if (total(fw, fh, n) > cap)
-        {
-            const double f = std::sqrt(static_cast<double>(cap) / static_cast<double>(total(fw, fh, n)));
-            int side = std::max(kMinAnimationSide, static_cast<int>(std::floor(std::max(fw, fh) * f)));
-            side = std::min(side, std::max(fw, fh));
-            detail::fittedSize(scan.w, scan.h, side, fw, fh);
-            while (side > kMinAnimationSide && total(fw, fh, n) > cap)
-                detail::fittedSize(scan.w, scan.h, --side, fw, fh);
-        }
-        while (fw * fh > 1 && total(fw, fh, 1) > cap)                // even one frame is too many: smaller still
-            detail::fittedSize(scan.w, scan.h, std::max(1, std::max(fw, fh) - 1), fw, fh);
-        int step = 1;
-        while (total(fw, fh, (n + step - 1) / step) > cap)
-            ++step;
+        const GifPlan plan = planFrames(scan, cap);
+        const int n = plan.frames, fw = plan.fw, fh = plan.fh, step = plan.step;
+        const auto total = [](int w, int h, int frames) { return static_cast<int64_t>(w) * h * frames; };
+        const bool restores = std::any_of(scan.frame.begin(), scan.frame.begin() + std::min<std::ptrdiff_t>(
+                                                                    n, static_cast<std::ptrdiff_t>(scan.frame.size())),
+                                          [](const GifFrameScan& f) { return f.dispose == 3; });
 
         out.sourceW = scan.w;
         out.sourceH = scan.h;
         out.loops = scan.loops;
         int index = 0;
-        const auto onFrame = [&](const uint8_t* rgba, int w, int h, int delayMs) {
+        int64_t pendingDelay = 0;                            // the last kept frame's delay and the dropped ones'
+        std::vector<detail::GifRect> dirty;                  // canvas changed since the last kept frame
+        const auto flushDelay = [&] {
+            if (!out.delaysMs.empty())
+                out.delaysMs.back() = static_cast<int>(std::min<int64_t>(pendingDelay, kMaxAnimationDelayMs));
+        };
+        const auto onFrame = [&](const uint8_t* rgba, int w, int h, int delayMs, const detail::GifRect* changed,
+                                 int count) {
             const int at = index++;
             const int delay = clampDelay(delayMs);
             if (w != scan.w || h != scan.h)
                 return false;                                    // never trust a size the scan did not see
+            for (int i = 0; i < count; ++i)
+            {
+                const detail::GifRect& c = changed[i];
+                const bool inside = std::any_of(dirty.begin(), dirty.end(), [&c](const detail::GifRect& d) {
+                    return c.x >= d.x && c.y >= d.y && c.x + c.w <= d.x + d.w && c.y + c.h <= d.y + d.h;
+                });
+                if (!inside)
+                    dirty.push_back(c);
+            }
             if (at % step != 0)
             {
-                if (!out.delaysMs.empty())
-                    out.delaysMs.back() += delay;
-                return true;
+                pendingDelay += delay;
+                return at + 1 < n;
             }
             if (total(fw, fh, static_cast<int>(out.frames.size()) + 1) > cap)
                 return false;                                    // more frames than the scan counted
+            flushDelay();
             Bitmap b;
             if (fw == w && fh == h)
             {
@@ -451,13 +652,31 @@ namespace funkgui::media
                 b.h = h;
                 b.rgba.assign(rgba, rgba + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
             }
-            else
+            else if (out.frames.empty())
                 detail::resample(rgba, w, h, fw, fh, b);
+            else
+            {
+                // The previous kept frame, resampled again only where the canvas changed since: each texel exactly
+                // what resampling the whole canvas would make.
+                b = out.frames.back();
+                for (const detail::GifRect& r : dirty)
+                {
+                    if (r.w <= 0 || r.h <= 0)
+                        continue;
+                    int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+                    touched(r.x, r.x + r.w, w, fw, x0, x1);
+                    touched(r.y, r.y + r.h, h, fh, y0, y1);
+                    detail::resampleRegion(rgba, w, h, x0, y0, x1, y1, b);
+                }
+            }
+            dirty.clear();
             out.frames.push_back(std::move(b));
             out.delaysMs.push_back(delay);
-            return true;
+            pendingDelay = delay;
+            return at + 1 < n;
         };
-        const bool ok = detail::stbGifFrames(bytes, kMaxAnimationFrames, onFrame, why);
+        const bool ok = detail::stbGifFrames(bytes, n, restores, onFrame, why);
+        flushDelay();
         out.sourceFrames = index;
         if (!ok || out.frames.empty())
         {
