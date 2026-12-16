@@ -468,6 +468,9 @@ int main(int argc, char** argv)
             const uint64_t sel = app.selected();
             notes::NoteWindowView second(m, sel, inter);
             funkgui::HeadlessHost h2(second, 0, 1.0f);
+            h2.setCommandKeyIsMeta(false);           // as the main host: "ctrl+end" and "ctrl+z" below are the command
+                                                     // key's chords on every platform (on macOS it was Cmd, so the
+                                                     // body rows failed there)
             h2.settle(600);
             const uint64_t mainBuilds = app.stats().builds;
             const funkgui::Rect t2 = second.bounds(NotesView::titleId(sel));
