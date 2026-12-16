@@ -2,6 +2,7 @@
 
 #include "BgfxReset.h"
 #include "GradientGpu.h"
+#include "TextGpu.h"
 #include "ImageGpu.h"
 #include "ShaderLibraryDetail.h"
 
@@ -251,6 +252,7 @@ namespace funkgui
         // registry and are uploaded again at their first draw after the next initialisation.
         images::gpu::releaseGpu();
         gradients::gpu::releaseGpu();                // v0.29.0: the gradient program likewise (src/gpu/GradientGpu.h)
+        fonts::gpu::releaseGpu();                    // v0.29.0: the dynamic glyph atlas's texture (src/gpu/TextGpu.h)
         drop(progUiInst_);                           // v0.26.0, before the fragment shader it shares
         drop(vsUiInst_);
         drop(quad_);

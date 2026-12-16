@@ -3,6 +3,7 @@
 #include "GradientGpu.h"
 #include "ImageGpu.h"
 #include "ShaderLibraryDetail.h"
+#include "TextGpu.h"
 
 #include <funkgui/gpu/BgfxContext.h>
 
@@ -18,6 +19,8 @@
 // v0.29.0: gradient draws likewise, each one draw call with the gradient program (src/gpu/GradientGpu.h).
 // v0.26.0: a run of primitives is one instanced draw call over the context's quad (gpu/BgfxSink.h), the same draw calls
 // in the same order; a frame drawn as vertices is the code below as it was.
+// v0.29.0: text runs are text primitives over the dynamic glyph atlas (src/gpu/TextGpu.h), drawn in the order
+// funkgui::coalesceText gives, which is drawSteps' for a frame without runs.
 
 namespace funkgui
 {
@@ -72,12 +75,33 @@ namespace funkgui
         lastDraws_ = 0;
         lastBytes_ = 0;
         images::gpu::sweep();                        // v0.20.0: textures of removed or replaced pictures go
-        if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty())
+        if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty()
+            && list.textRuns.empty())
             return Result::empty;
+
+        // v0.29.0: the dynamic glyph atlas's texture, up to date, before the glyphs' uvs are made from its side.
+        uint32_t atlasGeneration = 0;
+        int atlasSide = 0;
+        const bgfx::TextureHandle glyphAtlas = list.textRuns.empty()
+                                                   ? bgfx::TextureHandle(BGFX_INVALID_HANDLE)
+                                                   : fonts::gpu::texture(atlasGeneration, atlasSide);
+        // A run's glyphs as the text primitives glyphPrim makes; a run of another atlas generation (or with no atlas
+        // texture) as empty quads, so every run keeps its place in the stream and draws nothing.
+        const auto glyphOf = [&](const TextRun& r, const RunGlyph& g) {
+            Prim p = glyphPrim(r, g, atlasSide);
+            if (r.atlas != atlasGeneration || !bgfx::isValid(glyphAtlas))
+                p.x1 = p.x0;
+            return p;
+        };
 
         // v0.26.0: the primitives as instances when the context can and every one of them is instanceable; else as
         // expand()'s vertices, at the head of the vertex buffer as before.
         const bool asInstances = ctx.config().instancing && ctx.instancing() && instances(list, instances_);
+        const auto glyphInstances = asInstances ? static_cast<uint32_t>(instances_.size()) : 0u;
+        if (asInstances)
+            for (const TextRun& r : list.textRuns)
+                for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+                    instances_.push_back(instance(glyphOf(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i])));
         const auto nInstances = asInstances ? static_cast<uint32_t>(instances_.size()) : 0u;
         if (asInstances)
             scratch_.clear();
@@ -119,6 +143,19 @@ namespace funkgui
                 dst += kVerticesPerPrim;
             }
         }
+        const auto textVertices = static_cast<uint32_t>(scratch_.size());
+        if (!asInstances && !list.runGlyphs.empty())
+        {
+            // v0.29.0: the glyphs' vertices after those, run after run, when the primitives are vertices too.
+            scratch_.reserve(scratch_.size() + list.runGlyphs.size() * static_cast<size_t>(kVerticesPerPrim));
+            for (const TextRun& r : list.textRuns)
+                for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+                {
+                    scratch_.resize(scratch_.size() + static_cast<size_t>(kVerticesPerPrim));
+                    expand(glyphOf(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i]),
+                           scratch_.data() + scratch_.size() - kVerticesPerPrim);
+                }
+        }
         const auto n = static_cast<uint32_t>(scratch_.size());
         // v0.26.0: the instance records and the vertices come out of the same transient buffer, records first, each
         // allocation starting at the next multiple of its stride (less than one stride on). Room for both, that
@@ -158,8 +195,40 @@ namespace funkgui
         const float viewSize[4] = { static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), 1.0f / dpi,
                                     info.seconds };
         drawSteps(list, steps_);
-        for (const DrawStep& step : steps_)
+        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
+        for (const DrawStep& step : plan_)
         {
+            if (step.kind == DrawStep::Kind::text)
+            {
+                // v0.29.0: the runs' glyphs as text primitives with the UI program and the dynamic atlas on stage 0.
+                if (!bgfx::isValid(glyphAtlas) || step.first + step.count > list.textRuns.size())
+                    continue;
+                const uint32_t g0 = list.textRuns[step.first].first;
+                const TextRun& last = list.textRuns[step.first + step.count - 1];
+                const uint32_t glyphs = last.first + last.count - g0;
+                if (glyphs == 0)
+                    continue;
+                bgfx::setUniform(ctx.uViewSize(), viewSize);
+                bgfx::setTexture(0, ctx.sTexColor(), glyphAtlas);
+                if (asInstances)
+                {
+                    bgfx::setUniform(ctx.uUnorm8(), unorm8, kUnorm8Vec4s);
+                    bgfx::setVertexBuffer(0, ctx.quad());
+                    bgfx::setIndexBuffer(ctx.quadIndices());
+                    bgfx::setInstanceDataBuffer(&idb, glyphInstances + g0, glyphs);
+                    bgfx::setState(kState);
+                    bgfx::submit(view, ctx.progUiInstanced());
+                }
+                else
+                {
+                    bgfx::setVertexBuffer(0, &tvb, textVertices + g0 * static_cast<uint32_t>(kVerticesPerPrim),
+                                          glyphs * static_cast<uint32_t>(kVerticesPerPrim));
+                    bgfx::setState(kState);
+                    bgfx::submit(view, ctx.progUi());
+                }
+                ++lastDraws_;
+                continue;
+            }
             if (step.kind == DrawStep::Kind::prims && asInstances)
             {
                 // v0.26.0: the same draw call with one instance per primitive of the run.

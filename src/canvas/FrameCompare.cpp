@@ -82,6 +82,22 @@ namespace funkgui
         for (std::size_t i = 0; i < a.gradients.size(); ++i)
             if (!sameGradient(a.gradients[i], b.gradients[i]))
                 return false;
+        // v0.29.0: text runs and their glyphs (a RunGlyph has no padding: compared byte for byte).
+        if (a.textRuns.size() != b.textRuns.size() || a.runGlyphs.size() != b.runGlyphs.size())
+            return false;
+        for (std::size_t i = 0; i < a.textRuns.size(); ++i)
+        {
+            const TextRun& r = a.textRuns[i];
+            const TextRun& t = b.textRuns[i];
+            if (r.at != t.at || r.shaderAt != t.shaderAt || r.imageAt != t.imageAt || r.gradientAt != t.gradientAt
+                || r.first != t.first || r.count != t.count || r.font != t.font || r.colour != t.colour
+                || !sameBits(r.weight, t.weight) || !sameBits(r.aa, t.aa) || !sameBits(r.gamma, t.gamma)
+                || r.atlas != t.atlas || !sameRect(r.clip, t.clip) || r.clipped != t.clipped)
+                return false;
+        }
+        if (!a.runGlyphs.empty()
+            && std::memcmp(a.runGlyphs.data(), b.runGlyphs.data(), a.runGlyphs.size() * sizeof(RunGlyph)) != 0)
+            return false;
         return true;
     }
 }

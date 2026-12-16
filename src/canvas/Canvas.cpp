@@ -3,6 +3,8 @@
 #include <funkgui/canvas/Images.h>
 #include <funkgui/text/TextFit.h>
 
+#include "../text/FontsDetail.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -54,6 +56,7 @@ namespace funkgui
 
     void Canvas::begin(const FrameInfo& info)
     {
+        fonts::detail::frameBegin();                     // v0.29.0: the dynamic atlas is rebuilt here when full
         list_.clear();
         list_.info = info;
         clipDepth_ = 0;                                  // a clip left open by the last frame is dropped
@@ -127,6 +130,11 @@ namespace funkgui
         std::size_t g = gradients.size();
         while (g > 0 && gradients[g - 1].at > clip.first)
             --g;
+        // v0.29.0: the text runs likewise (their glyphs were cut when recorded).
+        std::vector<TextRun>& runs = list_.textRuns;
+        std::size_t t = runs.size();
+        while (t > 0 && runs[t - 1].at > clip.first)
+            --t;
 
         std::vector<Prim>& prims = list_.prims;
         std::size_t keep = clip.first;
@@ -138,6 +146,8 @@ namespace funkgui
                 images[m].at = static_cast<uint32_t>(keep);
             for (; g < gradients.size() && gradients[g].at <= i; ++g)
                 gradients[g].at = static_cast<uint32_t>(keep);
+            for (; t < runs.size() && runs[t].at <= i; ++t)
+                runs[t].at = static_cast<uint32_t>(keep);
             Prim p = prims[i];
             const bool outside = !(p.x1 > cx0) || !(p.x0 < cx1) || !(p.y1 > cy0) || !(p.y0 < cy1);
             if (outside || clip.r.isEmpty())
@@ -170,6 +180,8 @@ namespace funkgui
             images[m].at = static_cast<uint32_t>(keep);
         for (; g < gradients.size(); ++g)
             gradients[g].at = static_cast<uint32_t>(keep);
+        for (; t < runs.size(); ++t)
+            runs[t].at = static_cast<uint32_t>(keep);
         prims.resize(keep);                              // shrinking keeps the capacity
     }
 
@@ -371,6 +383,11 @@ namespace funkgui
 
     float Canvas::capCentreTop(float centreY, const TextStyle& st) const
     {
+        if (st.font != 0)
+        {
+            const text::TextMetrics m = text::metrics(atlas_, st);   // v0.29.0: the style's face
+            return centreY - (m.ascent - m.capHeight * 0.5f);
+        }
         const float scale = st.px / FontAtlasSdf::kBasePx;
         // Top of the em box such that the cap band straddles centreY.
         return centreY - (atlas_.ascent() - atlas_.capHeight() * 0.5f) * scale;
@@ -378,11 +395,18 @@ namespace funkgui
 
     float Canvas::sharedBaselineTop(float otherTop, const TextStyle& other, const TextStyle& mine) const
     {
+        if (other.font != 0 || mine.font != 0)
+            return otherTop + text::metrics(atlas_, other).ascent - text::metrics(atlas_, mine).ascent;   // v0.29.0
         return otherTop + (other.px - mine.px) * (atlas_.ascent() / FontAtlasSdf::kBasePx);
     }
 
     void Canvas::text(const char* s, float x, float y, const TextStyle& st, Col c, Align align)
     {
+        if (st.font != 0)
+        {
+            textRun(s, x, y, st, c, align);              // v0.29.0: a loaded face (src/canvas/CanvasText.cpp)
+            return;
+        }
         if (s == nullptr || !atlas_.baked())
             return;                                      // HR: no font, no text (and nothing counted)
 

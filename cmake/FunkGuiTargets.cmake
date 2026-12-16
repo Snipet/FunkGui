@@ -364,7 +364,7 @@ endif()
 # the custom shaders, the image program, gpuInfo() and, on Apple's platforms, the Metal shader check. Every other
 # file there includes JUCE (EditorHost, FramePump, HostServicesJuce, A11yBridge, GpuPicture, the render views, the
 # cursors, the display link) and joins only with JUCE.
-set(_fg_gpu_without_juce "/src/gpu/(BgfxContext|BgfxSink|ShaderLibrary|ImageGpu|GradientGpu|GpuInfo)\\.cpp$|/src/gpu/nojuce/")
+set(_fg_gpu_without_juce "/src/gpu/(BgfxContext|BgfxSink|ShaderLibrary|ImageGpu|GradientGpu|TextGpu|GpuInfo)\\.cpp$|/src/gpu/nojuce/")
 set(_fg_gpu_mm_without_juce "/src/gpu/ShaderCheckMetal\\.mm$")
 set(_fg_core_sources "")
 set(_fg_all_sources "")

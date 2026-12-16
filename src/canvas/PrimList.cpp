@@ -41,6 +41,18 @@
 // descending, a negative radius, an opacity outside 0..1, anything not finite). A dump without gradient draws is
 // byte for byte what v0.28.0 wrote.
 //
+// v0.29.0, text runs (Canvas::text in a loaded face): a "text" line at its place in drawing order, whose "at", "shader",
+// "image" and "gradient" fields the parser holds to the lines of each kind before it, followed by exactly its glyph
+// count of "tg" lines (and "tg" lines nowhere else):
+//   text at 1 shader 0 image 0 gradient 0  font 2  colour ffe4eaec  weight 0 aa 0.0347 gamma 1  atlas 1  glyphs 2
+//     clip -  live 0  t SLOT_LABEL                                                                         (one line)
+//   tg 10 20 18.5 31  uv 1 1 9.5 12  font 2 glyph 36
+// The text line's fields: the face (>= 1), the colour as a "p" line's c0, the weight, the feather and the gamma, the
+// atlas generation, the glyph count (>= 1), the clip x y w h or "-", live and the tag; a glyph's: its quad x0 y0 x1 y1
+// (logical px), its texels u0 v0 u1 v1 in the atlas, its face and its glyph index. Consecutive runs one draw step
+// apart are written one after another. A run's bounds are not written: the parser takes the union of its quads, as
+// Canvas does. A dump without text runs is byte for byte what it was.
+//
 // v0.20.0, image draws (Canvas::image): an "image" line at its place in drawing order (canvas/Expand.h drawSteps):
 // among the "p" lines by `at`, among the "shader" lines by `shader` (its shaderAt), both of which the parser holds to
 // the lines of each kind before it. Its fields: the picture id, the dst x y w h, the uv x y w h, the radius, the
@@ -161,6 +173,8 @@ namespace funkgui
         images.clear();
         missingImages = 0;
         gradients.clear();
+        textRuns.clear();
+        runGlyphs.clear();
         missingGlyphs = 0;
         std::fill(std::begin(missingFirst), std::end(missingFirst), 0u);
     }
@@ -265,6 +279,38 @@ namespace funkgui
         }
     }
 
+    namespace
+    {
+        // v0.29.0: one "text" line and its "tg" lines (the file comment has the grammar).
+        bool writeRun(std::FILE* f, const TextRun& r, const std::vector<RunGlyph>& glyphs)
+        {
+            bool ok = fprintfC(f, "text at %u shader %u image %u gradient %u  font %u  colour %08x  weight %.9g aa %.9g "
+                                  "gamma %.9g  atlas %u  glyphs %u  clip",
+                               static_cast<unsigned>(r.at), static_cast<unsigned>(r.shaderAt),
+                               static_cast<unsigned>(r.imageAt), static_cast<unsigned>(r.gradientAt),
+                               static_cast<unsigned>(r.font), static_cast<unsigned>(r.colour), dbl(r.weight),
+                               dbl(r.aa), dbl(r.gamma), static_cast<unsigned>(r.atlas),
+                               static_cast<unsigned>(r.count)) >= 0;
+            if (r.clipped)
+                ok = ok && fprintfC(f, " %.9g %.9g %.9g %.9g", dbl(r.clip.x), dbl(r.clip.y), dbl(r.clip.w),
+                                    dbl(r.clip.h)) >= 0;
+            else
+                ok = ok && fprintfC(f, " -") >= 0;
+            ok = ok && fprintfC(f, "  live %d", r.live ? 1 : 0) >= 0;
+            if (r.tag != tags::none)
+                ok = ok && fprintfC(f, "  t %s", tagText(r.tag).c_str()) >= 0;
+            ok = ok && fprintfC(f, "\n") >= 0;
+            for (uint32_t i = 0; ok && i < r.count && static_cast<std::size_t>(r.first) + i < glyphs.size(); ++i)
+            {
+                const RunGlyph& g = glyphs[static_cast<std::size_t>(r.first) + i];
+                ok = fprintfC(f, "tg %.9g %.9g %.9g %.9g  uv %.9g %.9g %.9g %.9g  font %u glyph %u\n", dbl(g.x0),
+                              dbl(g.y0), dbl(g.x1), dbl(g.y1), dbl(g.u0), dbl(g.v0), dbl(g.u1), dbl(g.v1),
+                              static_cast<unsigned>(g.font), static_cast<unsigned>(g.glyph)) >= 0;
+            }
+            return ok;
+        }
+    }
+
     bool PrimList::writeText(std::FILE* f) const
     {
         if (f == nullptr)
@@ -319,6 +365,12 @@ namespace funkgui
             if (step.kind == DrawStep::Kind::gradient)
             {
                 ok = ok && writeGradient(f, gradients[step.first]);   // v0.29.0
+                continue;
+            }
+            if (step.kind == DrawStep::Kind::text)
+            {
+                for (uint32_t k = step.first; k < step.first + step.count; ++k)
+                    ok = ok && writeRun(f, textRuns[k], runGlyphs);   // v0.29.0
                 continue;
             }
             for (std::size_t i = step.first; i < static_cast<std::size_t>(step.first) + step.count; ++i)
@@ -749,6 +801,75 @@ namespace funkgui
             return i == tk.size();
         }
 
+        // v0.29.0: the "text" line (the file comment has its grammar); its glyph count in `count`.
+        bool parseRun(const std::vector<std::string_view>& tk, TextRun& r, uint32_t& count)
+        {
+            r = TextRun{};
+            size_t i = 0;
+            const auto word = [&tk, &i](std::string_view w) { return i < tk.size() && tk[i++] == w; };
+            const auto floats = [&tk, &i](float* v, int n)
+            {
+                for (int k = 0; k < n; ++k)
+                    if (i >= tk.size() || !toFloat(tk[i++], v[k]) || !std::isfinite(v[k]))
+                        return false;
+                return true;
+            };
+            const auto u32 = [&tk, &i](uint32_t& v) { return i < tk.size() && toU32(tk[i++], v); };
+            uint32_t font = 0;
+            if (!word("text") || !word("at") || !u32(r.at) || !word("shader") || !u32(r.shaderAt) || !word("image")
+                || !u32(r.imageAt) || !word("gradient") || !u32(r.gradientAt) || !word("font") || !u32(font)
+                || font == 0 || font > 0xFFFFu || !word("colour") || i >= tk.size() || tk[i].size() != 8
+                || !toHex(tk[i++], r.colour, 8) || !word("weight") || !floats(&r.weight, 1) || !word("aa")
+                || !floats(&r.aa, 1) || !word("gamma") || !floats(&r.gamma, 1) || !word("atlas") || !u32(r.atlas)
+                || !word("glyphs") || !u32(count) || count == 0 || !word("clip"))
+                return false;
+            r.font = static_cast<uint16_t>(font);
+            if (i < tk.size() && tk[i] == "-")
+                ++i;
+            else
+            {
+                float c[4] = {};
+                if (!floats(c, 4))
+                    return false;
+                r.clip = { c[0], c[1], c[2], c[3] };
+                r.clipped = true;
+            }
+            if (!word("live") || i >= tk.size())
+                return false;
+            if (tk[i] == "1")
+                r.live = true;
+            else if (tk[i] != "0")
+                return false;
+            ++i;
+            if (i < tk.size() && (!word("t") || i >= tk.size() || !toTag(tk[i++], r.tag)))
+                return false;
+            return i == tk.size();
+        }
+
+        // v0.29.0: one "tg" line.
+        bool parseRunGlyph(const std::vector<std::string_view>& tk, RunGlyph& g)
+        {
+            g = RunGlyph{};
+            float v[8] = {};
+            uint32_t font = 0;
+            if (tk.size() != 14 || tk[0] != "tg" || tk[5] != "uv" || tk[10] != "font" || tk[12] != "glyph"
+                || !toU32(tk[11], font) || font == 0 || font > 0xFFFFu || !toU32(tk[13], g.glyph))
+                return false;
+            for (int k = 0; k < 8; ++k)
+                if (!toFloat(tk[static_cast<size_t>(k < 4 ? 1 + k : 2 + k)], v[k]) || !std::isfinite(v[k]))
+                    return false;
+            g.x0 = v[0];
+            g.y0 = v[1];
+            g.x1 = v[2];
+            g.y1 = v[3];
+            g.u0 = v[4];
+            g.v0 = v[5];
+            g.u1 = v[6];
+            g.v1 = v[7];
+            g.font = static_cast<uint16_t>(font);
+            return true;
+        }
+
         bool parseGlyphs(const std::vector<std::string_view>& tk, PrimList& out)
         {
             if (tk.size() < 3 || tk.size() > 3 + std::size(out.missingFirst) || tk[1] != "missing"
@@ -771,6 +892,7 @@ namespace funkgui
                               kImages = 1u << 4 };
             uint32_t seen = 0;
             bool v2 = false, first = true;
+            uint32_t runGlyphsLeft = 0;                  // v0.29.0: "tg" lines the last "text" line still expects
             std::vector<std::string_view> tk;
             tk.reserve(32);
 
@@ -789,6 +911,30 @@ namespace funkgui
                     continue;
 
                 const std::string_view k = tk[0];
+                if (runGlyphsLeft > 0 || k == "tg")
+                {
+                    // v0.29.0: a text run's glyphs, right after its "text" line and nowhere else.
+                    RunGlyph g;
+                    if (runGlyphsLeft == 0 || !parseRunGlyph(tk, g))
+                        return false;
+                    out.runGlyphs.push_back(g);
+                    if (--runGlyphsLeft == 0)
+                    {
+                        // The union of the run's quads, as Canvas computes it.
+                        TextRun& r = out.textRuns.back();
+                        const RunGlyph& g0 = out.runGlyphs[r.first];
+                        float x0 = g0.x0, y0 = g0.y0, x1 = g0.x1, y1 = g0.y1;
+                        for (std::size_t q = r.first + 1u; q < out.runGlyphs.size(); ++q)
+                        {
+                            x0 = std::min(x0, out.runGlyphs[q].x0);
+                            y0 = std::min(y0, out.runGlyphs[q].y0);
+                            x1 = std::max(x1, out.runGlyphs[q].x1);
+                            y1 = std::max(y1, out.runGlyphs[q].y1);
+                        }
+                        r.bounds = { x0, y0, x1 - x0, y1 - y0 };
+                    }
+                    continue;
+                }
                 if (first)
                 {
                     first = false;
@@ -863,6 +1009,19 @@ namespace funkgui
                         return false;
                     out.gradients.push_back(d);
                 }
+                else if (v2 && k == "text")
+                {
+                    TextRun r;
+                    uint32_t count = 0;
+                    if (!parseRun(tk, r, count) || r.at != out.prims.size() || r.shaderAt != out.shaders.size()
+                        || r.imageAt != out.images.size() || r.gradientAt != out.gradients.size()
+                        || count > (1u << 24))
+                        return false;
+                    r.first = static_cast<uint32_t>(out.runGlyphs.size());
+                    r.count = count;
+                    out.textRuns.push_back(r);
+                    runGlyphsLeft = count;
+                }
                 else if (v2 && k == "images")
                 {
                     // "images missing N", N > 0 (a frame that missed none has no such line)
@@ -874,7 +1033,7 @@ namespace funkgui
                 else
                     return false;
             }
-            return (seen & kClear) != 0 && (seen & kView) != 0;
+            return runGlyphsLeft == 0 && (seen & kClear) != 0 && (seen & kView) != 0;
         }
     }
 

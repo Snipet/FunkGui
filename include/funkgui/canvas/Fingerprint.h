@@ -55,6 +55,15 @@ namespace funkgui
         // the stops' colours and the opacity are not hashed (values, like colours). Live ones, tags and extents as for
         // shader draws. A frame without gradient draws hashes exactly as before v0.29.0; legacyHr ignores them.
         int   gradients = 0;
+        // v0.29.0: text runs (PrimList::textRuns) hashed into `text` after the text primitives, in order: each mixes
+        // `at`, `shaderAt`, `imageAt`, `gradientAt`, its font, whether it was clipped, its glyph count, its weight, aa,
+        // gamma (0 under themeInvariant, as a text primitive's) and clip ({} when not), quantised, then per glyph its
+        // face and glyph index and its quad x0 y0 x1 y1, quantised: the run's geometry and which glyphs it draws, not
+        // its colour, nor the glyphs' atlas texels (they depend on what the process drew before) nor the atlas
+        // generation. Live ones, tags and extents (its bounds) as for shader draws. A frame without text runs hashes
+        // exactly as before v0.29.0; legacyHr ignores them. runGlyphs counts the hashed runs' glyphs.
+        int   textRuns = 0;
+        int   runGlyphs = 0;
     };
 
     Fingerprint fingerprint(const PrimList&, const FingerprintOptions& = {});
@@ -63,6 +72,7 @@ namespace funkgui
     // counts and extents as exact num rows, and <prefix>.tag.<NAME> per tag. (02 §3.9 wrote this against a
     // test::Metric list; Harness v2, frozen at FZ0, records rows on the Probe itself, so the sink is the Probe.)
     // v0.19.0: <prefix>.shaders (exact) only when it is not 0, so a frame without shader draws has the rows it had.
-    // v0.20.0: <prefix>.images likewise; v0.29.0: <prefix>.gradients likewise.
+    // v0.20.0: <prefix>.images likewise; v0.29.0: <prefix>.gradients likewise, and <prefix>.textruns with
+    // <prefix>.runglyphs.
     void addMetrics(test::Probe&, std::string_view prefix, const Fingerprint&);
 }

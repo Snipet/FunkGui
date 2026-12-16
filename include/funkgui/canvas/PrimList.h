@@ -143,6 +143,54 @@ namespace funkgui
     };
     static_assert(std::is_trivially_copyable_v<GradientDraw>, "a GradientDraw is plain data");
 
+    // ---- v0.29.0 addition: a text run (Canvas::text with TextStyle::font != 0) ----------------------------------------
+    // One call's glyphs in a loaded face (text/Fonts.h), in order with everything else: after prims[at - 1] and before
+    // prims[at], after shaders[shaderAt - 1], images[imageAt - 1] and gradients[gradientAt - 1] and before the next of
+    // each (each count is what had been recorded before it), as GradientDraw's rule. The other draws keep exactly the
+    // fields they had, and a frame without text runs is exactly what it was (the Prim layout, the vertex and instance
+    // streams, the UI shaders, the dump, the fingerprints, the draw steps). Text in the bundled face (font 0) is never
+    // a run: it stays text primitives.
+    //
+    // Each glyph is a quad in logical px with its texel rectangle in the dynamic glyph atlas (text/Fonts.h) of
+    // generation `atlas`, already cut to the clip in force when it was recorded (as Canvas::popClip cuts a text
+    // primitive: a glyph wholly outside is dropped, one across an edge is cut there with its texel coordinates
+    // interpolated), so no sink needs a scissor for it. What every sink draws, glyph by glyph: the text primitive
+    // canvas/Expand.h glyphPrim() makes of it (kind text, the run's colour, d1 = weight, aa, gamma; uv = texels / the
+    // atlas side when drawn), through fs_ui.sc's TEXT branch (SoftRaster's mirror of it) with the dynamic atlas in
+    // place of the bundled one: the bundled text's maths, unchanged. A run whose generation is not the atlas's when it
+    // is drawn draws nothing. The dump (PrimList::writeText) writes a "text" line and its "tg" lines at its place;
+    // fingerprints: canvas/Fingerprint.h.
+    struct RunGlyph
+    {
+        float    x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;   // the quad, logical px (cut to the clip)
+        float    u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;   // texels in the dynamic atlas (cut likewise)
+        uint16_t font = 0;                    // the face the glyph came from (the run's, or a fallback)
+        uint16_t reserved = 0;                // 0
+        uint32_t glyph = 0;                   // its glyph index in that face
+    };
+    static_assert(sizeof(RunGlyph) == 40 && std::is_trivially_copyable_v<RunGlyph>, "a RunGlyph is 40 bytes of data");
+
+    struct TextRun
+    {
+        uint32_t at = 0;                      // the primitives recorded before it (counted after a clip cut them)
+        uint32_t shaderAt = 0;                // the shader draws recorded before it
+        uint32_t imageAt = 0;                 // the image draws recorded before it
+        uint32_t gradientAt = 0;              // the gradient draws recorded before it
+        uint32_t first = 0, count = 0;        // its glyphs: PrimList::runGlyphs[first, first + count), count >= 1
+        uint16_t font = 0;                    // TextStyle::font of the call (>= 1)
+        uint32_t colour = 0;                  // RGBA8 packed as Prim::c0
+        float    weight = 0.0f;               // TextStyle::weight
+        float    aa = 0.0f;                   // the feather half-width in field units (Canvas::text's, as for font 0)
+        float    gamma = 1.0f;                // FrameInfo::textGamma when recorded
+        uint32_t atlas = 0;                   // the atlas generation its texel coordinates belong to
+        Rect     bounds{};                    // the union of its glyph quads (logical px)
+        Rect     clip{};                      // the clip in force when recorded (the open clips intersected), or {}
+        bool     clipped = false;             // whether a clip was in force
+        bool     live = false;                // the canvas's live flag when recorded (Canvas::setLive)
+        Tag      tag = 0;                     // the canvas's tag when recorded
+    };
+    static_assert(std::is_trivially_copyable_v<TextRun>, "a TextRun is plain data");
+
     struct PrimList
     {
         FrameInfo            info{};
@@ -160,6 +208,10 @@ namespace funkgui
         uint32_t missingImages = 0;
         // v0.29.0: the frame's gradient draws in recording order (`at`, `shaderAt` and `imageAt` never decrease).
         std::vector<GradientDraw> gradients;
+        // v0.29.0: the frame's text runs in recording order (`at`, `shaderAt`, `imageAt` and `gradientAt` never
+        // decrease), and their glyphs, run after run (each run's `first` is the glyphs recorded before it).
+        std::vector<TextRun>  textRuns;
+        std::vector<RunGlyph> runGlyphs;
 
         void clear();                         // empties everything, keeps the vectors' capacity
         // Dump v2 (§3.8); false on a write error. v0.19.0: each shader draw is a line before the "p" line of prims[at]
@@ -173,10 +225,17 @@ namespace funkgui
         // has the grammar):
         //   gradient at 12 shader 1 image 0  rect 10 20 200 100  radii 6 6 6 6  opacity 1  linear pad  angle 90
         //     centre 0.5 0.5  radius 0.5 0.5  stops 2 0 ff0000ff 1 0000ffff  clip -  live 0  t X       (one line)
+        // v0.29.0: each text run is a "text" line in drawing order among the others, followed by one "tg" line per
+        // glyph (src/canvas/PrimList.cpp has the grammar):
+        //   text at 12 shader 0 image 0 gradient 0  font 2  colour ffe4eaec  weight 0 aa 0.0347 gamma 1  atlas 1
+        //     glyphs 2  clip -  live 0  t X                                                                  (one line)
+        //   tg 10 20 18.5 31  uv 1 1 9.5 12  font 2 glyph 36
         bool writeText(std::FILE*) const;
         // Accepts HR's v1 and v2; false on malformed input. A "shader" line (v2 only) must have at == the number of "p"
         // lines before it; an "image" line (v2 only) at == the "p" lines and shader == the "shader" lines before it;
-        // a "gradient" line (v2 only, v0.29.0) at, shader and image == the "p", "shader" and "image" lines before it.
+        // a "gradient" line (v2 only, v0.29.0) at, shader and image == the "p", "shader" and "image" lines before it;
+        // a "text" line (v2 only, v0.29.0) at, shader, image and gradient likewise, and exactly its glyph count of "tg"
+        // lines right after it (and "tg" lines nowhere else).
         static bool parseText(std::string_view, PrimList&);
     };
 }

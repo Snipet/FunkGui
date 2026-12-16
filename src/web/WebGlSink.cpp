@@ -272,6 +272,11 @@ namespace funkgui
         if (gradientVertexArray_ != 0)
             glDeleteVertexArrays(1, &gradientVertexArray_);
         gradientProgram_ = gradientVertexArray_ = 0;
+        // v0.29.0: the glyph atlas texture; the next one uploads the whole atlas.
+        if (textTexture_ != 0)
+            glDeleteTextures(1, &textTexture_);
+        textTexture_ = 0;
+        textUpload_ = fonts::AtlasUpload{};
         uGradViewSize_ = uGradRect_ = uGradRadii_ = uGradGeom_ = uGradParams_ = uGradRange_ = uGradPos_ = uGradCol_
             = -1;
         imagesSwept_ = 0;
@@ -414,8 +419,13 @@ namespace funkgui
         glClear(GL_COLOR_BUFFER_BIT);
         ++frames_;
         sweepImages();                               // v0.20.0: textures of removed or replaced pictures go
-        if (list.prims.empty() && list.images.empty() && list.gradients.empty())
+        if (list.prims.empty() && list.images.empty() && list.gradients.empty() && list.textRuns.empty())
             return Result::empty;
+
+        // v0.29.0: the dynamic glyph atlas up to date before the glyphs' uvs are made from its side.
+        uint32_t atlasGeneration = 0;
+        int atlasSide = 0;
+        const uint32_t glyphAtlas = list.textRuns.empty() ? 0u : textAtlas(atlasGeneration, atlasSide);
 
         // The primitives' vertices, then (v0.20.0) each image draw's six, in list order, in one buffer.
         expand(list, scratch_);
@@ -442,6 +452,19 @@ namespace funkgui
                 dst += kVerticesPerPrim;
             }
         }
+        const auto textVertices = static_cast<GLint>(scratch_.size());
+        for (const TextRun& r : list.textRuns)
+        {
+            // v0.29.0: each run's glyphs after those (BgfxSink's rule: another generation's glyphs are empty quads).
+            for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+            {
+                Prim p = glyphPrim(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i], atlasSide);
+                if (r.atlas != atlasGeneration || glyphAtlas == 0)
+                    p.x1 = p.x0;
+                scratch_.resize(scratch_.size() + static_cast<std::size_t>(kVerticesPerPrim));
+                expand(p, scratch_.data() + scratch_.size() - kVerticesPerPrim);
+            }
+        }
         const auto n = static_cast<GLsizei>(scratch_.size());
 
         glBindBuffer(GL_ARRAY_BUFFER, buffer_);
@@ -463,6 +486,7 @@ namespace funkgui
         // The draw calls in drawing order (drawSteps). Shader draws draw nothing here and split no run: the runs on
         // either side of one are one draw call, so a frame without image draws is the one call it always was.
         drawSteps(list, steps_);
+        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
         GLint runFirst = 0;
         GLsizei runCount = 0;
         const auto flushRun = [&]()
@@ -478,10 +502,29 @@ namespace funkgui
             glDrawArrays(GL_TRIANGLES, runFirst, runCount);
             runCount = 0;
         };
-        for (const DrawStep& step : steps_)
+        for (const DrawStep& step : plan_)
         {
             if (step.kind == DrawStep::Kind::shader)
                 continue;
+            if (step.kind == DrawStep::Kind::text)
+            {
+                // v0.29.0: the runs' glyphs with the UI program and the glyph atlas.
+                flushRun();
+                if (glyphAtlas == 0 || step.first + step.count > list.textRuns.size())
+                    continue;
+                const uint32_t g0 = list.textRuns[step.first].first;
+                const TextRun& last = list.textRuns[step.first + step.count - 1];
+                const auto glyphs = static_cast<GLsizei>(last.first + last.count - g0);
+                glUseProgram(program_);
+                glBindVertexArray(vertexArray_);
+                glUniform4f(uViewSize_, static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), aa,
+                            info.seconds);
+                glBindTexture(GL_TEXTURE_2D, glyphAtlas);
+                glDisable(GL_SCISSOR_TEST);
+                glDrawArrays(GL_TRIANGLES, textVertices + static_cast<GLint>(g0) * kVerticesPerPrim,
+                             glyphs * kVerticesPerPrim);
+                continue;
+            }
             if (step.kind == DrawStep::Kind::prims)
             {
                 const auto first = static_cast<GLint>(step.first) * kVerticesPerPrim;
@@ -544,6 +587,45 @@ namespace funkgui
         glDisable(GL_SCISSOR_TEST);
         lastVertices_ = static_cast<uint32_t>(n);
         return Result::submitted;
+    }
+
+    // ---- v0.29.0: the glyph atlas texture (web/WebGlSink.h) ---------------------------------------------------------
+
+    uint32_t WebGlSink::textAtlas(uint32_t& generation, int& side)
+    {
+        fonts::AtlasUpload& u = textUpload_;
+        if (fonts::syncAtlas(u))
+        {
+            glActiveTexture(GL_TEXTURE0);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            if (u.whole || textTexture_ == 0)
+            {
+                if (textTexture_ != 0)
+                    glDeleteTextures(1, &textTexture_);
+                textTexture_ = 0;
+                if (u.side > 0)
+                {
+                    glGenTextures(1, &textTexture_);
+                    glBindTexture(GL_TEXTURE_2D, textTexture_);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, u.side, u.side, 0, GL_RED, GL_UNSIGNED_BYTE,
+                                 u.pixels.size() == static_cast<std::size_t>(u.side) * static_cast<std::size_t>(u.side)
+                                     ? u.pixels.data()
+                                     : nullptr);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
+            }
+            else if (u.w > 0 && u.h > 0)
+            {
+                glBindTexture(GL_TEXTURE_2D, textTexture_);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, u.x, u.y, u.w, u.h, GL_RED, GL_UNSIGNED_BYTE, u.pixels.data());
+            }
+        }
+        generation = u.generation;
+        side = u.side;
+        return textTexture_;
     }
 
     // ---- v0.20.0: picture textures (web/WebGlSink.h) ----------------------------------------------------------------

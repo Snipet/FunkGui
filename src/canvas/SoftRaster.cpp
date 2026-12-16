@@ -2,6 +2,7 @@
 
 #include <funkgui/canvas/Expand.h>
 #include <funkgui/canvas/Images.h>
+#include <funkgui/text/Fonts.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,19 +70,29 @@ namespace funkgui
 
         float mixf(float a, float b, float t) noexcept { return a + (b - a) * t; }
 
-        // texture2DLod(s_texColor, uv, 0).x: bilinear over texel centres, clamped to the edge texels.
-        float sampleAtlas(const std::vector<uint8_t>& px, float u, float v) noexcept
+        // The R8 texture fs_ui.sc's s_texColor samples: the bundled atlas (kAtlasW x kAtlasH), or (v0.29.0) the dynamic
+        // glyph atlas of text/Fonts.h for a text run's glyphs.
+        struct AtlasView
         {
-            constexpr int W = FontAtlasSdf::kAtlasW, H = FontAtlasSdf::kAtlasH;
-            if (px.size() < static_cast<size_t>(W) * static_cast<size_t>(H))
+            const std::vector<uint8_t>* px = nullptr;
+            int w = 0, h = 0;
+        };
+
+        // texture2DLod(s_texColor, uv, 0).x: bilinear over texel centres, clamped to the edge texels.
+        float sampleAtlas(const AtlasView& view, float u, float v) noexcept
+        {
+            const int W = view.w, H = view.h;
+            if (view.px == nullptr || W <= 0 || H <= 0 || view.px->size() < static_cast<size_t>(W) * static_cast<size_t>(H))
                 return 0.0f;
+            const std::vector<uint8_t>& px = *view.px;
             const float fx = std::clamp(u * static_cast<float>(W) - 0.5f, 0.0f, static_cast<float>(W - 1));
             const float fy = std::clamp(v * static_cast<float>(H) - 0.5f, 0.0f, static_cast<float>(H - 1));
             const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
             const int x1 = std::min(x0 + 1, W - 1), y1 = std::min(y0 + 1, H - 1);
             const float tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
-            const auto at = [&px](int x, int y) noexcept {
-                return static_cast<float>(px[static_cast<size_t>(y) * W + static_cast<size_t>(x)]) / 255.0f;
+            const auto at = [&px, W](int x, int y) noexcept {
+                return static_cast<float>(px[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)])
+                     / 255.0f;
             };
             return mixf(mixf(at(x0, y0), at(x1, y0), tx), mixf(at(x0, y1), at(x1, y1), tx), ty);
         }
@@ -114,7 +125,7 @@ namespace funkgui
 
         // One primitive's fs_ui.sc output at local position (lx, ly), straight alpha.
         Rgba shade(const Prim& p, const Rgba& c0, const Rgba& c1, float lx, float ly, float aa,
-                   const std::vector<uint8_t>& atlas) noexcept
+                   const AtlasView& atlas) noexcept
         {
             const float kind = p.d2[2];
             if (kind < 0.5f)
@@ -279,7 +290,7 @@ namespace funkgui
         std::vector<Rgba> fb(static_cast<size_t>(W) * static_cast<size_t>(H),
                              Rgba{ static_cast<float>(clear.r) / 255.0f, static_cast<float>(clear.g) / 255.0f,
                                    static_cast<float>(clear.b) / 255.0f, static_cast<float>(clear.a) / 255.0f });
-        const std::vector<uint8_t>& field = atlas.pixels();
+        const AtlasView field{ &atlas.pixels(), FontAtlasSdf::kAtlasW, FontAtlasSdf::kAtlasH };
 
         // v0.19.0: a shader draw's placeholder (SoftRaster.h shaderPlaceholder), opaque, over rect ∩ clip.
         const auto placeholder = [&fb, W, H, scale, dpi](const ShaderDraw& s)
@@ -432,8 +443,8 @@ namespace funkgui
             }
         };
 
-        // One primitive: fs_ui.sc per sample (the file comment).
-        const auto primitive = [&fb, W, H, scale, aa, &field](const Prim& p)
+        // One primitive: fs_ui.sc per sample (the file comment), with `tex` as s_texColor.
+        const auto primitiveWith = [&fb, W, H, scale, aa](const Prim& p, const AtlasView& tex)
         {
             if (!(p.x1 > p.x0) || !(p.y1 > p.y0))
                 return;                                       // empty or not finite: the GPU draws nothing either
@@ -459,7 +470,7 @@ namespace funkgui
                     if (fx < p.x0 || !(fx < p.x1))
                         continue;
                     const float lx = mixf(p.d0[0], p.e0[0], (fx - p.x0) / qw);
-                    const Rgba s = shade(p, c0, c1, lx, ly, aa, field);
+                    const Rgba s = shade(p, c0, c1, lx, ly, aa, tex);
                     const float a = clamp01(s.a);
                     if (!(a > 0.0f))
                         continue;
@@ -470,6 +481,26 @@ namespace funkgui
                     d.a = a + d.a * (1.0f - a);
                 }
             }
+        };
+
+        const auto primitive = [&primitiveWith, &field](const Prim& p) { primitiveWith(p, field); };
+
+        // v0.29.0: the text runs' glyphs, as the text primitives glyphPrim() makes, over the dynamic atlas as it is
+        // while this runs (a copy, taken at the first run); a run of another generation draws nothing.
+        fonts::AtlasUpload dynamic;
+        bool haveDynamic = false;
+        const auto textRun = [&](const TextRun& r)
+        {
+            if (!haveDynamic)
+            {
+                fonts::syncAtlas(dynamic);
+                haveDynamic = true;
+            }
+            if (r.atlas != dynamic.generation || dynamic.side <= 0)
+                return;
+            const AtlasView view{ &dynamic.pixels, dynamic.side, dynamic.side };
+            for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+                primitiveWith(glyphPrim(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i], dynamic.side), view);
         };
 
         // In drawing order (canvas/Expand.h drawSteps): runs of primitives, and each shader draw (v0.19.0) and image
@@ -484,6 +515,9 @@ namespace funkgui
                 image(list.images[step.first]);
             else if (step.kind == DrawStep::Kind::gradient)
                 gradient(list.gradients[step.first]);            // v0.29.0
+            else if (step.kind == DrawStep::Kind::text)
+                for (uint32_t k = step.first; k < step.first + step.count && k < list.textRuns.size(); ++k)
+                    textRun(list.textRuns[k]);                   // v0.29.0
             else
                 for (std::size_t i = step.first; i < static_cast<std::size_t>(step.first) + step.count; ++i)
                     primitive(list.prims[i]);

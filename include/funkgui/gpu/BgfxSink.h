@@ -37,6 +37,18 @@
 // is process-wide, made at the first gradient draw and destroyed when bgfx shuts down. Consecutive gradient draws are
 // not batched (one draw call each).
 //
+// v0.29.0, text runs (Canvas::text in a loaded face; canvas/PrimList.h TextRun): each run's glyphs are the text
+// primitives canvas/Expand.h glyphPrim makes, drawn with BgfxContext's UI program (fs_ui.sc's TEXT branch, unchanged)
+// with the dynamic glyph atlas (text/Fonts.h; src/gpu/TextGpu.h: one process-wide R8 texture, updated by the
+// rectangles that changed, made again when the atlas grew or was rebuilt, destroyed with bgfx) on stage 0 in place of
+// the font texture; as instances after the primitives' records when the primitives are instances, else as vertices
+// after the gradient draws'. The draw calls follow funkgui::coalesceText's plan, not drawSteps' order itself: a text
+// step is moved past runs of primitives that no glyph of it overlaps and joins the text steps it meets, so a screen of
+// labels over boxes is two draw calls (every box, then every label; fg.desktop.text measures it), and each text step is
+// one draw call. A frame without runs has the plan drawSteps gives, so it is submitted exactly as before. A run of
+// another atlas generation draws nothing (its glyphs are empty quads in the stream). No scissor: the glyphs were cut to
+// their clip when recorded.
+//
 // v0.26.0, primitives as instances: while BgfxContext::instancing() and its Config::instancing are true, a run of
 // primitives is one instanced draw call of BgfxContext::progUiInstanced() (shaders/vs_ui_inst.sc with fs_ui.sc) over
 // the context's unit quad and its indices, one 80-byte record per primitive (canvas/Expand.h Inst,
@@ -86,7 +98,7 @@ namespace funkgui
         uint32_t lastVertexCount() const noexcept { return lastVertices_; }
         // v0.19.0: the bgfx::submit() calls the last submit() made (0 unless it returned submitted): 1 for a frame
         // without shader draws; with them, its runs of primitives plus the shader draws that drew (v0.20.0: and the
-        // image draws that drew; v0.29.0: and the gradient draws that drew).
+        // image draws that drew; v0.29.0: and the gradient draws that drew, and one per text step of the plan).
         uint32_t lastDrawCalls() const noexcept { return lastDraws_; }
         // v0.20.0: the picture textures alive in the process, over every sink (diagnostics, tests).
         static uint32_t imageTextureCount() noexcept;
@@ -100,6 +112,7 @@ namespace funkgui
         std::vector<Vtx> scratch_;                   // 6 * (prims as vertices + shader, image, gradient draws), kept
         std::vector<Inst> instances_;                // v0.26.0: one per primitive as an instance, capacity kept
         std::vector<DrawStep> steps_;                // v0.19.0: the frame's draw calls, capacity kept
+        std::vector<DrawStep> plan_;                 // v0.29.0: steps_ with text steps joined (coalesceText)
         uint32_t overflows_ = 0;
         uint32_t lastVertices_ = 0;
         uint32_t lastDraws_ = 0;
