@@ -64,7 +64,7 @@ namespace funkgui::ui
         bool hasSlot(const Node& n, Slot s)
         {
             return n.el->hasHandlers && n.el->handlers && n.el->handlers->has(s)
-                && (!n.el->disabled || allowedWhenDisabled(s));
+                && (!n.disabled || allowedWhenDisabled(s));
         }
 
         PointerFields pointerFields(const PointerEvent& e)
@@ -111,7 +111,7 @@ namespace funkgui::ui
             if (fn == nullptr || !*fn)
                 continue;
             e.bounds = screenBorder(n);
-            e.disabled = d.el->disabled;
+            e.disabled = d.disabled;
             setLocal(e, e.bounds);
             (*fn)(e);
             ran = true;
@@ -283,7 +283,7 @@ namespace funkgui::ui
             {
                 MouseEvent one = m;
                 one.bounds = screenBorder(n);
-                one.disabled = nodes[n].el->disabled;
+                one.disabled = nodes[n].disabled;
                 setLocal(one, one.bounds);
                 nodes[n].el->handlers->mouse[static_cast<int>(Slot::mouseLeave) - static_cast<int>(Slot::doubleClick)](one);
                 handlerRan = true;
@@ -295,7 +295,7 @@ namespace funkgui::ui
             {
                 MouseEvent one = m;
                 one.bounds = screenBorder(n);
-                one.disabled = nodes[n].el->disabled;
+                one.disabled = nodes[n].disabled;
                 setLocal(one, one.bounds);
                 nodes[n].el->handlers->mouse[static_cast<int>(Slot::mouseEnter) - static_cast<int>(Slot::doubleClick)](one);
                 handlerRan = true;
@@ -342,17 +342,65 @@ namespace funkgui::ui
         }
     }
 
+    // FIX-UI-C: document order, with each overlay's elements right after its anchor's subtree (HTML's popover
+    // order); overlays without an anchor in the tree (a modal, a placed rectangle) after everything, in layer order.
+    void View::Impl::tabOrder(std::vector<uint32_t>& out) const
+    {
+        out.clear();
+        if (overlays.empty())
+        {
+            for (uint32_t i = 0; i < nodes.size(); ++i)
+                out.push_back(i);
+            return;
+        }
+        // after[n]: the overlays to insert once node n (the last node of an anchor's subtree) is out
+        std::vector<std::pair<uint32_t, uint32_t>> after;   // (node, overlay)
+        for (size_t k = 0; k < overlays.size(); ++k)
+        {
+            const uint32_t an = overlayAnchor(k);
+            if (an != kNone && nodes[an].layer != k + 1 && overlays[k].node < nodes.size())
+                after.push_back({ nodes[an].end - 1u, static_cast<uint32_t>(k) });
+        }
+        std::sort(after.begin(), after.end());
+        std::vector<uint8_t> done(overlays.size(), 0);
+        const auto emit = [&](auto& self_, uint32_t first, uint32_t end, int depth) -> void
+        {
+            for (uint32_t i = first; i < end; ++i)
+            {
+                out.push_back(i);
+                if (depth > 64)
+                    continue;
+                auto it = std::lower_bound(after.begin(), after.end(), std::make_pair(i, 0u));
+                for (; it != after.end() && it->first == i; ++it)
+                    if (done[it->second] == 0)
+                    {
+                        done[it->second] = 1;
+                        const uint32_t oroot = overlays[it->second].node;
+                        self_(self_, oroot, nodes[oroot].end, depth + 1);
+                    }
+            }
+        };
+        emit(emit, 0, mainCount, 0);
+        for (size_t k = 0; k < overlays.size(); ++k)
+            if (done[k] == 0 && overlays[k].node < nodes.size())
+            {
+                done[k] = 1;
+                emit(emit, overlays[k].node, nodes[overlays[k].node].end, 0);
+            }
+    }
+
     bool View::Impl::moveFocus(bool backwards)
     {
         std::vector<uint32_t>& stops = focusStops;
         stops.clear();
         const int trap = topOverlay([](const OverlayOptions& o) { return o.trapFocus; });
-        for (uint32_t i = 0; i < nodes.size(); ++i)
+        tabOrder(tabScratch);
+        for (uint32_t i : tabScratch)
         {
             const Node& d = nodes[i];
-            if (trap >= 0 && d.layer != static_cast<uint16_t>(trap + 1))
-                continue;                            // a focus trap: its overlay's elements only
-            if (d.el->focusable && !d.el->disabled && d.el->tabIndex >= 0 && d.visible())
+            if (trap >= 0 && !pressInside(i, static_cast<size_t>(trap) + 1u))
+                continue;                            // a focus trap: its overlay's elements (and those above it) only
+            if (d.el->focusable && !d.disabled && d.el->tabIndex >= 0 && d.visible())
                 stops.push_back(i);
         }
         if (stops.empty())
@@ -456,6 +504,39 @@ namespace funkgui::ui
         return moved;
     }
 
+    // FIX-UI-C (REVIEW-C #12): whole notches for a stepping control.
+    void View::Impl::wheelNotches(uint32_t target, MouseWheelEvent& we)
+    {
+        const uint64_t ident = target == kNone ? 0 : nodes[target].ident;
+        float* acc[2] = { &wheelAccY, &wheelAccX };
+        const float d[2] = { we.dy, we.dx };
+        int* out[2] = { &we.notches, &we.notchesX };
+        if (ident != wheelIdent)
+        {
+            wheelIdent = ident;
+            wheelAccY = wheelAccX = 0.0f;
+        }
+        for (int a = 0; a < 2; ++a)
+        {
+            const float units = d[a] / scroll::kWheelNotch;
+            if (d[a] == 0.0f || !std::isfinite(units))
+                continue;
+            if (!we.smooth)
+            {
+                *acc[a] = 0.0f;
+                const float r = std::round(units);
+                *out[a] = r == 0.0f ? (units > 0.0f ? 1 : -1) : static_cast<int>(std::clamp(r, -1000.0f, 1000.0f));
+                continue;
+            }
+            if ((*acc[a] > 0.0f && units < 0.0f) || (*acc[a] < 0.0f && units > 0.0f))
+                *acc[a] = 0.0f;                      // it turned
+            *acc[a] = std::clamp(*acc[a] + units, -1000.0f, 1000.0f);
+            const float whole = std::trunc(*acc[a]);
+            *out[a] = static_cast<int>(whole);
+            *acc[a] -= whole;
+        }
+    }
+
     // ---- press bookkeeping --------------------------------------------------------------------------------------
 
     void View::Impl::endPress()
@@ -485,12 +566,44 @@ namespace funkgui::ui
         tipSuppressed = tipIdent != 0;
     }
 
+    // FIX-UI-C (REVIEW-C #3): a press is inside overlay k (layer k) when it hit k, or an overlay whose chain of
+    // anchors leads into k (a nested popover, whichever was called first in build()), or an overlay above k that has
+    // no anchor element (an overlay placed by rectangle, typically opened from k). An overlay whose anchors lead to
+    // the tree outside k is not inside k.
+    bool View::Impl::pressInside(uint32_t target, size_t layer) const
+    {
+        if (target == kNone)
+            return false;
+        const size_t start = nodes[target].layer;
+        size_t l = start;
+        for (int guard = 0; l != 0 && guard < 64; ++guard)
+        {
+            if (l == layer)
+                return true;
+            const uint32_t an = overlayAnchor(l - 1);
+            if (an == kNone)
+                return start > layer;
+            l = nodes[an].layer;
+        }
+        return false;
+    }
+
+    uint32_t View::Impl::overlayAnchor(size_t k) const
+    {
+        const OverlayRec& r = overlays[k];
+        if (r.anchorIdent != 0)
+            return nodeByIdent(r.anchorIdent);
+        if (!r.opt.anchorId.empty())
+            return nodeById(r.opt.anchorId);
+        return kNone;
+    }
+
     void View::Impl::dismissOutside(uint32_t target)
     {
         for (size_t k = overlays.size(); k > 0; --k)
         {
             const OverlayRec& o = overlays[k - 1];
-            const bool inside = target != kNone && nodes[target].layer == k;
+            const bool inside = pressInside(target, k);
             if (o.opt.dismissOnOutsidePress && o.opt.onDismiss && !inside && !(target != kNone && inOverlayAnchor(o, target)))
             {
                 const auto dismiss = o.opt.onDismiss;
@@ -597,7 +710,7 @@ namespace funkgui::ui
 
         uint32_t focusTo = kNone;
         for (uint32_t n = target; n != kNone; n = im.nodes[n].parent)
-            if (im.nodes[n].el->focusable && !im.nodes[n].el->disabled)
+            if (im.nodes[n].el->focusable && !im.nodes[n].disabled)
             {
                 focusTo = n;
                 break;
@@ -761,6 +874,7 @@ namespace funkgui::ui
             w.dy = std::isfinite(e.dy) ? e.dy : 0.0f;
             w.smooth = e.smooth;
             w.mods = e.mods;
+            im.wheelNotches(target, w);
             im.bubble(target, w, Slot::wheel);
             consumed = w.propagationStopped() || w.defaultPrevented();
             if (!w.defaultPrevented())
@@ -812,7 +926,7 @@ namespace funkgui::ui
             else if (e.key == Key::tab && !chord && !e.mods.alt)
                 consumed = im.moveFocus(e.mods.shift) || consumed;
             else if (fd != nullptr && (e.key == Key::enter || (e.key == Key::space && !fd->textInput)) && !chord
-                     && !fd->disabled && fd->hasHandlers && fd->handlers && fd->handlers->has(Element::Slot::click))
+                     && !im.nodes[focused].disabled && fd->hasHandlers && fd->handlers && fd->handlers->has(Element::Slot::click))
             {
                 ClickEvent c;
                 c.keyboard = true;
@@ -853,7 +967,7 @@ namespace funkgui::ui
     {
         const auto& im = *impl_;
         const uint32_t f = im.nodeByIdent(im.focusIdent);
-        return f != kNone && im.nodes[f].el->textInput && !im.nodes[f].el->disabled;
+        return f != kNone && im.nodes[f].el->textInput && !im.nodes[f].disabled;
     }
 
     Rect View::textInputRect() const
@@ -974,7 +1088,7 @@ namespace funkgui::ui
         const detail::ElementData& d = *im.nodes[n].el;
         if (action == A11yAction::press || action == A11yAction::toggle)
         {
-            if (!d.disabled)
+            if (!im.nodes[n].disabled)
             {
                 ClickEvent c;
                 c.keyboard = true;
@@ -985,13 +1099,23 @@ namespace funkgui::ui
         }
         else if (action == A11yAction::focus)
         {
-            if (d.focusable && !d.disabled)
+            if (d.focusable && !im.nodes[n].disabled)
                 im.setFocus(n, true);
         }
-        else if (d.hasHandlers && d.handlers && d.handlers->a11y && !d.disabled)
+        else if (d.hasHandlers && d.handlers && d.handlers->a11y && !im.nodes[n].disabled)
         {
             d.handlers->a11y(action, value);
             im.handlerRan = true;
+        }
+        else if (action == A11yAction::showMenu && !im.nodes[n].disabled && d.hasHandlers && d.handlers
+                 && d.handlers->has(Element::Slot::click))
+        {
+            // FIX-UI-C: showMenu on an element without onA11yAction clicks it (a select opens its menu at its box)
+            ClickEvent c;
+            c.keyboard = true;
+            const Rect b = im.screenBorder(n);
+            c.view = { b.centreX(), b.centreY() };
+            im.clickAt(n, c);
         }
         im.endDispatch();
     }

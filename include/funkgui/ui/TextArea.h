@@ -55,8 +55,8 @@
 //   select all (Cmd/Ctrl+A); Tab moves the focus unless tabInserts. A selection collapses to its start or end on
 //   Left/Right (and Up/Down move from that end). Read-only: the moves, select all and copy only.
 // - Pointer: a press places the caret (Shift extends), a drag selects (the pointer is captured; held above or below
-//   the field it scrolls, 60 px/s plus 12 px/s per px of distance, advanced by the View's ticks through a running
-//   BuildContext::tween, so it stands still while ease::timeScale() is 0), a double press selects a word and a triple
+//   the field it scrolls, 60 px/s plus 12 px/s per px of distance, advanced by the View's ticks through the
+//   component tick hook, Element::onTick, so it moves at any ease::timeScale()), a double press selects a word and a triple
 //   press a paragraph without its line feed (a drag after them extends by words or paragraphs). The wheel scrolls the
 //   field while it can move, then the containers around it; a press on a scrollbar drags its thumb.
 // - Clipboard through the host: copy, cut, paste. Pasted text keeps '\n' and tabs, turns "\r\n" and a lone '\r' into

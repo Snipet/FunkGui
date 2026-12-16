@@ -70,6 +70,11 @@ namespace funkgui::ui
         float dx = 0.0f, dy = 0.0f;
         bool  smooth = false;
         Mods  mods{};
+        // FIX-UI-C (REVIEW-C #12): whole notches this event completes, for a control that steps (a slider): a notched
+        // wheel's delta in notches (scroll::kWheelNotch each, at least one per event), and for smooth deltas the
+        // View's running sum over the events that reached the same element (in kWheelNotch units; the remainder is
+        // kept, and dropped when the wheel moves to another element or turns). Signs follow dy and dx.
+        int   notches = 0, notchesX = 0;
     };
 
     // onKeyDown: every key the host sends, to the focused element first (the root when nothing has focus), bubbling.
@@ -130,5 +135,19 @@ namespace funkgui::ui
     struct ScrollEvent : Event
     {
         Point offset{};
+    };
+
+    // onTick (FIX-UI-C): the component tick hook. While an element with an onTick handler is displayed, the View calls
+    // it once per tick, whatever the rate (before update() and the rebuild, under the dispatch guard: it may change
+    // state, give commands, or call View::invalidate()). Unlike other handlers it neither rebuilds the View nor asks for
+    // full rate by itself: call invalidate() when what it changed is read by build(), and View::requestFrame() on every
+    // tick it needs the next one soon (an auto-scroll while a drag holds the pointer past an edge); a handler that only
+    // keeps a clock up to date (a caret blink, repainted by Element::animate(period)) runs at the host's idle rate.
+    // Not called for a disabled element. `dt` is the tick's own (not scaled by funkgui::ease::timeScale(): a drag's
+    // auto-scroll still moves at time scale 0).
+    struct TickEvent : Event
+    {
+        float  dt = 0.0f;                            // the tick's seconds (>= 0)
+        double time = 0.0;                           // View::time() after this tick's dt
     };
 }

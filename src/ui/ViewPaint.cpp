@@ -531,7 +531,7 @@ namespace funkgui::ui
                         info.active = (n.states & stateBit(State::active)) != 0;
                         info.focused = (n.states & stateBit(State::focus)) != 0;
                         info.focusVisible = (n.states & stateBit(State::focusVisible)) != 0;
-                        info.disabled = n.el->disabled;
+                        info.disabled = n.disabled;
                         info.checked = n.el->checked;
                         info.selected = n.el->selected;
                         info.time = time;

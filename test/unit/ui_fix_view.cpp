@@ -8,7 +8,8 @@
 // coming rebuild makes (in a handler, before invalidate()), dropped and counted when no build makes it; #7 a token
 // set assigned through tokens(); #13 tokens set to their own value, rule() inside build(), a rule edit restyling
 // without a rebuild; #8 NaN scroll offsets and wheel deltas; #9 nothing non-finite reaches the Canvas; #12 hover
-// hit-tested again after a wheel scroll and a rebuild; #15 a tree 2,000 deep (left out below 256, counted);
+// hit-tested again after a wheel scroll and a rebuild; #15 a tree 2,000 deep (left out from ui::kMaxDepth = 128
+// levels, counted; FIX-UI-C: was 256);
 // #14 incremental restyle, scroll and culling (restyled-node counts, painted/culled counts, and a few hundred random
 // interaction sequences whose recorded frame equals a full rebuild's, dump for dump); timings at 10,000 rows (notes).
 // Interface: bounds() inside build() and onLayout(); ViewOptions' designated and fluent forms and default minimum;
@@ -556,7 +557,8 @@ int main(int argc, char** argv)
         host.move(5, 5);
         std::vector<funkgui::A11yItem> items;
         v.accessibility(items);
-        P.eq("depth.nodes_capped", static_cast<int64_t>(v.stats().nodes), 257);
+        // FIX-UI-C: the View keeps the levels the layout lays out, 0 .. ui::kMaxDepth - 1 (was 257 at a limit of 256)
+        P.eq("depth.nodes_capped", static_cast<int64_t>(v.stats().nodes), ui::kMaxDepth);
         P.eq("depth.too_deep_counted", static_cast<int64_t>(v.stats().tooDeep), 1);
     }
 

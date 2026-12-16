@@ -35,7 +35,8 @@
 //   command's or the focus trap's focus/blur, onDismiss, onScroll, a11y actions, canvas() and measure callbacks, rule
 //   functions, onLayout) runs with the View marked busy, and a flush(), resize() or rebuild it asks for is done after
 //   it returns. A build() that throws leaves the View usable (the exception propagates; the old tree stays).
-// - Depth: elements nested deeper than 256 levels are left out of the tree (not laid out, painted or hit-tested;
+// - Depth: the levels the layout engine lays out are kept, ui::kMaxDepth (128, ui/Layout.h; the root is level 0, an
+//   overlay's root level 1); elements nested deeper are left out of the tree (not laid out, painted or hit-tested;
 //   ViewStats::tooDeep counts them), so no tree pass recurses deeper than that on a small (e.g. a plug-in's) stack.
 // - The root element is laid out in the View's logical size (its width and height default to auto: width fills the
 //   View, height is its content's; use sizeFull() to fill both). Edges are snapped to whole logical px
@@ -124,18 +125,30 @@
 // Escape, call onDismiss) and a focus trap (Tab stays inside; when it opens the focus moves to its first focusable
 // element, when it closes the focus goes back to where it was, if that element still exists). ui/Components.h builds
 // tooltip, popover, modal and dialog on it.
+// FIX-UI-C: an anchor may be an element of another overlay (a tooltip on a dialog's button, a popover in a popover):
+// overlays are placed after the tree in dependency order (an anchor's overlay first, whatever order build() called
+// them in). For light dismiss a press is inside an overlay when it hits it, or an overlay whose chain of anchors leads
+// into it (a nested popover), or an overlay above it that has no anchor element; so a press in a nested popover keeps
+// its parents open. In the Tab order an overlay's elements come right after its anchor's subtree (overlays without an
+// anchor element after the whole tree); a focus trap keeps Tab inside its overlay and the overlays nested in it.
 //
-// Fonts: the root's (and each overlay's) inherited font is the `font` token (a face id of text/Fonts.h; 0, the bundled
-// face, by default): `StyleSheet::global().set("font", float(fonts::find("Inter")))` sets a whole application's face.
+// Fonts: the root's (and each overlay's) inherited font is the `font` token (a face id of text/Fonts.h) when a sheet
+// sets it, else the View's default face (ViewOptions::font, setDefaultFont(); 0, the bundled face, by default):
+// `StyleSheet::global().set("font", float(fonts::find("Inter")))` sets a whole application's face, and
+// `ViewOptions().defaultFont(id)` one View's in a way no token swap undoes.
 // Element::font(id) and a rule's font(id) set a subtree's, inherited down as CSS's font-family.
 //
 // Time (UI-COMPONENTS): time() is the sum of every tick's dt; transitions (ui/Transition.h), tweens and springs, caret
 // blinks and tooltip delays all advance with it. wantsFullRate() is also true while a transition, tween or spring
-// moves, or an animate()d element is displayed.
+// moves (not while a transition only waits out its delay: FIX-UI-C), an animate(0) element can be seen (displayed,
+// not transparent, inside the view and its clips, not wholly under an opaque overlay: FIX-UI-C; an animate(period)
+// one repaints only then too).
 //
 // Accessibility: accessibility() lists every displayed element with a role (and text() not inside one) with a stable
 // id (from its identity), its bounds, title (label, else its descendants' text), value, range, checked and enabled
-// states. a11yAction press or toggle clicks the element, focus focuses it, and the rest go to onA11yAction.
+// states. a11yAction press or toggle clicks the element, focus focuses it, and the rest go to onA11yAction (FIX-UI-C:
+// showMenu on an element without one clicks it, so a select opens its menu at its own box). A value set with
+// Element::a11yValueFn is asked for here, when accessibility() lists the element. Disabled is inherited (Element.h).
 
 #include <funkgui/core/Geometry.h>
 #include <funkgui/core/Theme.h>
@@ -192,8 +205,11 @@ namespace funkgui::ui
         bool  resizable = true;
         float layoutGrid = 1.0f;                     // edges snap to 1 / layoutGrid logical px (2: a 2x device grid;
                                                      // 0: unsnapped)
+        uint16_t font = 0;                           // FIX-UI-C: the default face (text/Fonts.h id; 0 the bundled one),
+                                                     // used when no sheet sets the `font` token; survives token swaps
 
         ViewOptions& size(int w, int h) noexcept { width = w; height = h; return *this; }
+        ViewOptions& defaultFont(uint16_t faceId) noexcept { font = faceId; return *this; }
         ViewOptions& minSize(int w, int h) noexcept { minWidth = w; minHeight = h; return *this; }
         ViewOptions& fixed() noexcept { resizable = false; return *this; }
         ViewOptions& grid(float g) noexcept { layoutGrid = g; return *this; }
@@ -207,8 +223,8 @@ namespace funkgui::ui
         // FIX-UI-B
         uint64_t droppedCommands = 0;                // focus/scroll commands whose element no build after them had
         uint64_t refusedRules = 0;                   // StyleSheet::rule() calls refused inside build()
-        uint32_t tooDeep = 0;                        // elements of the last build nested deeper than kViewMaxDepth
-                                                     // (256), left out with their subtrees
+        uint32_t tooDeep = 0;                        // elements of the last build nested deeper than ui::kMaxDepth
+                                                     // levels (128), left out with their subtrees
         uint32_t restyledNodes = 0;                  // nodes the last restyle computed (all after a build)
         uint32_t painted = 0, culled = 0;            // the last draw(): subtrees painted, subtrees skipped as unseen
     };
@@ -268,8 +284,11 @@ namespace funkgui::ui
         // `easing`, and the View rebuilds each tick until it lands (exactly on the target). A key not asked for in a
         // build is forgotten after it. Keys are the View's own namespace (not element ids).
         float  tween(std::string_view key, float target, float seconds, Easing easing = Easing::easeInOut) const;
-        // The same with a damped spring (stiffness and damping per unit mass), integrated in fixed 1/240 s steps; it
-        // lands when within 1e-3 of the target at a speed below 1e-3 per second, and then snaps to it.
+        // The same with a damped spring (stiffness and damping per unit mass), advanced by its exact solution over each
+        // tick (FIX-UI-C, REVIEW-C #4: stable for any parameters); it lands when within 1e-3 of the target at a speed
+        // below 1e-3 per second, and then snaps to it. Stiffness is clamped to 0.01 .. 1e6 and damping to 0 .. 1e6
+        // (a non-finite or negative one takes its default); damping 0 (no friction: it would never settle) lands at
+        // once; a spring still moving 20 s after its last new target, or whose state stops being finite, snaps.
         float  spring(std::string_view key, float target, float stiffness = 170.0f, float damping = 26.0f) const;
 
     private:
@@ -301,6 +320,10 @@ namespace funkgui::ui
         // ---- style -------------------------------------------------------------------------------------------------
         StyleSheet& styleSheet();                    // the View's own sheet (edits restyle at the next tick)
         void        setStyleSheet(StyleSheet sheet);
+        // FIX-UI-C: the face the root inherits when no sheet sets the `font` token (ViewOptions::font; rebuilds). A
+        // token swap that drops `font` falls back to it, so an application's face survives a theme change.
+        void        setDefaultFont(uint16_t faceId);
+        uint16_t    defaultFont() const noexcept;
 
         // ---- retained state by id (false, {} or nullptr when no element in the tree has the id) -------------------
         bool  isHovered(std::string_view id) const;
@@ -319,6 +342,15 @@ namespace funkgui::ui
         // (ViewStats::droppedCommands) if that build has no such element either. A focus or blur replaces one still
         // waiting; inside build() a command is for the tree being built. Their focus/blur handlers run as an event's
         // do: a rebuild they ask for happens after them.
+        // When an invalidate() is needed (FIX-UI-C, B2b #6): a command changes the View's own state (focus, scroll
+        // offsets) and restyles and repaints by itself; it never rebuilds unless a focus/blur/scroll handler it fires
+        // runs. So: inside an element handler nothing more is needed (any handler that runs rebuilds). Outside one (a
+        // timer, App::post, another window, update(), a menu or file-chooser callback you wrote, onTick): a command
+        // whose element exists needs nothing; focus(id)/scrollTo(id) for an element that your model change has yet to
+        // create needs invalidate() too, or it waits for some later build (and is dropped after it); and a change to
+        // the model that build() reads needs invalidate() in every case (the View cannot see your model). A build()
+        // that shows a focus or scroll offset (isFocused(), scrollOffset()) is rebuilt by the handler the command
+        // fires, if the element has one; otherwise invalidate() after the command.
         void focus(std::string_view id);
         void blur();
         void scrollTo(std::string_view id, float x, float y);   // clamped; a coordinate that is not finite: ignored
@@ -359,6 +391,9 @@ namespace funkgui::ui
         BuildContext&      context() noexcept;
         const ViewOptions& options() const noexcept;
         const ViewStats&   stats() const noexcept;
+        // The merged tokens (theme, defaults(), global(), its own sheet) with the components' derived tokens filled
+        // in where no sheet set them (surface, border, inputBg, …: ui::componentTokens, Components.h), so application
+        // code reads the colours the components draw with.
         const Tokens&      tokens() const;
         double             time() const noexcept;    // UI-COMPONENTS: seconds ticked (the sum of tick(dt)'s dt)
         // UI-COMPONENTS: what BuildContext's overlay(), tween() and spring() call (the same rules).

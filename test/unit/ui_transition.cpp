@@ -138,7 +138,8 @@ int main(int argc, char** argv)
         host.tick(1, kDt);
         host.tick(4, kDt);                           // the delay: 4 frames
         P.eq("delay.waits", v.computedStyle("box")->visual.background.b, 0);
-        P.eq("delay.full_rate_meanwhile", v.wantsFullRate(), 1);
+        // FIX-UI-C (REVIEW-C #14): a delay is waited out at the host's idle rate (this row wanted full rate)
+        P.eq("delay.idle_rate_meanwhile", v.wantsFullRate(), 0);
         host.tick(2, kDt);
         P.eq("delay.eased", v.computedStyle("box")->visual.background.b, mixed(0, 255, easeValue(Easing::easeOut, 0.25f)));
         P.eq("delay.settle", host.settle(100, kDt), 6);   // 4 delay + 8 run in all

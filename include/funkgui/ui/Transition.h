@@ -20,7 +20,10 @@
 // - An interrupted transition starts from the value shown at that moment. A transition finishes on the tick at which
 //   the time since it started (the sum of the ticks' dt, in double) reaches delay + seconds; that tick shows the end
 //   value exactly. seconds and delay are multiplied by funkgui::ease::timeScale() (0: no animation).
-// - While any transition runs, the View restyles each tick (no rebuild), wantsFullRate() is true and needsDraw() too.
+// - While any transition moves, the View restyles each tick (no rebuild), wantsFullRate() is true and needsDraw() too.
+//   While transitions only wait out their delays (FIX-UI-C, REVIEW-C #14), nothing is restyled or repainted and
+//   wantsFullRate() stays false: the ticks a host gives at its idle rate (12 a second in FunkGui's hosts) advance the
+//   delay, and the tick that passes it starts the motion (at the progress the elapsed time gives) and the full rate.
 // - Element::appear(seconds, from) is the enter transition: an element that is new in the tree (its identity was not
 //   in the last build) starts at its style refined by `from` (paint properties) and transitions to its style. Exit
 //   transitions (a removed element animating out) are not provided: a removed element is gone at the rebuild.

@@ -24,7 +24,8 @@
 //   for prose (any face, UTF-8, wrapping; autoGrow) and codeEditor(cx, id, value, onChange, CodeEditorOptions) for
 //   code (monospaced, highlighted in the tokens' colours, line numbers): components with state of their own (caret,
 //   undo) keep it in cx.state under their id; the text stays yours.
-// - tabs(cx, id, active, labels, onChange, panel): only the active tab's panel is built.
+// - tabs(cx, id, active, labels, onChange, panels): every tab's panel stays mounted (the inactive ones display:
+//   none), so a text field keeps its caret and undo across a tab switch.
 // - select(cx, index, options, onChange) and contextMenu(cx, items, onChoose): menus are the host's.
 // - virtualList(cx, id, count, rowHeight, row): only the rows in view are built (the count under the list says so).
 // - popover(cx, anchorId, content, onDismiss) and dialog(cx, id, title, body, footer, onClose): overlays are called
@@ -60,15 +61,15 @@ public:
         refilter();
     }
 
-    // The face is loaded once per process (fonts::find answers a second View) and made the View's default through
-    // the `font` token of its sheet; every component inherits it.
+    // The face is loaded once per process (fonts::find answers a second View) and made the View's default face
+    // (setDefaultFont: no token set has to carry it); every component inherits it.
     void onAttach() override
     {
         uint16_t face = funkgui::fonts::find("Inter");
         if (face == 0)
             face = funkgui::fonts::loadFile(interPath_.string().c_str(), "Inter");
         if (face != 0)
-            styleSheet().set("font", static_cast<float>(face));
+            setDefaultFont(face);
     }
 
     // ---- The model: a plain struct, compared with == to know what is unsaved ---------------------------------------
@@ -111,7 +112,7 @@ public:
                                   .tooltip("Tab moves, arrows choose, Enter or Space presses, Escape closes")))
             .child(div().flex1().overflowYScroll().px(20).pt(10).pb(16)
                        .child(tabs(cx, "tabs", tab_, { "General", "Audio", "Advanced", "About" },
-                                   [this](int i) { tab_ = i; }, panel(cx))))
+                                   [this](int i) { tab_ = i; }, panels(cx))))
             .child(modelLines(th))
             .child(div().flex().itemsCenter().gap(8).px(20).py(10).borderT(1, th.ink16)
                        .child(text(lastChange_).flex1().nowrap().ellipsis().textSize(12).textColor(th.ink52))
@@ -175,16 +176,15 @@ private:
         return row;
     }
 
-    Element panel(BuildContext& cx)
+    std::vector<Element> panels(BuildContext& cx)
     {
-        auto columns = div().flex().flexWrap().gap(28).itemsStart();
-        switch (tab_)
-        {
-            case 0: return std::move(columns.child(project(cx)).child(editor(cx)));
-            case 1: return std::move(columns.child(device()).child(monitoring(cx)));
-            case 2: return std::move(columns.child(cache(cx)).child(developer(cx)));
-            default: return about();
-        }
+        const auto columns = [] { return div().flex().flexWrap().gap(28).itemsStart(); };
+        std::vector<Element> p;
+        p.push_back(columns().child(project(cx)).child(editor(cx)));
+        p.push_back(columns().child(device()).child(monitoring(cx)));
+        p.push_back(columns().child(cache(cx)).child(developer(cx)));
+        p.push_back(about());
+        return p;
     }
 
     // ---- General ------------------------------------------------------------------------------------------------

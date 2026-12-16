@@ -55,7 +55,7 @@ public:
         if (face_ == 0)
             face_ = funkgui::fonts::loadFile(interPath_.string().c_str(), "Inter");
         if (face_ != 0)
-            styleSheet().set("font", static_cast<float>(face_));
+            setDefaultFont(face_);                   // the View's own face: a token swap keeps it
     }
 
     // Each tick: the readout's numbers once a second, and the rows whose collapse finished leave the model.
@@ -368,8 +368,6 @@ private:
     {
         palette_ = i;
         Tokens t;                                        // no colours: the window's theme shows through
-        if (face_ != 0)
-            t.set("font", static_cast<float>(face_));    // the face is a token too: setTokens replaces every one
         if (i == 1)
             t.set("ground", rgb(0x1b1530)).set("ink100", rgb(0xf1e9ff)).set("ink70", rgb(0xc2b5e0))
              .set("ink52", rgb(0x9a8cc0)).set("ink32", rgb(0x6a5d90)).set("ink16", rgb(0x3a3058))

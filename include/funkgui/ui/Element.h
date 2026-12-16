@@ -171,7 +171,11 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT(Element, key, (std::string_view k), (k));
         FUNKGUI_UI_FLUENT(Element, cls, (std::string_view classes), (classes));     // space-separated; adds to the classes already given
         FUNKGUI_UI_FLUENT(Element, type, (std::string_view name), (name));       // the type name selectors match (div, text, … or a component's)
-        FUNKGUI_UI_FLUENT(Element, disabled, (bool on = true), (on));          // :disabled; not focusable, no click, keys or drags
+        // :disabled; not focusable, no click, keys or drags. Inherited (FIX-UI-C, REVIEW-C #5; HTML's
+        // fieldset[disabled]): every descendant of a disabled element is disabled too: it matches :disabled, leaves
+        // the Tab order, takes no focus on a press, gets only the events a disabled element gets (Event::disabled
+        // true) and is listed with enabled false. An overlay does not inherit from the element it is anchored to.
+        FUNKGUI_UI_FLUENT(Element, disabled, (bool on = true), (on));
         FUNKGUI_UI_FLUENT(Element, checked, (bool on = true), (on));           // :checked; also makes its a11y item checkable
         FUNKGUI_UI_FLUENT(Element, selected, (bool on = true), (on));          // :selected
 
@@ -253,6 +257,9 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT_F(Element, onDragEnd, (F&& f), (std::forward<F>(f))) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
         FUNKGUI_UI_FLUENT_F(Element, onFilesDropped, (F&& f), (std::forward<F>(f))) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
         FUNKGUI_UI_FLUENT_F(Element, onScroll, (F&& f), (std::forward<F>(f))) { return bind<ScrollEvent>(Slot::scroll, std::forward<F>(f)); }
+        // FIX-UI-C: called every tick while the element is displayed (Events.h TickEvent: asks for neither a rebuild
+        // nor full rate by itself).
+        FUNKGUI_UI_FLUENT_F(Element, onTick, (F&& f), (std::forward<F>(f))) { return bind<TickEvent>(Slot::tick, std::forward<F>(f)); }
         // An assistive technology's setValue, increment, decrement or showMenu on this element's item (press and
         // toggle click it; focus focuses it).
         FUNKGUI_UI_FLUENT(Element, onA11yAction, (A11yActionFn f), (std::move(f)));
@@ -276,6 +283,11 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT(Element, role, (A11yRole r), (r));
         FUNKGUI_UI_FLUENT(Element, label, (std::string text), (std::move(text)));
         FUNKGUI_UI_FLUENT(Element, a11yValue, (std::string text), (std::move(text)));
+        // FIX-UI-C: the value without a copy per build: fn runs only when View::accessibility() lists the element (a
+        // host asks after a11yRevision() changes or when an assistive technology reads it), never during a build or a
+        // draw. It lives in the tree like a handler (until the next rebuild) and must only read: it may not change the
+        // View or the application's model. Set, it is the value (a11yValue() is ignored).
+        FUNKGUI_UI_FLUENT(Element, a11yValueFn, (std::function<std::string()> fn), (std::move(fn)));
         FUNKGUI_UI_FLUENT(Element, a11yRange, (double v, double lo, double hi, double step = 0.0), (v, lo, hi, step));   // A11yItem's value interface
 
         // ---- UI-COMPONENTS: tooltips, enter transitions, animation ----------------------------------------------------
@@ -331,7 +343,7 @@ namespace funkgui::ui
         enum class Slot : uint8_t
         {
             click, doubleClick, contextMenu, mouseDown, mouseUp, mouseMove, mouseEnter, mouseLeave, wheel, keyDown,
-            textInput, focus, blur, dragStart, drag, dragEnd, filesDropped, keyUp, composition, scroll, count
+            textInput, focus, blur, dragStart, drag, dragEnd, filesDropped, keyUp, composition, scroll, tick, count
         };
 
     private:
@@ -357,6 +369,7 @@ namespace funkgui::ui
         Element& on(Slot, std::function<void(const DragEvent&)>);
         Element& on(Slot, std::function<void(const DropEvent&)>);
         Element& on(Slot, std::function<void(const ScrollEvent&)>);
+        Element& on(Slot, std::function<void(const TickEvent&)>);
 
         friend struct detail::ElementAccess;
         detail::ElementData* d_ = nullptr;
