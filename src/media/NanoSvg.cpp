@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -110,6 +111,61 @@ namespace funkgui::media
             unsigned int* at;
             unsigned int  parsed;
         };
+
+        // ---- The rasterisation budget (media/Svg.h kMaxSvgWork) --------------------------------------------------
+        // nanosvg rasterises shape by shape, its fill and its stroke each a pass: the pass flattens every cubic into
+        // edges (halving it until it is flat to 0.5 px, at most 1024 pieces; a stroke adds both sides and each corner's
+        // join, a round one ncap pieces, and each open end's cap), sorts them, then walks every row of the raster in
+        // 5 sub-scanlines: it steps every active edge, inserts each new edge by a linear walk of the x-sorted active
+        // list, and clears and blends a row of the raster. The estimate, in edge steps, at the largest raster the
+        // document can be asked for (its longer side images::kMaxSide px):
+        //   per pass: rows * (2 + width / 512)                  the rows (each a memset and 5 empty sub-scanlines)
+        //           + 5 * rows / kBands * sum_b A_b              stepping: A_b the edges active in band b of kBands
+        //           + sum_b new_b * A_b                          inserting: new_b the edges that start in band b
+        //           + 16 * edges                                 flattening, sorting
+        // with A_b counted from each cubic's vertical extent (its control points, a stroke's half width added): 2 for
+        // a fill, 4 for a stroke (both sides); the counts are upper bounds (curves are estimated high). Measured on a
+        // 4-core Linux container under load 12, documents just under 2^27: 0.5 to 0.65 s of CPU for one 4096-px raster
+        // (thousands of shapes; a fan of crossing edges), 0.2 to 0.3 s for curve-heavy and round-joined wide strokes,
+        // of which about 0.1 s is any 4096 x 4096 raster's own clearing and conversion.
+        constexpr int    kBands = 64;
+        constexpr double kSubsamples = 5.0;                 // nanosvgrast.h NSVG__SUBSAMPLES
+        constexpr double kTessTol = 0.25;                   // nanosvgrast.h r->tessTol
+        constexpr double kMaxFlatten = 1024.0;              // nanosvgrast.h: no subdivision past level 10
+
+        // How many edges nanosvg flattens one cubic into at `scale` px per unit: it splits in halves until the control
+        // points lie within 0.5 px of the chord, each split dividing that distance by about 4.
+        double flattenCount(const float* p, double scale) noexcept
+        {
+            const double dx = static_cast<double>(p[6]) - p[0], dy = static_cast<double>(p[7]) - p[1];
+            const double chord = std::hypot(dx, dy);
+            double dev = 0.0;
+            if (chord > 1e-9)
+                dev = (std::fabs((p[2] - static_cast<double>(p[6])) * dy - (p[3] - static_cast<double>(p[7])) * dx)
+                       + std::fabs((p[4] - static_cast<double>(p[6])) * dy - (p[5] - static_cast<double>(p[7])) * dx))
+                      / chord;
+            else
+                dev = std::hypot(static_cast<double>(p[2]) - p[0], static_cast<double>(p[3]) - p[1])
+                      + std::hypot(static_cast<double>(p[4]) - p[0], static_cast<double>(p[5]) - p[1]);
+            dev *= scale;
+            double n = 1.0;
+            while (dev >= 0.5 && n < kMaxFlatten)
+            {
+                dev *= 0.25;
+                n *= 2.0;
+            }
+            return n;
+        }
+
+        // nanosvgrast.h nsvg__curveDivs(lineWidth / 2, pi, tessTol): the pieces of a round join or cap.
+        double roundDivs(double halfWidthPx) noexcept
+        {
+            if (!(halfWidthPx > 0.0))
+                return 2.0;
+            const double da = std::acos(halfWidthPx / (halfWidthPx + kTessTol)) * 2.0;
+            const double divs = da > 0.0 ? std::ceil(3.14159265358979323846 / da) : 1e9;
+            return std::max(2.0, divs);
+        }
     }
 
     struct SvgDocument::Impl
@@ -117,6 +173,7 @@ namespace funkgui::media
         NSVGimage*      image = nullptr;
         NSVGrasterizer* rast = nullptr;
         float w = 0.0f, h = 0.0f;
+        double work = 0.0;                           // the rasterisation estimate (kMaxSvgWork)
         bool  current = false;                       // the text names currentColor
         unsigned int sentinel = 0;                   // what currentColor was parsed as (rgb)
         std::vector<Slot> slots;
@@ -160,6 +217,17 @@ namespace funkgui::media
                 }
                 if (!finite(s->strokeWidth) || s->strokeWidth < 0.0f)
                     s->strokeWidth = 0.0f;
+                {
+                    // A stroke whose half width is the diagonal of the box holding the canvas and the shape covers
+                    // every canvas pixel from any of its points: wider draws the same pixels, with more join pieces.
+                    const double ux0 = std::min(0.0, static_cast<double>(s->bounds[0]));
+                    const double uy0 = std::min(0.0, static_cast<double>(s->bounds[1]));
+                    const double ux1 = std::max(static_cast<double>(d.w), static_cast<double>(s->bounds[2]));
+                    const double uy1 = std::max(static_cast<double>(d.h), static_cast<double>(s->bounds[3]));
+                    const double most = 2.0 * std::hypot(ux1 - ux0, uy1 - uy0);
+                    if (static_cast<double>(s->strokeWidth) > most)
+                        s->strokeWidth = static_cast<float>(most);
+                }
                 if (!finite(s->miterLimit) || s->miterLimit < 1.0f)
                     s->miterLimit = 4.0f;
                 if (!finite(s->strokeDashOffset))
@@ -183,6 +251,9 @@ namespace funkgui::media
                     if (paint->type != NSVG_PAINT_LINEAR_GRADIENT && paint->type != NSVG_PAINT_RADIAL_GRADIENT)
                         continue;
                     NSVGgradient* g = paint->gradient;
+                    // nanosvg sets the focus of a radial gradient only: a linear one's fx/fy are uninitialised memory.
+                    if (g != nullptr && paint->type == NSVG_PAINT_LINEAR_GRADIENT)
+                        g->fx = g->fy = 0.0f;
                     bool gOk = g != nullptr && finite(g->fx) && finite(g->fy);
                     for (int i = 0; gOk && i < 6; ++i)
                         gOk = finite(g->xform[i]) && std::fabs(g->xform[i]) <= kMaxGradientXform;
@@ -199,6 +270,77 @@ namespace funkgui::media
                     }
                 }
             }
+            // The rasterisation estimate at the largest raster (see kBands above).
+            const double scale = static_cast<double>(images::kMaxSide) / std::max<double>(d.w, d.h);
+            const double rows = static_cast<double>(d.h) * scale, cols = static_cast<double>(d.w) * scale;
+            const double rowCost = 2.0 + cols / 512.0;
+            double work = 0.0;
+            std::vector<double> active(kBands + 1), fresh(kBands);
+            for (NSVGshape* s = d.image->shapes; s != nullptr; s = s->next)
+            {
+                if ((s->flags & NSVG_FLAGS_VISIBLE) == 0)
+                    continue;
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    const bool stroke = pass == 1;
+                    if (!stroke && s->fill.type == NSVG_PAINT_NONE)
+                        continue;
+                    if (stroke && (s->stroke.type == NSVG_PAINT_NONE || !(s->strokeWidth * scale > 0.01)))
+                        continue;
+                    std::fill(active.begin(), active.end(), 0.0);
+                    std::fill(fresh.begin(), fresh.end(), 0.0);
+                    const double half = stroke ? s->strokeWidth * 0.5 : 0.0;
+                    const double divs = roundDivs(half * scale);
+                    const double joinEdges = stroke ? (s->strokeLineJoin == NSVG_JOIN_ROUND ? 2.0 * divs : 4.0) : 0.0;
+                    const double capEdges = stroke ? (s->strokeLineCap == NSVG_CAP_ROUND ? 2.0 * divs : 4.0) : 0.0;
+                    const double crossings = stroke ? 4.0 : 2.0;
+                    double edges = 0.0;
+                    for (NSVGpath* p = s->paths; p != nullptr; p = p->next)
+                    {
+                        for (int i = 0; i + 3 < p->npts; i += 3)
+                        {
+                            const float* c = p->pts + static_cast<std::size_t>(i) * 2u;
+                            const double f = flattenCount(c, scale);
+                            const double e = stroke ? 2.0 * f + joinEdges : f;
+                            const double y0 = std::min({ c[1], c[3], c[5], c[7] }) - half;
+                            const double y1 = std::max({ c[1], c[3], c[5], c[7] }) + half;
+                            edges += e;
+                            if (y1 < 0.0 || y0 > d.h)
+                                continue;                    // above or below the raster: never active
+                            const int b0 = static_cast<int>(std::clamp(y0 / d.h * kBands, 0.0, kBands - 1.0));
+                            const int b1 = static_cast<int>(std::clamp(y1 / d.h * kBands, 0.0, kBands - 1.0));
+                            active[static_cast<std::size_t>(b0)] += crossings;
+                            active[static_cast<std::size_t>(b1) + 1] -= crossings;
+                            fresh[static_cast<std::size_t>(b0)] += e;
+                        }
+                        if (stroke && !p->closed)
+                            edges += 2.0 * capEdges;
+                    }
+                    if (stroke && s->strokeDashCount > 0)
+                    {
+                        // Every dash is an open piece with two caps (sanitise() keeps at most 10000 repeats).
+                        double sum = 0.0, perimeter = 0.0;
+                        for (int i = 0; i < s->strokeDashCount; ++i)
+                            sum += s->strokeDashArray[i];
+                        for (NSVGpath* p = s->paths; p != nullptr; p = p->next)
+                            for (int i = 1; i < p->npts; ++i)
+                                perimeter += std::hypot(static_cast<double>(p->pts[i * 2]) - p->pts[i * 2 - 2],
+                                                        static_cast<double>(p->pts[i * 2 + 1]) - p->pts[i * 2 - 1]);
+                        if (sum > 0.0)
+                            edges += (perimeter / sum + 1.0) * s->strokeDashCount * (2.0 * capEdges + 4.0);
+                    }
+                    double a = 0.0, stepping = 0.0, inserting = 0.0;
+                    for (int b = 0; b < kBands; ++b)
+                    {
+                        a += active[static_cast<std::size_t>(b)];
+                        stepping += a;
+                        inserting += fresh[static_cast<std::size_t>(b)] * a;
+                    }
+                    work += rows * rowCost + kSubsamples * rows / kBands * stepping + inserting + 64.0 * edges;
+                }
+            }
+            d.work = work;
+
             // The colour slots, as parsed, for rasterise()'s tint.
             for (NSVGshape* s = d.image->shapes; s != nullptr; s = s->next)
                 for (NSVGpaint* paint : { &s->fill, &s->stroke })
@@ -309,6 +451,15 @@ namespace funkgui::media
         impl->w = w;
         impl->h = h;
         sanitise(*impl);
+        if (!(impl->work <= static_cast<double>(kMaxSvgWork)))
+        {
+            char line[160];
+            std::snprintf(line, sizeof line,
+                          "the SVG is too complex to rasterise (an estimated %.3g edge steps at %d px; at most %.3g)",
+                          impl->work, images::kMaxSide, static_cast<double>(kMaxSvgWork));
+            setWhy(why, line);
+            return doc;
+        }
         doc.impl_ = std::move(impl);
         return doc;
     }
@@ -329,6 +480,7 @@ namespace funkgui::media
     float SvgDocument::width() const noexcept { return impl_ ? impl_->w : 0.0f; }
     float SvgDocument::height() const noexcept { return impl_ ? impl_->h : 0.0f; }
     bool  SvgDocument::usesCurrentColor() const noexcept { return impl_ && impl_->current; }
+    double SvgDocument::estimatedWork() const noexcept { return impl_ ? impl_->work : 0.0; }
 
     Rect SvgDocument::fit(const Rect& box) const noexcept
     {

@@ -38,8 +38,9 @@
 // spread (pad, repeat, reflect), every geometry field whatever the kind (angle, centre cx cy, radius rx ry), the stop
 // count and each stop's position and colour (rrggbbaa), the clip x y w h or "-", live 0 or 1, and the tag. The parser
 // refuses what Canvas::gradient never records (an empty rect, no stops or more than 8, positions outside 0..1 or
-// descending, a negative radius, an opacity outside 0..1, anything not finite). A dump without gradient draws is
-// byte for byte what v0.28.0 wrote.
+// descending, a corner radius below 0 or over half the shorter side, a radial or diamond radius below 1/1024, repeat or
+// reflect over stops that span less than 1e-6, an opacity outside 0..1, a clip that is empty or misses the rect,
+// anything not finite). A dump without gradient draws is byte for byte what v0.28.0 wrote.
 //
 // v0.29.0, text runs (Canvas::text in a loaded face): a "text" line at its place in drawing order, whose "at", "shader",
 // "image" and "gradient" fields the parser holds to the lines of each kind before it, followed by exactly its glyph
@@ -776,18 +777,37 @@ namespace funkgui
                 st.col = Col{ static_cast<uint8_t>(rgba >> 24), static_cast<uint8_t>(rgba >> 16),
                               static_cast<uint8_t>(rgba >> 8), static_cast<uint8_t>(rgba) };
             }
-            if (d.rect.isEmpty() || d.opacity < 0.0f || d.opacity > 1.0f || d.radii[0] < 0.0f || d.radii[1] < 0.0f
-                || d.radii[2] < 0.0f || d.radii[3] < 0.0f || !word("clip"))
+            // What Canvas::gradient records (CanvasPaint.cpp): corner radii within half the shorter side (the same
+            // float arithmetic), a radial or diamond radius of at least 1/1024 of the box, repeat/reflect only when the
+            // stops span at least 1e-6, an opacity in 0..1.
+            constexpr float kLeastRadius = 1.0f / 1024.0f;
+            const float most = std::min(d.rect.w, d.rect.h) * 0.5f;
+            const bool round = g.kind == Gradient::Kind::radial || g.kind == Gradient::Kind::diamond;
+            if (d.rect.isEmpty() || d.opacity < 0.0f || d.opacity > 1.0f || !word("clip"))
+                return false;
+            for (const float radiusAt : d.radii)
+                if (radiusAt < 0.0f || radiusAt > most)
+                    return false;
+            if (round && (g.rx < kLeastRadius || g.ry < kLeastRadius))
+                return false;
+            if (g.spread != Gradient::Spread::pad && g.stops[count - 1].at - g.stops[0].at < 1.0e-6f)
                 return false;
             if (i < tk.size() && tk[i] == "-")
                 ++i;
             else
             {
+                // A clip the draw overlaps, as Canvas::clipFor records one (anything else draws nothing and is not
+                // recorded).
                 float c[4] = {};
                 if (!floats(c, 4))
                     return false;
                 d.clip = { c[0], c[1], c[2], c[3] };
                 d.clipped = true;
+                const float x0 = std::max(d.rect.x, d.clip.x), y0 = std::max(d.rect.y, d.clip.y);
+                const float x1 = std::min(d.rect.right(), d.clip.right());
+                const float y1 = std::min(d.rect.bottom(), d.clip.bottom());
+                if (d.clip.isEmpty() || !(x1 > x0) || !(y1 > y0))
+                    return false;
             }
             if (!word("live") || i >= tk.size())
                 return false;

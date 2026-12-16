@@ -11,7 +11,7 @@
 //   a popped clip moving the position, live and tag, begin() clearing.
 // - dump.*: the exact "gradient" line, its place among the "p", "shader" and "image" lines, a round trip bit for bit,
 //   a frame without gradient draws written exactly as before, the parser refusing a wrong position and what Canvas
-//   never records.
+//   never records (so every draw it accepts shades with finite geometry: a radial radius of 1/1024 at least).
 // - fingerprint.* / same.*: what moves the geometry hash and what does not, live ones left out, the count; sameDrawing.
 // - steps.*: drawSteps with shader, image and gradient draws interleaved at one place, and gradients alone.
 // - expand.* / pixels.*: expandGradient's corners, gradientPixels' apron and clip, gradientTurns against atan2.
@@ -48,6 +48,7 @@ using funkgui::DrawStep;
 using funkgui::FrameInfo;
 using funkgui::Gradient;
 using funkgui::GradientDraw;
+using funkgui::GradientShading;
 using funkgui::Image;
 using funkgui::PrimList;
 using funkgui::Rect;
@@ -543,6 +544,57 @@ int main(int argc, char** argv)
         P.eq("dump.refuses_empty", refused("rect 10 20 200 100", "rect 10 20 0 100"), 1);
         P.eq("dump.refuses_colour", refused("1 0000ffff", "1 0000fff"), 1);
         P.eq("dump.refuses_v1", refused("funkgui-dump 2\n", ""), 1);
+
+        // Only what Canvas::gradient could have recorded parses, so a parsed draw always shades with finite numbers:
+        // a radial or diamond radius of at least 1/1024 (a linear or conic one is unused: any finite number), corner
+        // radii within half the shorter side, repeat/reflect over stops that span something, a clip the rect overlaps.
+        const auto parsedShading = [&](const std::string& from, const std::string& to, bool& finiteGeom)
+        {
+            std::string t = text;
+            const auto at = t.find(from);
+            finiteGeom = false;
+            if (at == std::string::npos)
+                return false;
+            t.replace(at, from.size(), to);
+            PrimList x;
+            if (!PrimList::parseText(t, x) || x.gradients.empty())
+                return false;
+            finiteGeom = true;
+            for (const GradientDraw& d : x.gradients)
+            {
+                const GradientShading s = gradientShading(d);
+                for (const float v : s.geom)
+                    finiteGeom = finiteGeom && std::isfinite(v);
+            }
+            return true;
+        };
+        const std::string lin = "linear pad  angle 90  centre 0.5 0.5  radius 0.5 0.5";
+        bool geomOk = false;
+        P.eq("dump.refuses_radial_negative_radius",
+             refused(lin, "radial pad  angle 90  centre 0.5 0.5  radius -3 0"), 1);
+        P.eq("dump.refuses_radial_zero_radius", refused(lin, "radial pad  angle 90  centre 0.5 0.5  radius 0.5 0"), 1);
+        P.eq("dump.refuses_diamond_tiny_radius",
+             refused(lin, "diamond pad  angle 90  centre 0.5 0.5  radius 0.0009 0.5"), 1);
+        P.eq("dump.refuses_radius_inf", refused(lin, "radial pad  angle 90  centre 0.5 0.5  radius inf 0.5"), 1);
+        P.eq("dump.refuses_radius_nan", refused(lin, "radial pad  angle 90  centre 0.5 0.5  radius nan 0.5"), 1);
+        P.eq("dump.refuses_angle_inf", refused("angle 90", "angle inf"), 1);
+        P.eq("dump.accepts_radial_least_radius",
+             parsedShading(lin, "radial pad  angle 90  centre 0.5 0.5  radius 0.0009765625 0.5", geomOk) && geomOk, 1);
+        P.eq("dump.accepts_linear_any_radius",
+             parsedShading(lin, "linear pad  angle 90  centre 0.5 0.5  radius -3 0", geomOk) && geomOk, 1);
+        P.eq("dump.refuses_corner_over_half", refused("radii 6 6 6 6", "radii 6 6 6 50.5"), 1);
+        P.eq("dump.accepts_corner_half", parsedShading("radii 6 6 6 6", "radii 50 6 6 6", geomOk) && geomOk, 1);
+        const std::string flat = "stops 3 0.25 ff0000ff 0.25 00c800ff 0.25 0000ffff";
+        P.eq("dump.refuses_reflect_over_one_position",
+             refused("conic reflect  angle 30  centre 0.25 0.75  radius 0.5 0.5  stops 3 0 ff0000ff 0.25 00c800ff "
+                     "0.25 0000ffff",
+                     "conic reflect  angle 30  centre 0.25 0.75  radius 0.5 0.5  " + flat), 1);
+        P.eq("dump.accepts_pad_over_one_position",
+             parsedShading("conic reflect  angle 30  centre 0.25 0.75  radius 0.5 0.5  stops 3 0 ff0000ff 0.25 "
+                           "00c800ff 0.25 0000ffff",
+                           "conic pad  angle 30  centre 0.25 0.75  radius 0.5 0.5  " + flat, geomOk) && geomOk, 1);
+        P.eq("dump.refuses_empty_clip", refused("clip 0 0 64 32", "clip 0 0 0 32"), 1);
+        P.eq("dump.refuses_clip_missing_rect", refused("clip 0 0 64 32", "clip 100 100 5 5"), 1);
 
         // A frame without gradient draws: no gradient line, and its dump is what it was (the same text as the frame
         // recorded with no gradient call at all).
