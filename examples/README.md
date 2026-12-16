@@ -171,6 +171,41 @@ to the window and a line cut with an ellipsis, and the glyph atlas's numbers. Lo
 
 ![fonts](pictures/fonts.png)
 
+### controls
+
+Every ready-made component of `ui/Components.h` in one realistic window, a project's settings, and the data flow they
+share: **value + callback**. The View owns a plain struct of settings; each control is given the value it shows and a
+callback that stores the new one, and the two monospaced lines at the bottom print the struct as it changes (Discard
+and Revert are one assignment each). Four tabs: text fields (a length limit with Enter to submit, a password), a build
+script in a syntax-highlighted text area, check boxes, radio groups over an int and over an enum; selects that open the
+host's menu, sliders with their values, a progress bar, a switch that enables a section whose controls are disabled
+while it is off; a list of 100,000 rows filtered by a search field, of which only the visible rows are built, with a
+context menu on each row; badges, a large button and an update check with an indeterminate then a determinate bar.
+Around them: icon buttons made from SVG text, tooltips, a popover anchored to Share and a confirmation dialog whose
+focus is trapped until Escape or a button closes it. Everything is keyboard-operable (Tab, arrows in groups, Enter and
+Space, Escape). Inter (`fonts/Inter/`, copied beside the executable) is the View's face through the sheet's `font`
+token; without the file it falls back to the bundled face. Look for `checkbox`, `slider` with `SliderRange`,
+`radioGroup<E>`, `textInput` with `TextInputOptions`, `textArea`, `tabs`, `select`, `contextMenu`, `virtualList`,
+`popover`, `dialog`, `Element::tooltip` and `disabled`.
+
+![controls](pictures/controls.png)
+
+### animation
+
+Motion in `funkgui::ui`, all driven by `tick(dt)` (so a headless test lands every transition in an exact number of
+frames): cards that lift on hover with a CSS-like `transition()` (shadow, translate, colour), transitions set by
+style-sheet rules (`rule("button").transition(...)`, a slower and a delayed variant), a track whose knob turns back from
+where it is when the hover is interrupted, a palette swap (`setTokens`) that cross-fades the window, each `Easing` drawn
+as its curve beside a dot that moves along it, rows that slide in with `appear()` and rows collapsed with `cx.tween`
+before the model drops them (there are no exit transitions), a sidebar and an accordion whose sizes are tweens, a chip
+that springs back when dropped (`cx.spring`), a spinner and a chart painted by `canvas()` callbacks that read
+`PaintInfo::time` (`animate()`), an indeterminate progress bar, an animated GIF, and the frame clock made visible: what
+the View built, restyled and drew in the last second (`View::stats()`), falling to one frame a second when the
+animations are paused and nothing moves. The picture below is the GPU's (Vulkan, Mesa's lavapipe), which draws every
+frame; the CPU rasteriser of the tests draws only the last.
+
+![animation](pictures/animation.png)
+
 ### juce_plugin
 
 The one example that is not a desktop application: a JUCE audio plug-in (a gain with a bypass switch, Standalone and
@@ -202,5 +237,5 @@ CI runs every `funkgui_example_*` it finds (`.github/workflows/desktop.yml`), so
 ## The pictures
 
 `pictures/` holds each example's frame at rest in the graphite theme, drawn by FunkGui's CPU rasteriser (the
-`fg.examples` test writes them) and reduced to 256 colours; `custom_shader`'s is the GPU's. CI keeps each example's
-frame as macOS, Windows and Linux draw it as the artifact `funkgui-examples-pictures-<platform>`.
+`fg.examples` test writes them) and reduced to 256 colours; `custom_shader`'s and `animation`'s are the GPU's. CI
+keeps each example's frame as macOS, Windows and Linux draw it as the artifact `funkgui-examples-pictures-<platform>`.

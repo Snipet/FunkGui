@@ -121,6 +121,11 @@ add_custom_command(TARGET funkgui_example_fonts POST_BUILD    # and the bundled 
             $<TARGET_FILE_DIR:funkgui_example_fonts>/assets/fonts/JetBrainsMono-Regular.ttf VERBATIM)
 funkgui_add_example(app ASSETS ../fonts/Inter SOURCES app/main.cpp app/NotesView.cpp app/NotesCommands.cpp
                     app/NoteWindow.cpp)
+funkgui_add_example(controls ASSETS ../fonts/Inter)    # Inter and its licence, in assets/controls/
+funkgui_add_example(animation ASSETS images/assets)    # spinner.gif, and Inter beside it:
+add_custom_command(TARGET funkgui_example_animation POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/fonts/Inter/Inter-Regular-Latin.ttf
+            $<TARGET_FILE_DIR:funkgui_example_animation>/assets/animation/Inter-Regular-Latin.ttf VERBATIM)
 
 # ---- The package: every example, its assets, the licences and a README.txt, in one folder to download and run -------
 include(${CMAKE_CURRENT_SOURCE_DIR}/Package.cmake)   # funkgui_examples_package (examples/Package.cmake)
