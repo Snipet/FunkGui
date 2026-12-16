@@ -99,6 +99,7 @@ namespace funkgui::desktop
 
     bool        Window::copyText(std::string_view utf8) { return impl_->host.copyText(utf8); }
     std::string Window::clipboardText() const { return impl_->host.clipboardText(); }
+    float       Window::dpi() const { return impl_->host.dpi(); }
 
 #if defined(__APPLE__)
     bool Window::commandKeyIsMeta() const { return true; }
@@ -290,6 +291,8 @@ namespace funkgui::desktop
                 options.beforeTick();
         }
 
+        bool clockPinned() const override { return pinned(); }
+
         double clockMs(double now) const override
         {
             return pinned() ? pinnedSeconds * 1.0e3 : now;
@@ -359,6 +362,11 @@ namespace funkgui::desktop
     App::~App()
     {
         Impl& m = *impl_;
+        // A borrowed Panel need only outlive its window, and may already be gone (declared after the App): a window
+        // still open here closes without a word to it. An owned Panel is alive and hears closeGestures().
+        for (const auto& w : m.windows)
+            if (w->impl_->owned == nullptr)
+                w->impl_->host.letPanelGo();
         for (auto it = m.windows.rbegin(); it != m.windows.rend(); ++it)
             (*it)->close();                          // the last opened first: the first (bgfx's primary) last
         m.windows.clear();                           // then the Windows and the Panels the App owned
@@ -406,6 +414,9 @@ namespace funkgui::desktop
         while (pump())
         {
         }
+        // Every window closed while every Panel is certainly alive (quit() and the last close did it already).
+        for (Window* w : windows())
+            w->close();
         return impl_->exitCode;
     }
 
@@ -484,4 +495,10 @@ namespace funkgui::desktop
     double App::nowSeconds() const { return impl_->clock(); }
 
     void App::requestFrame() { impl_->requestFrame(); }
+
+    std::string App::basePath()
+    {
+        const char* path = SDL_GetBasePath();        // SDL's own string, kept for the process: not freed here
+        return path != nullptr ? std::string(path) : std::string();
+    }
 }

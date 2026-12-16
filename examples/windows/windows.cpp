@@ -479,9 +479,7 @@ int main(int argc, char** argv)
     WindowsPanel panel;
     ToolPanel tools;
 
-    funkgui::desktop::WindowOptions options;
-    options.title = "FunkGui: windows";
-    funkgui::desktop::Window* mainWindow = app.open(panel, options);
+    funkgui::desktop::Window* mainWindow = app.open(panel, { .title = "FunkGui: windows" });
     if (mainWindow == nullptr)
     {
         std::fprintf(stderr, "windows: %s\n", app.lastError().c_str());
@@ -511,14 +509,13 @@ int main(int argc, char** argv)
     panel.onNewWindow = [&]
     {
         ++opened;                                                    // each a little further down, a little larger
-        funkgui::desktop::WindowOptions o;
-        o.title = "Window " + std::to_string(opened);
-        o.width = 280 + 20 * opened;
-        o.height = 150 + 10 * opened;
-        o.positioned = true;
-        o.x = 80 + 32 * opened;
-        o.y = 80 + 32 * opened;
-        app.open<NotePanel>(std::move(o), opened);                   // the App owns this Panel
+        app.open<NotePanel>({ .title = "Window " + std::to_string(opened),   // the App owns this Panel
+                              .width = 280 + 20 * opened,
+                              .height = 150 + 10 * opened,
+                              .positioned = true,
+                              .x = 80 + 32 * opened,
+                              .y = 80 + 32 * opened },
+                            opened);
     };
     panel.onToggleTool = [&]
     {

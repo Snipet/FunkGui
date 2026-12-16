@@ -24,6 +24,16 @@
 //              the other at full rate; off Linux (where every frame is drawn) the idle one records almost nothing
 //   quit.*     quit(code): run() answers the code, and every window is closed
 //   teardown.* the App's destruction closes a child before its parent, and each owned Panel after its window closed
+//   close.*    (v0.29.0) a window closed from inside the loop's own calls, without a crash, the others drawing on: its
+//              own tick() (the last window), its own draw(), another window's tick() (the primary, already drawn
+//              in that turn), App::quit() from a tick, a pointerDown, a timer, a post()ed function, onCloseRequested
+//              (closing another window), onFocusChanged, a menu's callback
+//   lifetime.* (v0.29.0) an App declared before a borrowed Panel: run() ended by quit() or by close() closes the
+//              window (closeGestures) while the Panel lives; ~App after the Panel went calls nothing of it, even with
+//              the window still open; an owned Panel still hears closeGestures() from ~App
+//   pinned.*   (v0.29.0) a pinned clock with no window open (keepRunning): after(10) fires after 600 turns, fast
+//   base.*     App::basePath() (no display needed, so these run everywhere): not empty, ends with the platform's
+//              separator, and names the folder this test's executable is in
 // Spec rows only.
 
 #include <funkgui/a11y/A11yItem.h>
@@ -42,6 +52,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -166,6 +178,70 @@ namespace
     constexpr Col kRed{ 255, 0, 0, 255 }, kGreen{ 0, 255, 0, 255 }, kBlue{ 0, 0, 255, 255 };
     constexpr Col kGrey{ 128, 128, 128, 255 };
 
+    // A Panel that knows when it is called after its destruction: the destructor poisons a flag that lives on (the
+    // test's), and closeGestures() counts the calls that find it poisoned (lifetime.*).
+    class PoisonPanel final : public ColourPanel
+    {
+    public:
+        PoisonPanel(bool& poisoned, int& lateCalls) : ColourPanel(kRed, 64, 48), poisoned_(poisoned), late_(lateCalls)
+        {
+            poisoned_ = false;
+        }
+        ~PoisonPanel() override { poisoned_ = true; }
+        void closeGestures() override
+        {
+            if (poisoned_)
+                ++late_;
+            else
+                ColourPanel::closeGestures();
+        }
+
+    private:
+        bool& poisoned_;
+        int&  late_;
+    };
+
+    // A ColourPanel that runs `action` from inside the loop's own call into it: its tick() or draw() number `at`, or
+    // its first pointerDown (close.*).
+    class HookPanel final : public ColourPanel
+    {
+    public:
+        using ColourPanel::ColourPanel;
+        enum class When { never, tick, draw, down };
+        When when = When::never;
+        int  at = 1;
+        std::function<void()> action;
+        funkgui::HostServices* host = nullptr;
+
+        void attach(funkgui::HostServices& s) override { host = &s; }
+        void tick(float dt) override
+        {
+            ColourPanel::tick(dt);
+            if (when == When::tick && ticks == at)
+                fire();
+        }
+        void draw(funkgui::Canvas& c, const funkgui::Theme& th) override
+        {
+            ColourPanel::draw(c, th);
+            if (when == When::draw && draws == at)
+                fire();
+        }
+        void pointerDown(const funkgui::PointerEvent& e) override
+        {
+            ColourPanel::pointerDown(e);
+            if (when == When::down)
+                fire();
+        }
+
+    private:
+        void fire()
+        {
+            when = When::never;
+            if (action)
+                action();
+        }
+    };
+
     bool has(const ColourPanel& p, const std::string& line)
     {
         for (const std::string& e : p.events)
@@ -188,6 +264,18 @@ namespace
     {
         for (int i = 0; i < turns; ++i)
             static_cast<void>(app.pump());
+    }
+
+    // Turns until `done()` holds, then `settle` more; at most 10 seconds (5 ms between turns). A size asked of a window
+    // arrives asynchronously on X11 (the window manager answers it), later than any fixed count of turns on a loaded
+    // machine.
+    template <class Done>
+    void pumpUntil(D::App& app, Done done, int settle = 2)
+    {
+        const uint64_t until = SDL_GetTicks() + 10000;
+        while (app.pump() && !done() && SDL_GetTicks() <= until)
+            SDL_Delay(5);
+        pump(app, settle);
     }
 
     // The window's capture is its Panel's size times its scale and the Panel's colour in the middle.
@@ -216,6 +304,16 @@ namespace
     }
 
     void push(SDL_Event e) { SDL_PushEvent(&e); }
+
+    // Whether `w` is among the App's open windows. A closed Window is destroyed at the start of the next turn, so a
+    // test asks this after pumping, never w->isOpen().
+    bool listed(const D::App& app, const D::Window* w)
+    {
+        for (const D::Window* o : app.windows())
+            if (o == w)
+                return true;
+        return false;
+    }
 
     SDL_Event windowEvent(uint32_t type, D::Window* w)
     {
@@ -251,6 +349,28 @@ namespace
 int main(int argc, char** argv)
 {
     T::Probe P("fg.desktop.app", "", argc, argv);
+
+    // ---- basePath(): before any App, any window, any display -----------------------------------------------------------
+    {
+        const std::string base = D::App::basePath();
+        std::printf("NOTE     basePath() = %s\n", base.c_str());
+#if defined(_WIN32)
+        const char separator = '\\';
+#else
+        const char separator = '/';
+#endif
+        P.eq("base.not_empty", !base.empty(), 1);
+        P.eq("base.ends_with_separator", !base.empty() && base.back() == separator, 1);
+        std::error_code ec;
+        const std::filesystem::path exe = std::filesystem::absolute(argc > 0 ? argv[0] : "", ec);
+        const bool same = !base.empty() && !ec
+                       && std::filesystem::equivalent(
+                              std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(base.data()),
+                                                                  base.size())),
+                              exe.parent_path(), ec)
+                       && !ec;
+        P.eq("base.is_the_executables_folder", same, 1);
+    }
 
 #if defined(__linux__)
     const char* display = std::getenv("DISPLAY");    // a test's own check: is there an X server to open a window on
@@ -311,7 +431,7 @@ int main(int argc, char** argv)
         P.eq("three.b_still", showsPanel(b, green, note), 1);
         P.eq("three.set_size", c->setSize(300, 200), 1);
         P.eq("three.fixed_refuses_set_size", a->setSize(300, 200), 0);
-        pump(app, 4);
+        pumpUntil(app, [&] { return blue.w == 300 && blue.h == 200; });
         P.eq("three.resized", blue.w == 300 && blue.h == 200 && showsPanel(c, blue, note), 1);
         a->setTitle("renamed");
         P.eq("three.title", a->title() == "renamed", 1);
@@ -542,6 +662,221 @@ int main(int argc, char** argv)
 #if !defined(__linux__)
             P.le("cadence.still_records_little", still.draws, 3);          // its first frame, and any the system forced
 #endif
+        }
+    }
+
+    // ---- close.*: a window closed (or the App quit) from inside the loop's own calls ------------------------------------
+    // Each case in an App of its own, pinned. A closed window is neither drawn nor submitted again, not even by the
+    // frame in progress, and bgfx lets it go after the turn's frame: the process does not crash, and the windows left
+    // open go on drawing their own Panels.
+    {
+        const auto still = [&](const char* key, D::Window* w, const ColourPanel& panel)
+        {
+            std::string seen;
+            const bool ok = w != nullptr && w->isOpen() && showsPanel(w, panel, seen);
+            if (!ok)
+                std::printf("NOTE     %s: %s\n", key, seen.c_str());
+            P.eq(key, ok, 1);
+        };
+        const auto pushClick = [](D::Window* w, float x, float y)
+        {
+            for (const bool down : { true, false })
+            {
+                SDL_Event p{};
+                p.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+                p.button.windowID = SDL_GetWindowID(w->sdlWindow());
+                p.button.button = SDL_BUTTON_LEFT;
+                p.button.down = down;
+                p.button.clicks = 1;
+                p.button.x = x;
+                p.button.y = y;
+                SDL_PushEvent(&p);
+            }
+        };
+
+        {   // its only window, from its own tick(): the last window, so bgfx shuts down after the turn
+            D::App app(ao);
+            HookPanel a(kRed, 64, 48);
+            D::Window* wa = app.open(a, hiddenWindow("fg.desktop.app close A"));
+            a.when = HookPanel::When::tick;
+            a.at = 5;
+            a.action = [&] { wa->close(); };
+            int turns = 0;
+            while (turns < 12 && app.pump())
+                ++turns;
+            P.eq("close.tick_own_last", wa != nullptr && !listed(app, wa) && a.ticks == 5 && a.draws == 4 && turns < 12,
+                 1);
+            P.eq("close.tick_own_last_gestures_closed", a.closes, 1);
+        }
+        {   // its own, from draw(), another window open; then the primary from the other's tick (after it was drawn)
+            D::App app(ao);
+            HookPanel a(kRed, 64, 48), b(kGreen, 80, 40), c(kBlue, 72, 56);
+            D::Window* wa = app.open(a, hiddenWindow("fg.desktop.app close A"));
+            D::Window* wb = app.open(b, hiddenWindow("fg.desktop.app close B"));
+            D::Window* wc = app.open(c, hiddenWindow("fg.desktop.app close C"));
+            b.when = HookPanel::When::draw;
+            b.at = 3;
+            b.action = [&] { wb->close(); };
+            pump(app, 5);
+            P.eq("close.draw_own", !listed(app, wb) && b.draws == 3, 1);
+            still("close.draw_own_others_draw", wa, a);
+            c.when = HookPanel::When::tick;
+            c.at = c.ticks + 2;
+            c.action = [&] { wa->close(); };         // A, bgfx's primary, was framed before C in this turn
+            pump(app, 5);
+            P.eq("close.tick_other_primary", !listed(app, wa) && app.windows().size() == 1, 1);
+            still("close.tick_other_primary_survivor_draws", wc, c);
+        }
+        {   // App::quit() from a tick: run() ends after the turn, every window closed
+            D::App app(ao);
+            HookPanel a(kRed, 64, 48);
+            D::Window* wa = app.open(a, hiddenWindow("fg.desktop.app close A"));
+            a.when = HookPanel::When::tick;
+            a.at = 3;
+            a.action = [&] { app.quit(4); };
+            static_cast<void>(wa);
+            P.eq("close.quit_from_tick", app.run() == 4 && app.windows().empty() && a.ticks == 3, 1);
+        }
+        {   // input, a timer, a post()ed function, onCloseRequested, onFocusChanged, a menu's callback
+            D::App app(ao);
+            HookPanel keep(kGrey, 60, 40), a(kRed, 64, 48), b(kGreen, 80, 40), c(kBlue, 72, 56), d(kRed, 50, 50),
+                e(kGreen, 66, 44), f(kBlue, 120, 120), g(kRed, 40, 40);
+            D::Window* wk = app.open(keep, hiddenWindow("fg.desktop.app keep"));
+            D::Window* wa = app.open(a, hiddenWindow("fg.desktop.app input"));
+            D::Window* wb = app.open(b, hiddenWindow("fg.desktop.app timer"));
+            D::Window* wc = app.open(c, hiddenWindow("fg.desktop.app post"));
+            D::Window* wd = app.open(d, hiddenWindow("fg.desktop.app asks"));
+            D::Window* we = app.open(e, hiddenWindow("fg.desktop.app asked"));
+            D::Window* wf = app.open(f, hiddenWindow("fg.desktop.app menu"));
+            D::Window* wg = app.open(g, hiddenWindow("fg.desktop.app focus"));
+            P.eq("close.opened", wk && wa && wb && wc && wd && we && wf && wg, 1);
+            if (!(wk && wa && wb && wc && wd && we && wf && wg))
+                return P.finish();
+            pump(app, 2);
+
+            a.when = HookPanel::When::down;
+            a.action = [&] { wa->close(); };
+            int aw = 0, ah = 0;
+            SDL_GetWindowSize(wa->sdlWindow(), &aw, &ah);
+            pushClick(wa, static_cast<float>(aw) / 2.0f, static_cast<float>(ah) / 2.0f);
+            pump(app, 2);
+            P.eq("close.from_input", !listed(app, wa) && has(a, "down 32 24"), 1);
+
+            app.after(1.0 / 30.0, [&] { wb->close(); });
+            app.post([&] { wc->close(); });
+            pump(app, 4);
+            P.eq("close.from_timer", !listed(app, wb), 1);
+            P.eq("close.from_post", !listed(app, wc), 1);
+
+            int asked = 0;
+            wd->onCloseRequested = [&]
+            {
+                ++asked;
+                we->close();                         // another window, from the question
+                return true;
+            };
+            push(windowEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED, wd));
+            pump(app, 2);
+            P.eq("close.from_on_close_requested", asked == 1 && !listed(app, wd) && !listed(app, we), 1);
+
+            wg->onFocusChanged = [&](bool) { wg->close(); };
+            push(windowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED, wg));
+            pump(app, 2);
+            P.eq("close.from_on_focus_changed", !listed(app, wg), 1);
+
+            funkgui::MenuRequest request;
+            request.theme = funkgui::Theme::byIndex(0);
+            request.anchor = { 10.0f, 10.0f, 60.0f, 10.0f };
+            request.items.push_back({ .id = 7, .label = "Seven" });
+            int chosen = 0;
+            const bool shown = wf->showMenu(request, [&](int id)
+            {
+                chosen = id;
+                wf->close();
+            });
+            pump(app, 2);
+            int fw = 0, fh = 0;
+            SDL_GetWindowSize(wf->sdlWindow(), &fw, &fh);
+            const float u = static_cast<float>(fw) / 120.0f;             // window units per logical px
+            pushClick(wf, 40.0f * u, 41.0f * u);                          // the first row, under the anchor
+            pump(app, 2);
+            P.eq("close.from_menu_callback", shown && chosen == 7 && !listed(app, wf), 1);
+
+            still("close.survivor_draws", wk, keep);
+            P.eq("close.one_left", app.windows().size(), 1);
+        }
+        // A file chooser's answer reaches its callback through the same wake as post() (on the main thread, in the
+        // turn's event phase); a system dialog cannot be answered here, so post() stands for it.
+    }
+
+    // ---- pinned: a pinned clock with no window open never waits on the wall's clock -------------------------------
+    {
+        D::AppOptions po = ao;
+        po.keepRunning = true;
+        D::App app(po);
+        bool fired = false;
+        app.after(10.0, [&] { fired = true; app.quit(); });
+        const uint64_t start = SDL_GetTicksNS();
+        int turns = 0;
+        while (turns < 2000 && app.pump())
+            ++turns;
+        const double ms = static_cast<double>(SDL_GetTicksNS() - start) * 1.0e-6;
+        std::printf("NOTE     a pinned after(10) with no window: %d turns, %.1f ms\n", turns, ms);
+        P.eq("pinned.timer_without_window_fired", fired, 1);
+        P.eq("pinned.timer_without_window_turns", turns >= 590 && turns <= 610, 1);
+        P.eq("pinned.timer_without_window_fast", ms < 1000.0, 1);
+    }
+
+    // ---- lifetime.*: an App declared before the Panel it borrows (the Panel goes first) ------------------------------
+    // run() closes every window while the Panels live; ~App calls nothing of a borrowed Panel.
+    {
+        bool poisoned = false;
+        int  late = 0, closesSeen = -1;
+        {   // the window closed by quit(): run() returns, the Panel goes, then the App
+            D::App app(ao);
+            PoisonPanel panel(poisoned, late);
+            D::Window* w = app.open(panel, hiddenWindow("fg.desktop.app lifetime quit"));
+            P.eq("lifetime.quit_opened", w != nullptr, 1);
+            app.after(0.05, [&] { app.quit(); });
+            static_cast<void>(app.run());
+            closesSeen = panel.closes;
+        }
+        P.eq("lifetime.quit_gestures_closed_in_run", closesSeen, 1);
+        P.eq("lifetime.quit_no_call_after_destruction", late, 0);
+        P.eq("lifetime.quit_panel_went_first", poisoned, 1);
+
+        late = 0;
+        closesSeen = -1;
+        {   // the window closed by close() from a timer: run() returns as the last window closed
+            D::App app(ao);
+            PoisonPanel panel(poisoned, late);
+            D::Window* w = app.open(panel, hiddenWindow("fg.desktop.app lifetime close"));
+            app.after(0.05, [&] { w->close(); });
+            static_cast<void>(app.run());
+            closesSeen = panel.closes;
+        }
+        P.eq("lifetime.close_gestures_closed", closesSeen, 1);
+        P.eq("lifetime.close_no_call_after_destruction", late, 0);
+
+        late = 0;
+        {   // a loop of one's own that stops with the window open: the Panel goes, then the App closes the window
+            D::App app(ao);
+            PoisonPanel panel(poisoned, late);
+            P.eq("lifetime.open_at_end_opened", app.open(panel, hiddenWindow("fg.desktop.app lifetime open")) != nullptr,
+                 1);
+            pump(app, 3);
+        }
+        P.eq("lifetime.open_at_end_no_call_after_destruction", late, 0);
+
+        {   // an owned Panel still hears closeGestures() from ~App
+            std::vector<std::string> log;
+            {
+                D::App app(ao);
+                app.open(std::make_unique<ColourPanel>(kRed, 64, 48, &log, "owned"),
+                         hiddenWindow("fg.desktop.app lifetime owned"));
+                pump(app, 2);
+            }
+            P.eq("lifetime.owned_gestures_closed", log.size() == 2 && log[0] == "owned.closed", 1);
         }
     }
 

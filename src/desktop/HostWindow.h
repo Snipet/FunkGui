@@ -93,6 +93,8 @@ namespace funkgui::desktop::detail
         bool open(std::string& why);
         void close();
         bool isOpen() const noexcept { return open_; }
+        // The Panel may be gone (an App's borrowed Panel at the App's destruction): close() calls nothing of it.
+        void letPanelGo() noexcept { panelGone = true; }
 
         // ---- the loop's parts -----------------------------------------------------------------------------------
         bool   pinned() const noexcept { return spec.fixedDt > 0.0f; }
@@ -148,6 +150,7 @@ namespace funkgui::desktop::detail
         bool   chooseFiles(const FileRequest&, FilesCallback);
         bool   copyText(std::string_view utf8);
         std::string clipboardText() const;
+        float  dpi() const;                          // HostServices::dpi (v0.29.0)
 
     private:
         Panel&        panel;
@@ -159,6 +162,7 @@ namespace funkgui::desktop::detail
         funkgui::detail::FrameGate gate;
         PrimList      drawnList;
         bool          haveDrawn = false;
+        bool          panelGone = false;             // letPanelGo()
 
         Theme    theme = Theme::graphite();
         int      themeIdx = 0;
@@ -185,6 +189,7 @@ namespace funkgui::desktop::detail
         int    logicalW = 0, logicalH = 0;
         double sizedFor = 0.0;
         bool   resizable = false;
+        bool   framing = false;                      // from step 3 of a frame to its end: dpi() is that frame's
 
         bool   pressed = false;
         int    pressedButton = 0;
@@ -221,6 +226,8 @@ namespace funkgui::desktop::detail
 
         double pixelDensity() const;
         double wantedScale() const;
+        double scaleFor(int zoomPercent) const;
+        float  frameDpi() const;
         int    windowUnits(int logical, double s) const;
         int    minW() const;
         int    minH() const;
@@ -267,6 +274,9 @@ namespace funkgui::desktop::detail
         virtual void beforeFrames() {}                                // a frame of one of its windows is due
         virtual double clockMs(double now) const { return now; }      // the timers' clock (App)
         virtual double nextDueMs(double) const { return 1.0e300; }    // the next timer, on the loop's clock
+        // The group's clock is pinned (App under AppOptions::fixedDt): it moves only a turn at a time, so a turn never
+        // sleeps (a timer's distance on it is no time on the wall's).
+        virtual bool clockPinned() const { return false; }
 
         // Any thread: wakes the loop; its windows get full rate (requestFrame()).
         void requestFrame();
@@ -278,6 +288,16 @@ namespace funkgui::desktop::detail
 
     private:
         std::atomic<bool> nudgeAll_{ false };
+    };
+
+    // A turn of the loop in progress (Group::turn, HostWindow::frameAlone): a window closed meanwhile is let go by bgfx
+    // (and its SDL window destroyed) when the outermost scope ends, after the turn's bgfx::frame().
+    struct TurnScope
+    {
+        TurnScope();
+        ~TurnScope();
+        TurnScope(const TurnScope&) = delete;
+        TurnScope& operator=(const TurnScope&) = delete;
     };
 
     // ---- the process ----------------------------------------------------------------------------------------------

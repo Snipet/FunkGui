@@ -157,11 +157,8 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     HelloPanel panel;
-    funkgui::desktop::WindowOptions window;                          // a title, and a first size: it is resizable
-    window.title = "Hello, FunkGui";
-    window.width = 520;
-    window.height = 340;
-    if (app.open(panel, window) == nullptr)
+    // A title, and a first size (the Panel is resizable). Every WindowOptions member not named keeps its default.
+    if (app.open(panel, { .title = "Hello, FunkGui", .width = 520, .height = 340 }) == nullptr)
     {
         std::fprintf(stderr, "hello_window: %s\n", app.lastError().c_str());
         return 1;

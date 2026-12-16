@@ -89,7 +89,8 @@ writes), `GestureController`, and how the Panel forwards `tick`, `draw` and inpu
 ### custom_shader
 
 A fragment shader of your own (`custom_shader/plasma.main.sc`), compiled at build time by the build's shaderc
-(`funkgui_add_example(... SHADERS ...)` in `CMakeLists.txt`), registered at start with `shaders::set`, and drawn three
+(`funkgui_add_example(... SHADERS ...)` in `CMakeLists.txt`, which calls FunkGui's public
+`funkgui_add_fragment_shader(<target> NAME fs_plasma SOURCE plasma.main.sc)`: what your own CMake writes), registered at start with `shaders::set`, and drawn three
 times with different params, in order with the rest of the frame (text over it). Look for `Canvas::shader` and
 `funkgui::shaders::set`. Without a GPU (the headless tests' pictures) a shader draw is a striped placeholder; the
 picture below is the GPU's (Vulkan, Mesa's lavapipe).

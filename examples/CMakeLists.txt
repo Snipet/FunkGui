@@ -17,11 +17,11 @@
 #   funkgui_add_example(<name> [ASSETS <folder>] [SHADERS <main.sc>...])
 #
 # ASSETS: a folder (relative to examples/) copied to assets/<name>/ beside the executable at every build; the example
-# finds it with examples::besideExecutable(argv[0], "assets/<name>") (common/ExampleApp.h).
-# SHADERS: custom fragment shaders (gpu/ShaderLibrary.h), each the main() of one, relative to examples/. Each is put
-# after FunkGui's prelude (shaders/fs_custom_prelude.sc) and compiled at build time by the build's shaderc for this
-# platform's renderer (Metal, Direct3D 11 or Vulkan), into <stem without .main>.bin.h on the example's include path,
-# which holds `static const uint8_t fs_<stem>[]` (plasma.main.sc -> fs_plasma.bin.h, fs_plasma).
+# finds it with examples::besideExecutable("assets/<name>") (common/ExampleApp.h: funkgui::desktop::App::basePath()).
+# SHADERS: custom fragment shaders (gpu/ShaderLibrary.h), each the main() of one, relative to examples/, compiled by
+# funkgui_add_fragment_shader (cmake/FunkGuiTargets.cmake: the same call an application of your own makes) into
+# fs_<stem>.bin.h on the example's include path, which holds `static const uint8_t fs_<stem>[]` (plasma.main.sc ->
+# fs_plasma.bin.h, fs_plasma).
 
 add_custom_target(funkgui_examples)
 if(TARGET funkgui_tools)
@@ -41,23 +41,6 @@ if(FUNKGUI_SDL_SOURCE_DIR AND EXISTS "${FUNKGUI_SDL_SOURCE_DIR}/LICENSE.txt")
                ${CMAKE_CURRENT_BINARY_DIR}/licences/SDL-LICENSE.txt)
 endif()
 add_custom_target(funkgui_examples_licences ${_fg_example_licence_copy} VERBATIM)
-
-# The build's shaderc and the platform's renderer, for SHADERS (cmake/FunkGuiTargets.cmake compiles FunkGui's own
-# shaders with the same tool and arguments).
-if(FUNKGUI_SHADERC)
-  set(_fg_example_shaderc "${FUNKGUI_SHADERC}")
-  set(_fg_example_shaderc_dep "${FUNKGUI_SHADERC}")
-else()
-  set(_fg_example_shaderc "$<TARGET_FILE:shaderc>")
-  set(_fg_example_shaderc_dep shaderc)
-endif()
-if(APPLE)
-  set(_fg_example_shader_target --platform osx -p metal)
-elseif(WIN32)
-  set(_fg_example_shader_target --platform windows -p s_5_0)
-else()
-  set(_fg_example_shader_target --platform linux -p spirv)
-endif()
 
 function(funkgui_add_example name)
   cmake_parse_arguments(PARSE_ARGV 1 _ex "" "ASSETS" "SHADERS")
@@ -88,24 +71,7 @@ function(funkgui_add_example name)
   foreach(_main IN LISTS _ex_SHADERS)
     get_filename_component(_stem ${_main} NAME)
     string(REGEX REPLACE "\\.main\\.sc$|\\.sc$" "" _stem "${_stem}")
-    set(_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders/${name})
-    set(_sc ${_dir}/fs_${_stem}.sc)
-    # The prelude a host puts in front of its main(), joined at configure time (rewritten only when it changes).
-    file(READ ${PROJECT_SOURCE_DIR}/shaders/fs_custom_prelude.sc _prelude)
-    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/${_main} _body)
-    file(WRITE ${_sc}.new "${_prelude}${_body}")
-    configure_file(${_sc}.new ${_sc} COPYONLY)
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/shaders/fs_custom_prelude.sc
-                 ${CMAKE_CURRENT_SOURCE_DIR}/${_main})
-    add_custom_command(OUTPUT ${_dir}/fs_${_stem}.bin.h
-        COMMAND ${_fg_example_shaderc} -f ${_sc} -o ${_dir}/fs_${_stem}.bin.h --type fragment
-                ${_fg_example_shader_target} --varyingdef ${PROJECT_SOURCE_DIR}/shaders/varying_custom.def.sc
-                -i ${_fg_bgfx_src}/bgfx/src --bin2c fs_${_stem}
-        DEPENDS ${_fg_example_shaderc_dep} ${_sc} ${PROJECT_SOURCE_DIR}/shaders/varying_custom.def.sc
-        COMMENT "FunkGui example shaderc: ${_main}"
-        VERBATIM)
-    target_sources(${_target} PRIVATE ${_dir}/fs_${_stem}.bin.h)
-    target_include_directories(${_target} PRIVATE ${_dir})
+    funkgui_add_fragment_shader(${_target} NAME fs_${_stem} SOURCE ${_main})
   endforeach()
 
   # The GPU run: a hidden window, 30 frames on the pinned clock, the last one read back (non-blank) and kept.

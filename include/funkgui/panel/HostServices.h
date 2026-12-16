@@ -266,5 +266,21 @@ namespace funkgui
         // assistive technology hears of it.
         // HeadlessHost: log.a11yFocusId and log.a11yFocusCalls. A web host and the default: nothing moves.
         virtual void a11yFocus(uint32_t /*itemId*/) {}
+
+        // ---- v0.29.0 additions. Not pure: a host written before them compiles and gets the default. ----------------
+
+        // Physical px per logical px of the frame the host draws next: what that frame's FrameInfo::dpi (Canvas::dpi()
+        // in draw()) will be, so a Panel can make device-resolution resources (SvgPicture::idFor(w, h, dpi())) in
+        // tick() instead of remembering Canvas::dpi() from its last draw(). Valid from attach() on, at any time.
+        // From the start of a frame through its tick() and draw() it is exactly that frame's dpi; between frames it is
+        // the host's best knowledge of the next one, which a frame can still change: it changes when the window moves
+        // to a display of another scale, at a zoom step (setZoomPercent answers at once with the zoomed value, the
+        // window's own size arrives with the next frame), and on a resize whose rounding moves physical height /
+        // logical height. A Panel is always ticked before the frame that draws at a new value, so reading it in tick()
+        // is never a frame late. HeadlessHost: its constructor's dpi, whatever the zoom. A desktop host (DesktopHost,
+        // App's Window): the display's content scale times the zoom, as the window's pixels hold it (its frame's
+        // physical height / logical height). A web host: the device pixel ratio times the zoom, as its drawing buffer
+        // holds it. EditorHost: the backing scale times the zoom, the number it puts in FrameInfo::dpi. Default: 1.
+        virtual float dpi() const { return 1.0f; }
     };
 }

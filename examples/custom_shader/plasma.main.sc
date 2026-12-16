@@ -1,4 +1,4 @@
-// The custom_shader example's fragment shader: its main(). examples/CMakeLists.txt puts FunkGui's prelude
+// The custom_shader example's fragment shader: its main(). funkgui_add_fragment_shader puts FunkGui's prelude
 // (shaders/fs_custom_prelude.sc: `$input v_uv, v_px`, <bgfx_shader.sh>, u_viewSize, u_rect, u_params) in front of it
 // and compiles the whole with the build's shaderc into fs_plasma.bin.h, at build time.
 //

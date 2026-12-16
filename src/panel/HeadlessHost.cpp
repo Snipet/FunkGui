@@ -715,4 +715,9 @@ namespace funkgui
             done({});
         return true;
     }
+
+    float HeadlessHost::dpi() const
+    {
+        return dpi_ > 0.05f ? dpi_ : 1.0f;           // Canvas::begin's rule (NaN included)
+    }
 }

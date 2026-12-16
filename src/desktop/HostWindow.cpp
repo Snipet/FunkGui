@@ -145,10 +145,15 @@ namespace funkgui::desktop::detail
             std::vector<HostWindow*> windows;        // open, in the order they opened
             std::vector<Group*> groups;
             std::atomic<uint32_t> wake{ 0 };
-            SDL_ThreadID mainThread = 0;
+            std::atomic<SDL_ThreadID> mainThread{ 0 };   // set by the first acquireVideo; read by the event watch
             int  videoRefs = 0;
             bool watching = false;
             bool inFrame = false;                    // a window is recording or submitting
+            // v0.29.0: turns of the loop (and the event watch's frames) in progress. While one is, a window closed
+            // (from a Panel's tick, draw or input, a timer, a post, a callback) is hidden and detached at once, and
+            // let go by bgfx only when the turn ends, after its bgfx::frame(): `releases` holds those.
+            int  turnDepth = 0;
+            std::vector<std::function<void()>> releases;
             SDL_Cursor* cursors[SDL_SYSTEM_CURSOR_COUNT] = {};
         };
 
@@ -158,15 +163,19 @@ namespace funkgui::desktop::detail
             return p;
         }
 
+        // SDL runs event watches on the thread that pushes the event: any thread for the wake event (post(),
+        // requestFrame(), a file dialog's answer). So the type is tested first (the wake event is never a redraw),
+        // then the thread, and only then the main thread's state.
         bool SDLCALL watch(void*, SDL_Event* event)
         {
-            Process& p = process();
-            if (event == nullptr || p.inFrame || !onMainThread())
+            if (event == nullptr)
                 return true;
             const bool redraw = event->type == SDL_EVENT_WINDOW_EXPOSED
                              || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
                              || event->type == SDL_EVENT_WINDOW_RESIZED;
-            if (!redraw)
+            if (!redraw || !onMainThread())
+                return true;
+            if (process().inFrame)
                 return true;
             if (HostWindow* w = findWindow(event->window.windowID))
                 w->frameAlone(nowMs());              // the window's own minimum spacing and gate apply
@@ -219,7 +228,7 @@ namespace funkgui::desktop::detail
 
     bool onMainThread()
     {
-        return SDL_GetCurrentThreadID() == process().mainThread;
+        return SDL_GetCurrentThreadID() == process().mainThread.load();
     }
 
     bool acquireVideo(std::string& why, bool composition)
@@ -241,7 +250,8 @@ namespace funkgui::desktop::detail
             return false;
         }
         ++p.videoRefs;
-        p.mainThread = SDL_GetCurrentThreadID();
+        SDL_ThreadID unset = 0;                      // the main thread is the first to start the video; it stays
+        p.mainThread.compare_exchange_strong(unset, SDL_GetCurrentThreadID());
 #if defined(__linux__)
         const char* driver = SDL_GetCurrentVideoDriver();
         const std::string name = driver != nullptr ? driver : "";
@@ -314,8 +324,30 @@ namespace funkgui::desktop::detail
                 w->nudge();
     }
 
+    TurnScope::TurnScope()
+    {
+        ++process().turnDepth;
+    }
+
+    TurnScope::~TurnScope()
+    {
+        Process& p = process();
+        if (--p.turnDepth > 0 || p.releases.empty())
+            return;
+        while (!p.releases.empty())                  // a release may not add one, but stay safe if it does
+        {
+            std::vector<std::function<void()>> run;
+            run.swap(p.releases);
+            for (auto& fn : run)
+                fn();
+        }
+        if (p.windows.empty())
+            setNativeDisplay(nullptr);
+    }
+
     bool Group::turn()
     {
+        const TurnScope scope;                       // windows closed in this turn are let go after its frame
         if (!alive())
             return false;
 
@@ -327,7 +359,7 @@ namespace funkgui::desktop::detail
         for (HostWindow* w : mine)
             wait = std::min(wait, w->waitMs(now));
         wait = std::min(wait, nextDueMs(clockMs(now)) - clockMs(now));
-        if (!(wait > 0.0))
+        if (!(wait > 0.0) || clockPinned())
             wait = 0.0;
 
         Process& p = process();
@@ -474,7 +506,37 @@ namespace funkgui::desktop::detail
     // Physical px per logical px the window is to be sized for: the display's content scale times the zoom.
     double HostWindow::wantedScale() const
     {
-        return displayScale() * static_cast<double>(zoomApplied) / 100.0;
+        return scaleFor(zoomApplied);
+    }
+
+    double HostWindow::scaleFor(int zoomPercent) const
+    {
+        return displayScale() * static_cast<double>(zoomPercent) / 100.0;
+    }
+
+    // The frame's dpi (FrameInfo::dpi): the drawable's height in px over the logical height, 1 when not > 0.05.
+    float HostWindow::frameDpi() const
+    {
+        const float d = logicalH > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH) : 1.0f;
+        return d > 0.05f ? d : 1.0f;
+    }
+
+    // HostServices::dpi: in a frame (from step 3 on), that frame's; between frames, the next one's as far as it is
+    // known: the drawable as it stands when the window is sized for the scale the next frame wants (the same zoom, the
+    // same display), else the logical height at that scale in the window's pixels.
+    float HostWindow::dpi() const
+    {
+        if (!open_ || window == nullptr)
+            return 1.0f;
+        if (framing)
+            return frameDpi();
+        const double s = scaleFor(zoomTarget);
+        const int lh = resizable ? logicalH : std::max(1, panel.height());
+        if (s == sizedFor && lh == logicalH)
+            return frameDpi();
+        const double px = std::lround(static_cast<double>(windowUnits(lh, s)) * pixelDensity());
+        const float d = static_cast<float>(px) / static_cast<float>(lh);
+        return d > 0.05f ? d : 1.0f;
     }
 
     // Logical px -> window coordinates at scale `s`.
@@ -529,6 +591,7 @@ namespace funkgui::desktop::detail
     bool HostWindow::refreshDrawable()
     {
         const double s = wantedScale();
+        bool sized = false;
         if (!resizable)
         {
             // A fixed Panel: the window follows its size (which a host application may change between frames),
@@ -538,10 +601,20 @@ namespace funkgui::desktop::detail
                 logicalW = panel.width();
                 logicalH = panel.height();
                 sizeWindow();
+                sized = true;
             }
         }
         else if (s != sizedFor)
+        {
             sizeWindow();                            // the same logical size on the new display or at the new zoom
+            sized = true;
+        }
+        // The new size is the window's before this frame ticks and draws (the header's step 1): where the window
+        // system resizes asynchronously (X11, where the window manager answers the request) SDL waits for it, up to
+        // its own bound (100 ms on X11). A size that has not arrived by then is drawn as the window has it, at that
+        // size's dpi, until it arrives (a later frame's step 3).
+        if (sized)
+            SDL_SyncWindow(window);
 
         int pw = 0, ph = 0;
         if (!SDL_GetWindowSizeInPixels(window, &pw, &ph) || pw < 1 || ph < 1)
@@ -679,6 +752,7 @@ namespace funkgui::desktop::detail
     {
         if (!open_ || (framed && now - lastFrameMs < kWatchMinMs))
             return;
+        const TurnScope scope;                       // a window closed by this frame is let go after it
         gate.lost();                                 // whatever was on screen, the event says to draw again
         if (frame(now))
         {
@@ -745,21 +819,37 @@ namespace funkgui::desktop::detail
             cadence.requestRate(false);
             return false;
         }
+        // From here to the end of the frame dpi() is this frame's: the drawable just read.
+        struct Framing
+        {
+            bool& flag;
+            explicit Framing(bool& f) : flag(f) { flag = true; }
+            ~Framing() { flag = false; }
+        } framingNow(framing);
 
         // 4. Advance the Panel: seconds, never frames; the pinned dt when one is set. The application's hook first.
         const bool firstFrame = !firstFrameDone;
         firstFrameDone = true;
         const bool fixedClock = pinned();
         const float tickDt = fixedClock ? spec.fixedDt : dt;
+        // From here the window's own code may close it (Window::close(), DesktopHost::close(), App::quit() closes
+        // later), or another window: a closed one is neither drawn nor submitted (close() defers bgfx's release to
+        // the end of the turn, so nothing this frame touches has gone).
         if (spec.beforeTick)
             spec.beforeTick();
+        if (!open_)
+            return false;
         panel.tick(tickDt);
         seconds += static_cast<double>(tickDt);
         ++diag.ticks;
+        if (!open_)
+            return false;
         syncTextInput();
 
         // 5. Whether to draw (gpu/EditorHost.h "Unchanged frames").
         const bool panelWants = panel.needsDraw();
+        if (!open_)
+            return false;
         const bool reachesScreen = (flags & SDL_WINDOW_OCCLUDED) == 0;
         funkgui::detail::SurfaceState state;
         state.surface = ctx.surfaceRevision(nwh);
@@ -775,7 +865,8 @@ namespace funkgui::desktop::detail
         const bool forced = always || menu.revision() != menuDrawn || gate.mustDraw(state, reachesScreen);
         const auto finish = [this]
         {
-            cadence.requestRate(panel.wantsFullRate());
+            if (open_)
+                cadence.requestRate(panel.wantsFullRate());
         };
         // An occluded window is ticked and not drawn: nothing of it is on screen, and on macOS a frame for it would
         // wait for a drawable the display never takes. The gate draws it again when SDL says it is seen.
@@ -797,9 +888,7 @@ namespace funkgui::desktop::detail
         FrameInfo info;
         info.logicalW = logicalW;
         info.logicalH = logicalH;
-        float dpi = logicalH > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH) : 1.0f;
-        if (!(dpi > 0.05f))
-            dpi = 1.0f;
+        const float dpi = frameDpi();
         info.dpi = dpi;
         info.clear = theme.ground;
         info.textGamma = theme.textGamma;
@@ -814,6 +903,11 @@ namespace funkgui::desktop::detail
         info.overflows = diag.overflows;
         canvas.begin(info);
         panel.draw(canvas, theme);
+        if (!open_)
+        {
+            static_cast<void>(canvas.end());
+            return false;
+        }
         menu.draw(canvas);                           // over the Panel's frame; nothing while no menu shows
         menuDrawn = menu.revision();
         const PrimList& list = canvas.end();
@@ -1475,15 +1569,23 @@ namespace funkgui::desktop::detail
             if (video)
                 releaseVideo();
         };
-        if (nwh != nullptr)
+        void* const held = nwh;
+        nwh = nullptr;
+        const auto release = [held, destroy]
         {
-            void* const held = nwh;
-            nwh = nullptr;
-            BgfxContext::get().release(held);        // the last window: bgfx shuts down before this returns
-            destroyWhenReleased(held, destroy);
-        }
+            if (held != nullptr)
+            {
+                BgfxContext::get().release(held);    // the last window: bgfx shuts down before this returns
+                destroyWhenReleased(held, destroy);
+            }
+            else
+                destroy();
+        };
+        Process& p = process();
+        if (p.turnDepth > 0)
+            p.releases.push_back(release);           // after the turn's bgfx::frame() (TurnScope)
         else
-            destroy();
+            release();
     }
 
     void HostWindow::close()
@@ -1504,7 +1606,8 @@ namespace funkgui::desktop::detail
             menuHasPointer = false;
             dropping = false;
             dropFiles.clear();
-            panel.closeGestures();
+            if (!panelGone)
+                panel.closeGestures();               // not a borrowed Panel the App let go (App::~App)
             if (spec.setUiAttached)
                 spec.setUiAttached(false);
         }
@@ -1535,8 +1638,8 @@ namespace funkgui::desktop::detail
             p.watching = false;
         }
         releaseWindow();
-        if (p.windows.empty())
-            setNativeDisplay(nullptr);
+        if (p.windows.empty() && p.turnDepth == 0)
+            setNativeDisplay(nullptr);               // in a turn: when its releases have run
         cursorSet = false;
         physW = physH = 0;
     }

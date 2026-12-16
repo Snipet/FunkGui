@@ -160,6 +160,85 @@ function(funkgui_compile_shaders target)
   add_dependencies(${target} FunkGuiShaders)
 endfunction()
 
+# funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>) (v0.29.0): a custom fragment shader of the
+# consumer's (gpu/ShaderLibrary.h) compiled at build time and embedded in <target>. SOURCE (relative to the calling
+# directory) is the shader's body: its main() and any helpers, which this puts after FunkGui's prelude
+# (shaders/fs_custom_prelude.sc: `$input v_uv, v_px`, <bgfx_shader.sh>, u_viewSize, u_rect, u_params), joined at
+# configure time (the joined file is rewritten only when it changes, and either file changing configures again). The
+# build's own shaderc (the stamped prebuilt FUNKGUI_SHADERC, or the `shaderc` target) compiles it with
+# shaders/varying_custom.def.sc and bgfx's src/ for this platform's renderer: Metal on Apple, Direct3D 11 (s_5_0) on
+# Windows, Vulkan (SPIR-V) elsewhere, the one BgfxContext runs. The output is <symbol>.bin.h, on <target>'s include
+# path (PRIVATE), holding `static const uint8_t <symbol>[]`: hand it to funkgui::shaders::set(id, <symbol>,
+# sizeof <symbol>, why) once bgfx runs. shaderc's errors fail the build. Call it once a shader; several shaders in one
+# target need several NAMEs. A configuration without bgfx has no shaderc: the call is a FATAL_ERROR there.
+#
+#   funkgui_add_fragment_shader(MyApp NAME fs_plasma SOURCE shaders/plasma.main.sc)   # #include "fs_plasma.bin.h"
+if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY)
+  # What the function needs in the consumer's scope (cmake/FunkGuiDeps.cmake has chosen shaderc and bgfx by now).
+  if(FUNKGUI_SHADERC)
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND "${FUNKGUI_SHADERC}")
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS "${FUNKGUI_SHADERC}")
+  else()
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND "$<TARGET_FILE:shaderc>")
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS shaderc)
+  endif()
+  set_property(GLOBAL PROPERTY FUNKGUI_BGFX_SHADER_INCLUDE "${_fg_bgfx_src}/bgfx/src")
+endif()
+function(funkgui_add_fragment_shader target)
+  cmake_parse_arguments(PARSE_ARGV 1 _fs "" "NAME;SOURCE" "")
+  set(_usage "funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>)")
+  if(NOT TARGET ${target})
+    message(FATAL_ERROR "${_usage}: '${target}' is not a target")
+  endif()
+  if(_fs_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "${_usage}: unexpected '${_fs_UNPARSED_ARGUMENTS}'")
+  endif()
+  if(NOT _fs_NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+    message(FATAL_ERROR "${_usage}: NAME '${_fs_NAME}' is not a C identifier")
+  endif()
+  if("${_fs_SOURCE}" STREQUAL "")
+    message(FATAL_ERROR "${_usage}: SOURCE is required")
+  endif()
+  get_property(_gpu GLOBAL PROPERTY FUNKGUI_GPU)
+  if(NOT _gpu)
+    message(FATAL_ERROR "${_usage}: FUNKGUI_WITH_BGFX is OFF, so there is no shaderc to compile ${_fs_SOURCE} with")
+  endif()
+  get_filename_component(_body "${_fs_SOURCE}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT EXISTS "${_body}")
+    message(FATAL_ERROR "${_usage}: SOURCE ${_body} does not exist")
+  endif()
+  get_property(_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
+  get_property(_shaderc GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND)
+  get_property(_shaderc_dep GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS)
+  get_property(_bgfx_include GLOBAL PROPERTY FUNKGUI_BGFX_SHADER_INCLUDE)
+  if(APPLE)
+    set(_platform --platform osx -p metal)
+  elseif(WIN32)
+    set(_platform --platform windows -p s_5_0)
+  else()
+    set(_platform --platform linux -p spirv)
+  endif()
+
+  set(_dir ${CMAKE_CURRENT_BINARY_DIR}/funkgui-shaders/${target})
+  set(_sc ${_dir}/${_fs_NAME}.sc)
+  set(_out ${_dir}/${_fs_NAME}.bin.h)
+  set(_prelude ${_root}/shaders/fs_custom_prelude.sc)
+  set(_varyings ${_root}/shaders/varying_custom.def.sc)
+  file(READ "${_prelude}" _prelude_text)
+  file(READ "${_body}" _body_text)
+  file(WRITE "${_sc}.new" "${_prelude_text}${_body_text}")
+  configure_file("${_sc}.new" "${_sc}" COPYONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_prelude}" "${_body}")
+  add_custom_command(OUTPUT ${_out}
+      COMMAND ${_shaderc} -f ${_sc} -o ${_out} --type fragment ${_platform} --varyingdef ${_varyings}
+              -i ${_bgfx_include} --bin2c ${_fs_NAME}
+      DEPENDS ${_shaderc_dep} ${_sc} ${_varyings}
+      COMMENT "FunkGui shaderc: ${_fs_SOURCE} -> ${_fs_NAME}.bin.h"
+      VERBATIM)
+  target_sources(${target} PRIVATE ${_out})
+  target_include_directories(${target} PRIVATE ${_dir})
+endfunction()
+
 # funkgui_add_font(<target>): the OFL licence of the bundled face (-> Resources/) and the bgfx, bx, bimg and bgfx.cmake
 # licences taken from ${bgfx_SOURCE_DIR} at configure time (-> Resources/licences/), as MACOSX_PACKAGE_LOCATION sources
 # of each of <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app

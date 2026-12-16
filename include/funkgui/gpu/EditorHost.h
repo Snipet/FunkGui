@@ -234,6 +234,9 @@ namespace funkgui
         std::string clipboardText() const override;  // juce::SystemClipboard, through HostServicesJuce
         void   announce(std::string_view text, Announce priority) override;   // AccessibilityHandler::postAnnouncement
         void   a11yFocus(uint32_t itemId) override;  // the bridge child's grabFocus(), kept as the focus target
+        // v0.29.0 (HostServices.h): from step 4 of a frame through its tick and draw, that frame's FrameInfo::dpi;
+        // between frames the next one's: the backing scale (UI_SCALE from its frame on) times the zoom it applies.
+        float  dpi() const override;
 
         class ParentWatcher;                         // G7b: followPlacement() on an ancestor's move (EditorHost.cpp)
 
@@ -328,6 +331,9 @@ namespace funkgui
 
         // FSynth G1: this editor's share of the cursors JUCE has no standard type for (src/gpu/Cursors.h).
         std::unique_ptr<EditorCursors> cursors_;
+
+        // v0.29.0: the dpi of the frame in progress, from step 4 to the end of submitFrame (dpi()); 0 outside one.
+        float framingDpi_ = 0.0f;
 
         // Web Sprint B: the menus, the chooser and their pending callbacks. ~EditorHost lets them go before anything
         // else, and so does an editor that leaves its window (parentHierarchyChanged with no peer).
