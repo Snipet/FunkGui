@@ -24,9 +24,16 @@ funkgui_example_canvas --hidden --frames 60 --shot canvas.png   # 60 frames on a
 ```
 
 `examples/common/ExampleApp.h` is that command line: `examples::App` is `funkgui::desktop::App` with `--frames`,
-`--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;`; nothing else
-changes. To use FunkGui from your own project's CMake, see the main README's ["A first
-application"](../README.md#a-first-application) and ["Using FunkGui from CMake"](../README.md#using-funkgui-from-cmake).
+`--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;` and
+`app.open(...)` as the examples do; what the command line adds is not in it. To take the same screenshot yourself:
+`AppOptions{ .vsync = false, .fixedDt = 1.0f / 60.0f }`, a window opened with `.hidden = true, .runHidden = true`,
+`app.pump()` until it has drawn, then `window->writePng("shot.png", &why)` (the main README's ["Screenshots of a
+window"](../README.md#screenshots-of-a-window) has the whole program). The examples' faces and pictures are copied
+beside each executable by `examples/CMakeLists.txt`; an application of your own ships Inter with
+`funkgui_add_font(<target> INTER)` (["Fonts"](../README.md#fonts)). To use FunkGui from your own project's CMake, see
+the main README's ["A first application"](../README.md#a-first-application) and ["Using FunkGui from
+CMake"](../README.md#using-funkgui-from-cmake) (what a consumer's first configure downloads, and how to avoid it), and
+to test it, ["Testing an application"](../README.md#testing-an-application).
 
 ### Download a build
 

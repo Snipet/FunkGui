@@ -22,6 +22,13 @@
 //   (handlers, focus, a11y, :disabled) is on the root, so `.disabled()`, `.id()`, `.cls()`, `.tooltip()`, `.w()`,
 //   inline styles and refinements all work afterwards. A disabled component takes no clicks, keys, drags or wheel and
 //   leaves the Tab order; its default style is opacity 0.45.
+//   Handlers are the exception: an element has one handler per kind, so an onClick chained on a component that has
+//   its own (checkbox, toggle, radio, select, tabs' tabs) replaces it. A button() has none: chain yours.
+// - Clicks bubble out of a component: its handlers never stop propagation, so a checkbox inside a row whose onClick
+//   selects the row selects it too. Stop the click in a wrapper between them:
+//   `div().onClick([](const ClickEvent& e) { e.stopPropagation(); }).child(checkbox(...))`.
+// - Colour: the components use the `accent` token (the theme's: orange in graphite) and colours derived from it, not
+//   a token of the application's own: StyleSheet::global().set("accent", rgb(0x2563eb)) recolours them all.
 // - Components with internal state take the BuildContext and a stable `id` (their root's element id: state lives in
 //   cx.state<T>(id) while an element with that id is in the tree): textInput, textArea, codeEditor, tabs, radioGroup,
 //   virtualList, modal, dialog. The others are stateless functions of their arguments.
@@ -216,6 +223,7 @@ namespace funkgui::ui
     // What survives a switch: with one `panel`, the inactive tabs' elements are not in the tree, so their retained
     // state goes at the switch (cx.state<T>, scroll offsets, a text field's caret, selection and undo, an editor);
     // the application's values (what onChange stored) are all that remain.
+    // A segmented control (there is no other) is tabs() with an empty panel: tabs(cx, "filter", i, labels, cb, div()).
     Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
                  std::function<void(int)> onChange, Element panel);
     // FIX-UI-C: every tab's panel (panels[i] for labels[i]), all kept in the tree: each in its own `tabpanel` keyed by
@@ -236,6 +244,12 @@ namespace funkgui::ui
     // itemHeight tall, placed relative to the first row built (FIX-UI-C: so rows stay exact far down a long list).
     // Scrolling rebuilds the View (an onScroll handler) so the rows that come into view are built. Until the list has
     // been laid out once, the View's height stands for its viewport.
+    // appear() on a row (v0.29.0): a row is new to the tree each time it scrolls into view, so the list turns a row's
+    // own appear() off when the row was already in the list (its index under the last build's itemCount) and is new
+    // only because it scrolled in; the list's first rows and rows at or past the last itemCount (an item added at the
+    // end) play it. An appear() on an element inside a row still replays as the row scrolls in, and rows are keyed by
+    // index, so an item inserted above others does not appear: animate an addition from the model (cx.tween).
+    // A row's own key() is replaced by its index; an id() inside a row must be unique among the rows built.
     // Long lists (FIX-UI-C, REVIEW-C #7): positions are computed in double. When itemCount * itemHeight exceeds
     // kVirtualListMaxPx the content stays that tall and the list keeps its place as a position in its rows (in its
     // state): the scrollbar's thumb spans the whole list (offsets map linearly onto the rows), the wheel moves the

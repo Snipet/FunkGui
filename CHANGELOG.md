@@ -19,8 +19,9 @@ fingerprints or rasterises from finite input differs, and no shader file that ex
 `fg.ui.fixtext.review`, `fg.media.decode`, `fg.media.picture`,
 `fg.media.robust`, `fg.media.svg`, `fg.media.budget`, `fg.canvas.gradient`, `fg.canvas.gradient_guard`,
 `fg.canvas.guard`, `fg.canvas.shadow`, `fg.canvas.textrun`, `fg.text.fonts`, `fg.text.hostile`, `fg.text.ellipsis`,
-`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options` and `fg.examples`; with `FUNKGUI_WITH_DESKTOP`
-`fg.desktop.app`, `fg.desktop.gradient`, `fg.desktop.gradient_batch`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
+`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options`, `fg.consumer.fixes` and `fg.examples`; with
+`FUNKGUI_WITH_DESKTOP` `fg.desktop.app`, `fg.desktop.consumer`,
+`fg.desktop.gradient`, `fg.desktop.gradient_batch`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
 `fg.ui.desktop` and `fg.examples.run.<name>`; with JUCE and bgfx `fg.ui.editorhost` and `fg.editorhost.keys`; under
 Emscripten the page `fg.web.view` (label `live`). `fg.desktop.menu`'s 40 golden rows are still candidates from v0.28.0
 (`tools/verify.sh` lists them as MISSING; the test passes). `fg.shader.hash` does not pin `fs_gradient` yet: its rows
@@ -189,6 +190,17 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   0.09 s; a `Rule&` of a removed rule may now name the next rule added). A scroll container narrower than its
   scrollbar keeps it. New: `View::contentBounds(id)`. Incremental restyle against a full one, and culling against
   none, over 1,500 random sequences: 0 mismatches.
+- **For a first application** (what a first-time user found building a task tracker from the documentation alone;
+  `fg.consumer.fixes`, `fg.desktop.consumer`): `HeadlessHost::keys()`'s grammar is documented, a key it cannot send
+  is counted in `log.keysIgnored` instead of vanishing, and `HeadlessHost::type(utf8)` types text; `Window::writePng()`
+  writes a screenshot in one call; `funkgui_add_font(<target> INTER FONTS <files>)` also ships Inter's subset or the
+  application's own faces beside the executable (without the arguments it does what it did). A restyle while an
+  element appears (a `:hover`) no longer ends its `appear()` at once, and a `virtualList` row no longer replays its
+  `appear()` each time it scrolls into view (the list's first rows and rows added at the end still play it). The
+  README gains "Testing an application", "Screenshots of a window" and "A consumer's dependencies" (a consumer's
+  configure does not read `FUNKGUI_DEPS_DIR`; `FETCHCONTENT_SOURCE_DIR_BGFX`, `_SDL3` and `FUNKGUI_SHADERC` avoid the
+  clones and the 2,000 CPU-second `shaderc` build), and warnings where the user was surprised: a component's click
+  bubbles, the components follow the `accent` token, `tabs()` with an empty panel is the segmented control.
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
 24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;

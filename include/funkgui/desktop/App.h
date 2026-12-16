@@ -195,6 +195,16 @@ namespace funkgui::desktop
 
         // As DesktopHost's: the last frame drawn, read back from the GPU as straight RGBA8.
         bool capture(std::vector<std::uint8_t>& rgba, int& w, int& h, std::string& why);
+        // v0.29.0: capture() written to `path` as an RGBA PNG at the window's device size (funkgui::writePng of
+        // canvas/SoftRaster.h). False, with the reason in `why` when given, when nothing was drawn yet, the read-back
+        // failed or the file cannot be written. A screenshot for a machine (CI, a `--shot` option) is a window that
+        // draws while hidden, on a pinned clock, pumped until it has drawn:
+        //   funkgui::desktop::App app({ .vsync = false, .fixedDt = 1.0f / 60.0f });   // no waiting for the display
+        //   Window* w = app.open<MyView>({ .hidden = true, .runHidden = true });
+        //   for (int i = 0; i < 30 && app.pump(); ++i) {}                              // 30 frames drawn
+        //   if (!w->writePng("shot.png", &why)) ...
+        // A visible window needs no option: pump until it has drawn (diagnostics().ticks), then call it.
+        bool writePng(const std::string& path, std::string* why = nullptr);
         using Diagnostics = DesktopHost::Diagnostics;
         Diagnostics diagnostics() const;
         SDL_Window* sdlWindow() const noexcept;

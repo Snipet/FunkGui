@@ -471,6 +471,8 @@ namespace funkgui::ui
         {
             double pos = 0.0;
             float  shown = -1.0f;
+            // CONSUMER-FIX: the rows the last build made ([first, last)) and the item count then (-1: no build yet)
+            int    builtFirst = 0, builtLast = 0, builtCount = -1;
         };
     }
 
@@ -515,8 +517,17 @@ namespace funkgui::ui
                 Element r = row(i);
                 r.key(static_cast<int64_t>(i)).absolute().left(0).right(0)
                     .top(static_cast<float>(static_cast<double>(i - first) * ih)).h(ihf);
+                // CONSUMER-FIX: a row the list already held (an index under the last build's count) that is new to
+                // the tree only because it scrolled into view does not play its appear(); the list's first rows and
+                // rows added to the model (indices at or past the last count) still do. Only the row's own appear():
+                // an element inside it with one plays it, as before.
+                if (st.builtCount >= 0 && i < st.builtCount && (i < st.builtFirst || i >= st.builtLast))
+                    r.appear(0.0f, Style{});
                 rows.child(std::move(r));
             }
+        st.builtFirst = first;
+        st.builtLast = last;
+        st.builtCount = count;
         Element contentEl = div();
         contentEl.cls("virtuallist-content").relative().shrink0().h(static_cast<float>(content));
         contentEl.child(std::move(rows));

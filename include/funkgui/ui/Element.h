@@ -301,7 +301,10 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT(Element, tooltip, (std::string text), (std::move(text)));
         // appear(): an enter transition (ui/Transition.h). When the element is new in the tree, it starts at its style
         // refined by `from` (f runs at once on an empty Style; its paint properties count: opacity, translate, colours)
-        // and transitions to its style over `seconds`.
+        // and transitions to its style over `seconds`. "New" is by identity (id(), key(), else type and position): an
+        // element without an id or key is new again whenever a sibling before it comes or goes. A restyle while it
+        // plays (a :hover) does not cut it short (v0.29.0). In a virtualList, rows are new whenever they scroll in: the
+        // list plays a row's own appear() only for its first rows and for rows added at the end (Components.h).
         template <class F>
             requires std::is_invocable_v<F&, Style&>
         Element&& appear(float seconds, F&& f, Easing e = Easing::easeOut) &&

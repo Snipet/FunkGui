@@ -42,6 +42,7 @@ GPU, no window), cropped and tiled.*
 - [A first application](#a-first-application)
 - [The UI layer](#the-ui-layer)
 - [Windows](#windows)
+- [Testing an application](#testing-an-application)
 - [Drawing](#drawing)
 - [Media](#media)
 - [Examples](#examples)
@@ -117,6 +118,7 @@ set(CMAKE_CXX_STANDARD 20)
 
 include(FetchContent)
 set(FUNKGUI_WITH_JUCE OFF)
+set(FUNKGUI_WITH_PRESETS OFF)       # FunkGui::presets needs JUCE (left ON, configure says it is not defined)
 set(FUNKGUI_WITH_DESKTOP ON)        # FunkGui::desktop over SDL3; FUNKGUI_WITH_BGFX is ON by default
 FetchContent_Declare(FunkGui GIT_REPOSITORY https://github.com/Snipet/FunkGui.git GIT_TAG v0.29.0)
 FetchContent_MakeAvailable(FunkGui)
@@ -125,15 +127,21 @@ add_executable(counter main.cpp)
 target_link_libraries(counter PRIVATE FunkGui::core FunkGui::gpu FunkGui::desktop)
 funkgui_configure_product(counter PRODUCT Counter OBJC_PREFIX Counter ENV_PREFIX COUNTER_ PREFS_FOLDER Counter)
 funkgui_compile_shaders(counter)
+funkgui_add_font(counter)           # the licences of what FunkGui compiles in, into licences/ beside counter
 ```
 
 `funkgui_configure_product()` gives the product's name, Objective-C class prefix, environment-variable prefix and
 preferences folder (FunkGui's sources do not compile without it); `funkgui_compile_shaders()` builds the shaders for
-the platform's renderer. The first configure fetches bgfx.cmake and SDL and builds bgfx's shader compiler from source
-(about 2,000 CPU-seconds) unless `FUNKGUI_SHADERC` names a prebuilt one ([Using FunkGui from
-CMake](#using-funkgui-from-cmake)). An application ships the licences of what it holds ([Licence](#licence)):
+the platform's renderer. An application ships the licences of what it holds ([Licence](#licence)):
 `funkgui_add_font(counter)` copies FunkGui's into `licences/` beside the executable (on macOS into the `Resources` of a
-`MACOSX_BUNDLE` target, which it requires there).
+`MACOSX_BUNDLE` target, which it requires there). It copies no font; `funkgui_add_font(counter INTER)` also ships the
+Inter face the examples use ([Fonts](#fonts)).
+
+**The first configure downloads and builds a lot.** It clones bgfx.cmake (with bgfx, bx and bimg) and SDL by git into
+the build's `_deps/`, and builds bgfx's shader compiler from source before the first shader compiles: about 2,000
+CPU-seconds, several minutes even on eight cores. `FUNKGUI_DEPS_DIR`, the dependency cache FunkGui's own build uses, is
+**not** read by a consumer's configure. To reuse what you already have, pass FetchContent's overrides and a prebuilt
+`shaderc` ([A consumer's dependencies](#a-consumers-dependencies)).
 
 ## The UI layer
 
@@ -201,7 +209,8 @@ background colour, background gradient, border and outline, then its content and
 Chains move: every setter has an `&` and an `&&` form, so `child(div().p(4)...)` and `return div()...;` move the subtree
 instead of copying it (`Element::deepCopies()` counts copies; `fg.ui.builder_copies` and `fg.examples` hold idiomatic
 trees and every `ui` example to none). Two forms still copy: `children({...})` with an initializer list (the language's
-rule), and `return named.child(...)` on a named element (write `return std::move(named).child(...)`). Elements nest at
+rule), and `return named.child(...)` on a named element (write `return std::move(named).child(...)`; in a helper that
+names its root and returns from several branches, every one of those returns needs it). Elements nest at
 most `ui::kMaxDepth` (128) levels deep; deeper ones are left out with their subtrees and counted (`ViewStats::tooDeep`).
 
 ### Layout
@@ -309,7 +318,10 @@ style sheet's revision moving. A hover or press only restyles (and lays out agai
 View answers `needsDraw()` false, so its host skips the frame. `requestFrame()` asks for the next frame (an animation
 driven from `update(dt)`). On the container that built this release, 2,001 elements are built, styled, laid out and
 recorded in 1.5 ms with one allocation; with 10,000 rows a hover change took 0.34 to 0.56 ms, a wheel step about 2 ms
-and `draw()` about 0.3 ms (subtrees outside the clip are culled).
+and `draw()` about 0.3 ms (subtrees outside the clip are culled). Those figures are wall-clock times the tests take
+around `HeadlessHost` calls (`fg.ui.view` and `fg.ui.fix_view` print them as `NOTE` lines); `View::stats()` counts the
+work (builds, restyles, layouts, draws, nodes painted and culled) and times nothing ([Testing an
+application](#testing-an-application) shows how to time your own).
 
 A View is made with `ViewOptions`, by designated initialisers or fluently (`ViewOptions().size(800, 600).minSize(400,
 300)`, `.fixed()`, `.grid(2)`, `.defaultFont(id)`); a minimum of 0 means the smaller of the opening size and 100 px.
@@ -495,7 +507,7 @@ class Settings final : public View
 | Values | `slider` (`SliderRange{ lo, hi, step }`; drag, keys, wheel), `progress`, `progressIndeterminate` |
 | Text entry | `textInput`, one line (UTF-8, caret, selection, word moves, clipboard, undo, input-method composition; `TextInputOptions{ placeholder, password, maxLength, onSubmit, label }`); `textArea` ([`ui/TextArea.h`](include/funkgui/ui/TextArea.h)), the multi-line prose field; `codeEditor` ([`ui/CodeEditor.h`](include/funkgui/ui/CodeEditor.h)), the code editor |
 | Menus | `select` (the host's menu, anchored to the element), `contextMenu` (an `onContextMenu` handler) |
-| Structure | `tabs` (one panel, or every panel kept mounted so each keeps its state across a switch), `separator`, `badge`, `virtualList` (builds only the visible rows: a rebuild costs the same at 1,000 rows and 1,000,000) |
+| Structure | `tabs` (one panel, or every panel kept mounted so each keeps its state across a switch), `separator`, `badge`, `virtualList` (builds only the visible rows: a rebuild costs the same at 1,000 rows and 1,000,000; rows are keyed by their index, and `appear()` on a row: [Transitions](#transitions-and-animation)) |
 | Overlays | `Element::tooltip(text)`, `popover`, `modal`, `dialog` (focus trapped and restored; Escape and a scrim click close), and `cx.overlay(element, OverlayOptions{...})` beneath them: painted above the tree, hit-tested first, placed beside an anchor and kept in the view |
 
 Their look is a set of rules in `StyleSheet::defaults()` on their element types (`button`, `checkbox`, `slider`,
@@ -506,6 +518,19 @@ when not set (`surface`, `surfaceHover`, `border`, `accentHover`, `onAccent`, `d
 `ui::componentTokens(tokens)` and `View::tokens()` answer the derived values. Their sizes were drawn for the bundled
 face at 13 px. A component that animates (a caret's blink, a drag's auto-scroll) does it through `Element::onTick`,
 transitions or `animate()`, never in `draw()`.
+
+Three things that surprise a first application:
+
+- **A component's colour is the `accent` token**, the theme's (orange in graphite), not a colour your own sheet names
+  `brand`: `button("Add").cls("primary")`, a checked checkbox, a slider's fill and the focus ring follow `accent`, and
+  `accentHover` and `onAccent` are derived from it when not set. Recolour every component at once by setting it:
+  `StyleSheet::global().set("accent", rgb(0x2563eb));` (or restyle one: `sheet.rule("button.primary").bg(...)`).
+- **A component's click bubbles.** Its handlers do not stop propagation, so a `checkbox()` inside a row whose
+  `onClick` selects the row also selects it. Stop it on the way, in a wrapper:
+  `div().onClick([](const ClickEvent& e) { e.stopPropagation(); }).child(checkbox(...))`. Do not chain `.onClick()`
+  on the component itself: an element has one handler per kind, and yours would replace the component's.
+- **There is no segmented control** among the components: `tabs()` with an empty panel is one
+  (`tabs(cx, "filter", filter, { "All", "Open", "Done" }, [this](int i) { filter = i; }, div())`).
 
 The two multi-line fields:
 
@@ -545,6 +570,15 @@ animate, as CSS's `transition: all`: colours, gradients, radii, opacity, shadows
 `translate`. Layout properties (sizes, padding, font size) switch at once, so hit-testing stays exact: animate a size
 with `cx.tween()`, which returns the value for this build and keeps the View rebuilding while it moves, or with
 `cx.spring()`. `.appear(seconds, from)` is an enter transition; there are no exit transitions.
+
+- **When `appear()` plays:** when the element is new in the tree, so give it an `id()` or a `key()`; an element known
+  by its position alone is new again whenever a sibling before it comes or goes. A restyle while it plays (a
+  `:hover`) does not cut it short: what was moving goes on from the value shown.
+- **In a `virtualList`** rows are built only while in view, so a row is new to the tree each time it scrolls in. The
+  list plays a row's own `appear()` for its first rows and for rows at or past its previous item count (an item added
+  at the end), not for a row that scrolls into view. An `appear()` on an element inside a row still replays when the
+  row scrolls in, and rows are keyed by index, so an item inserted above others does not appear: animate an addition
+  from the model instead (a `cx.tween()` keyed by the new item's id).
 
 ```cpp
 class Drawer final : public View
@@ -630,8 +664,17 @@ funkgui::ui::Element heading(const std::string& s)
   positioning, no bidirectional reordering: one codepoint is one glyph, left to right), vertical text, hinting, colour
   glyphs (an emoji draws as its outline when the face has one), CFF2 variable OpenType (refused; a variable TrueType
   draws its default instance), codepoints above U+10FFFF and surrogates.
-- `fonts/Inter/` holds a 54 kB Latin subset of Inter 4.0 (SIL OFL 1.1) for the examples and tests; the library never
-  embeds it, so an application ships its own faces and their licences.
+- **Shipping a face.** `fonts/Inter/` holds a 54 kB Latin subset of Inter 4.0 (SIL OFL 1.1) for the examples and
+  tests; the library never embeds it, so an application ships the faces it loads and their licences beside its
+  executable, where `App::basePath()` finds them. `funkgui_add_font(<target> INTER)` does it for that subset: it copies
+  `Inter-Regular-Latin.ttf` into `fonts/` beside the executable (`Resources/fonts/` in a macOS bundle), which is the
+  path the snippet above loads, and its licence into `licences/Inter-LICENSE.txt`; `FONTS <files>` copies your own
+  faces and their licences into the same `fonts/`. Without these arguments `funkgui_add_font()` copies licences only,
+  never a font.
+
+```cmake
+funkgui_add_font(my_app INTER FONTS assets/MyFace-Regular.otf assets/MyFace-OFL.txt)
+```
 
 ### What it is not
 
@@ -716,7 +759,8 @@ int main()
   steps. Every member has an initialiser, so `{ .title = "Notes", .width = 900 }` names only what it changes.
   `App::basePath()` is the executable's folder (for files shipped beside it), `App::preferencesPath()` the folder the
   preferences live in (for an application's own saved state). A `Window` sets its title, size and position, minimises,
-  maximises, restores, goes fullscreen, shows, hides and raises, and reads its frame back from the GPU (`capture()`);
+  maximises, restores, goes fullscreen, shows, hides and raises, and reads its frame back from the GPU (`capture()`,
+  or `writePng(path)` for a PNG: [Screenshots](#screenshots-of-a-window));
   `onCloseRequested` may veto a close, and the system's quit request asks every window.
 - **Input.** Pointer buttons, wheel and pinch, keys (F1 to F12 and Insert in an App's windows), key-up and repeat,
   typed text, an input method's composition (`Panel::textComposition`, `textInputRect` for its candidate window), and
@@ -765,6 +809,206 @@ build-desktop/tools/GalleryDesktop/funkgui_gallery_desktop                    # 
 build-desktop/tools/GalleryDesktop/funkgui_gallery_desktop --resize           # a resizable window: drag its edges
 build-desktop/tools/GalleryDesktop/funkgui_gallery_desktop --info             # version, renderer, sizes; exits
 build-desktop/tools/GalleryDesktop/funkgui_gallery_desktop --frames 120 --shot gallery.png   # for a machine
+```
+
+### Screenshots of a window
+
+`Window::writePng(path, &why)` writes the window's last frame, read back from the GPU, as a PNG at its device size
+(`capture()` gives the pixels instead). For a machine (CI, a `--shot` option, as the examples have) the window draws
+while hidden on a pinned clock, and the program pumps the loop itself until it has drawn:
+
+```cpp
+#include <funkgui/desktop/App.h>
+#include <funkgui/ui/Ui.h>
+
+#include <cstdio>
+#include <string>
+
+using namespace funkgui::ui;
+
+class Hello final : public View
+{
+    Element build(BuildContext& cx) override
+    {
+        return div().sizeFull().p(24).bg(cx.theme().ground).child(text("Hello").textSize(24));
+    }
+};
+
+int main(int argc, char** argv)
+{
+    const bool shot = argc == 3 && std::string(argv[1]) == "--shot";       // hello --shot hello.png
+    funkgui::desktop::AppOptions options;
+    if (shot)
+    {
+        options.vsync = false;                                              // no waiting for the display
+        options.fixedDt = 1.0f / 60.0f;                                     // every turn ticks and draws
+    }
+    funkgui::desktop::App app(options);
+    funkgui::desktop::Window* window = app.open<Hello>({ .title = "Hello", .width = 320, .height = 160,
+                                                         .hidden = shot, .runHidden = shot });
+    if (window == nullptr)
+        return std::fprintf(stderr, "%s\n", app.lastError().c_str()), 1;
+    if (!shot)
+        return app.run();
+    for (int turn = 0; turn < 30 && app.pump(); ++turn)                     // 30 frames drawn
+    {
+    }
+    std::string why;
+    const bool written = window->writePng(argv[2], &why);
+    if (!written)
+        std::fprintf(stderr, "no picture: %s\n", why.c_str());
+    window->close();
+    return written ? 0 : 1;
+}
+```
+
+`.hidden` makes the window hidden and `.runHidden` keeps it ticking and drawing so; `AppOptions::fixedDt` pins every
+window's clock, so the same frames come out on every run. [`examples/common/ExampleApp.h`](examples/common/ExampleApp.h)
+is this with `--frames`, `--theme`, `--size` and several windows. For a picture without a GPU, run the View headless
+([Testing an application](#testing-an-application)).
+
+## Testing an application
+
+A View is a `Panel`, so a test runs it on `HeadlessHost`
+([`panel/HeadlessHost.h`](include/funkgui/panel/HeadlessHost.h)) in a console program: no window and no GPU, a clock
+that moves only when the test ticks it, synthetic pointer and key input, the accessibility tree, and any frame rendered
+to a PNG by the CPU rasteriser. The test links `FunkGui::core` alone, so it also builds in a configuration without bgfx
+and SDL:
+
+```cmake
+add_executable(todo_test todo_test.cpp)
+target_link_libraries(todo_test PRIVATE FunkGui::core)        # no GPU, no window
+funkgui_configure_product(todo_test PRODUCT Todo OBJC_PREFIX Todo ENV_PREFIX TODO_ PREFS_FOLDER Todo)
+enable_testing()
+add_test(NAME todo.headless COMMAND todo_test)
+```
+
+```cpp
+#include <funkgui/panel/HeadlessHost.h>
+#include <funkgui/ui/Ui.h>
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace funkgui::ui;
+
+struct Task
+{
+    std::string title;
+    bool done = false;
+};
+
+class Todo final : public View
+{
+public:
+    std::vector<Task> tasks;
+    std::string draft;
+
+    Todo() : View(ViewOptions().size(360, 240)) {}
+
+    Element build(BuildContext& cx) override
+    {
+        Element list = div().id("tasks").flex().flexCol().gap(4);
+        for (size_t i = 0; i < tasks.size(); ++i)
+            list.child(checkbox(tasks[i].title, tasks[i].done, [this, i](bool on) { tasks[i].done = on; })
+                           .id("task" + std::to_string(i)));
+        return div().sizeFull().p(12).gap(8).bg(cx.theme().ground)
+            .child(textInput(cx, "new", draft, [this](const std::string& s) { draft = s; },
+                             { .placeholder = "New task", .onSubmit = [this](const std::string& s) { add(s); } }))
+            .child(std::move(list));
+    }
+
+private:
+    void add(const std::string& title)
+    {
+        if (!title.empty())
+            tasks.push_back({ title });
+        draft.clear();
+    }
+};
+
+static int failed(const char* what)
+{
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    return 1;
+}
+
+int main()
+{
+    Todo view;
+    funkgui::HeadlessHost host(view, 0, 1.0f);              // theme 0 (graphite), dpi 1
+    host.settle();                                         // ticks at 1/60 s until nothing moves
+
+    const funkgui::Rect field = view.bounds("new");          // an element's box, by its id
+    host.click(field.x + 8, field.y + field.h / 2);        // focuses the field
+    host.type("Buy milk");                                 // one key per character
+    host.keys("return");                                   // a named key (the grammar: HeadlessHost.h)
+    host.settle();
+    if (view.tasks.size() != 1 || view.tasks[0].title != "Buy milk" || !view.draft.empty())
+        return failed("typing and Enter add a task");
+    if (host.log.keysIgnored != 0)
+        return failed("every key was understood");
+
+    const funkgui::Rect box = view.bounds("task0");
+    host.click(box.x + 8, box.y + box.h / 2);              // ticks it
+    host.settle();
+    if (!view.tasks[0].done)
+        return failed("a click ticks the task");
+
+    bool told = false;                                     // what a screen reader is told
+    for (const funkgui::A11yItem& item : host.accessibility())
+        told = told || (item.title == "Buy milk" && item.checked);
+    if (!told)
+        return failed("the task is listed as checked");
+
+    host.draw();                                           // records a frame
+    if (!host.writePng("todo.png", 1))                      // 360 x 240 px, no GPU
+        return failed("the picture");
+    std::printf("ok: %u elements, %llu builds\n", view.stats().nodes,
+                static_cast<unsigned long long>(view.stats().builds));
+    return 0;
+}
+```
+
+- **What to click.** `view.bounds(id)` is an element's border box after the last layout, in the View's logical px,
+  which are the host's input coordinates; give the elements a test needs an `id()`. A component made without an id is
+  found in `host.accessibility()` by its title (each item has its `bounds`).
+- **Time.** No input ticks the clock: `tick(n)` advances n frames of 1/60 s, and `settle()` ticks until nothing moves
+  (transitions, tweens, a scroll) and returns the frames it took. A handler that ran rebuilds the View when its
+  event's dispatch is over, so the next line sees the new tree. **A change the test (or a worker) makes to the model
+  outside a callback needs `view.invalidate()`**: the View rebuilds at the next tick or input, or at once with
+  `view.flush()`.
+- **Keys.** `type("text")` sends one key per code point (`'\n'` is Enter, `'\t'` Tab). `keys("cmd+a, backspace,
+  return")` sends a comma-separated list of keys: one character, or `return`, `tab`, `escape`, `backspace`, `delete`,
+  `space`, the arrows `up` `down` `left` `right`, `home`, `end`, `pageup`, `pagedown`, each after any of `shift+`,
+  `cmd+`, `alt+`, `ctrl+`. A key it does not know (`"Milk"`, `"enter"`) sends nothing and is counted in
+  `host.log.keysIgnored`, so assert that it stays 0.
+- **What to read.** The model itself (the View's members); `view.computedStyle(id)` (the style shown now, in the
+  middle of a transition too); `view.focusedId()`; `host.accessibility()`; `host.cursor()`; and `host.log`: menus,
+  file choosers, the clipboard and window titles the View asked for (answer a pending menu with
+  `host.chooseMenuItem("Copy")`, a chooser with `host.returnFiles({ path })`).
+- **Pictures.** `host.draw()` records a frame and `host.writePng(path, supersample)` rasterises it on the CPU at the
+  frame's physical size, the View's logical size times the host's dpi: 2 unless the constructor says otherwise, so a
+  1200 x 800 View makes a 2400 x 1600 PNG; give the host dpi 1 for one at logical size. `supersample` (2 by default,
+  1 to 4) is samples per pixel per axis, which costs time, not size. With JUCE in the build, hold a
+  `funkgui::HeadlessGuiScope` while the test runs ([Plug-ins](#plug-ins-juce)).
+- **Timing.** `View::stats()` counts work and does not time it; time a call yourself, as the `fg.ui.*` tests that
+  measured this README's figures do:
+
+```cpp
+#include <funkgui/panel/HeadlessHost.h>
+
+#include <chrono>
+
+// The mean wall-clock time of n wheel steps at (x, y), in ms: each one scrolls, rebuilds what it must and restyles.
+double wheelStepMs(funkgui::HeadlessHost& host, float x, float y, int n = 40)
+{
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < n; ++i)
+        host.wheel(x, y, i % 2 == 0 ? -1.0f : 1.0f);
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / n;
+}
 ```
 
 ## Drawing
@@ -1188,9 +1432,9 @@ funkgui_configure_product(my_ui PRODUCT MyPlugin OBJC_PREFIX MyPl ENV_PREFIX MYP
   FunkGui's sources fail to compile.
 - **bgfx.** In a GPU configuration FunkGui uses your `bgfx` target if one exists and otherwise fetches bgfx.cmake
   itself. The shaders are compiled with bgfx's `shaderc`, which is built from source (about 2,000 CPU-seconds) unless
-  `FUNKGUI_SHADERC` names a prebuilt one. A prebuilt one should have a `shaderc.stamp` beside it naming the pinned
-  bgfx.cmake commit; FunkGui warns otherwise. If you declare bgfx yourself, also build its shader tool
-  (`BGFX_BUILD_TOOLS` and `BGFX_BUILD_TOOLS_SHADER` on) or set `FUNKGUI_SHADERC`.
+  `FUNKGUI_SHADERC` names a prebuilt one ([A consumer's dependencies](#a-consumers-dependencies)). A prebuilt one should
+  have a `shaderc.stamp` beside it naming the pinned bgfx.cmake commit; FunkGui warns otherwise. If you declare bgfx
+  yourself, also build its shader tool (`BGFX_BUILD_TOOLS` and `BGFX_BUILD_TOOLS_SHADER` on) or set `FUNKGUI_SHADERC`.
 - **Custom shaders at build time.** `funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>)` compiles a
   fragment shader of yours (its `main()`, after FunkGui's prelude) with the build's shaderc for the platform's
   renderer into `<symbol>.bin.h` on the target's include path, for `funkgui::shaders::set()`; shaderc's errors fail
@@ -1216,6 +1460,36 @@ funkgui_configure_product(my_ui PRODUCT MyPlugin OBJC_PREFIX MyPl ENV_PREFIX MYP
 FCompressor's [`cmake/FcmpDeps.cmake`](https://github.com/Snipet/FCompressor/blob/main/cmake/FcmpDeps.cmake) is a
 complete plug-in consumer, with a version and commit check on every dependency.
 
+### A consumer's dependencies
+
+A consumer's configure fetches what its options need, by git, into `<build>/_deps/`: with bgfx, bgfx.cmake
+`v1.153.9385-561` with its bgfx, bx and bimg submodules, and bgfx's shader compiler `shaderc` built from those sources
+with its tool chain (glslang, SPIRV-Tools, tint: about 2,000 CPU-seconds); with `FUNKGUI_WITH_DESKTOP`, SDL
+`release-3.4.20`. Then the build compiles bgfx, bx, bimg and SDL (a few minutes more). JUCE is never fetched for a
+consumer. **`FUNKGUI_DEPS_DIR` is read only by FunkGui's own top-level build** (its tests and tools, the presets in
+[Building and testing FunkGui](#building-and-testing-funkgui)): a consumer's configure ignores it, from the
+environment and as a cache variable alike. To reuse sources and a `shaderc` you already have, give FetchContent's own
+overrides and FunkGui's:
+
+```sh
+cmake -B build -G Ninja \
+    -DFETCHCONTENT_SOURCE_DIR_BGFX=/path/to/bgfx.cmake \
+    -DFETCHCONTENT_SOURCE_DIR_SDL3=/path/to/SDL \
+    -DFUNKGUI_SHADERC=/path/to/shaderc
+```
+
+- **The names.** FunkGui declares its dependencies to FetchContent as `bgfx` and `SDL3`, so the overrides are
+  `FETCHCONTENT_SOURCE_DIR_BGFX` and `FETCHCONTENT_SOURCE_DIR_SDL3`; FunkGui itself is `FunkGui`
+  (`FETCHCONTENT_SOURCE_DIR_FUNKGUI`, a local checkout of FunkGui). A directory given this way is used as it is,
+  without a fetch (bgfx.cmake's with its submodules checked out); bgfx's API version (153) is checked, and SDL's
+  commit when it is a git checkout (another commit stops the configure). A consumer that declares `bgfx` or `SDL3`
+  itself, or defines the `bgfx` or `SDL3::SDL3` target, keeps its own.
+- **`FUNKGUI_SHADERC`** names a prebuilt `shaderc` of the pinned bgfx.cmake; with it, bgfx's tool chain is not even
+  configured, which saves the 2,000 CPU-seconds. It should have a `shaderc.stamp` beside it whose first line is
+  `bgfx.cmake 99752df38e40179cf998bb880fe4c16c0b3d60ca`; a consumer's configure warns when it has none or another.
+  FCompressor's `Scripts/deps.sh` builds such a folder (`tools/shaderc-v1.153.9385-561/`).
+- Once `_deps/` is populated, `-DFETCHCONTENT_FULLY_DISCONNECTED=ON` keeps later configures off the network.
+
 ## Building and testing FunkGui
 
 ```sh
@@ -1239,12 +1513,13 @@ The tools and tests are not part of `all`: to build a preset by hand, name them,
 Configure fetches JUCE 8.0.4 (and bgfx.cmake for the GPU presets) and checks their commits against the pins. When
 `~/audio/.deps` (`FUNKGUI_DEPS_DIR`) holds them, as FCompressor's `Scripts/deps.sh` leaves it, that cache is used
 instead, including a prebuilt `shaderc`; the environment's `FUNKGUI_DEPS_DIR` names another such folder (a machine with
-no `~/audio`, CI). The `nojuce` and `web` presets fetch neither: they build `FunkGuiCoreCheck` (every core source and,
-under Emscripten, `FunkGui::web`'s, under `-Werror` with no JUCE on the include path) and the tools and tests that
-need no JUCE, and run those tests against the same goldens. The `desktop` preset is `nojuce` with bgfx,
-`FunkGui::desktop` and the examples: it fetches bgfx.cmake and SDL, and adds the `fg.desktop.*`, `fg.ui.desktop` and
-`fg.examples.run.*` tests, which open real (hidden) windows on the GPU path, on Linux only when `DISPLAY` is set (Xvfb
-with Mesa's lavapipe will do). It is also FunkGui's own build on Windows (clang-cl, from an "x64 Native Tools"
+no `~/audio`, CI). That cache is FunkGui's own build's only: an application's configure never reads it ([A consumer's
+dependencies](#a-consumers-dependencies)). The `nojuce` and `web` presets fetch neither: they build `FunkGuiCoreCheck`
+(every core source and, under Emscripten, `FunkGui::web`'s, under `-Werror` with no JUCE on the include path) and the
+tools and tests that need no JUCE, and run those tests against the same goldens. The `desktop` preset is `nojuce` with
+bgfx, `FunkGui::desktop` and the examples: it fetches bgfx.cmake and SDL, and adds the `fg.desktop.*`, `fg.ui.desktop`
+and `fg.examples.run.*` tests, which open real (hidden) windows on the GPU path, on Linux only when `DISPLAY` is set
+(Xvfb with Mesa's lavapipe will do). It is also FunkGui's own build on Windows (clang-cl, from an "x64 Native Tools"
 prompt), where the tools and tests whose sources need POSIX are left out. The `lead` preset is the Release GPU build
 used for tagging.
 
@@ -1441,6 +1716,6 @@ FunkGui is GPL-3.0 ([`LICENSE`](LICENSE)).
   `FUNKGUI_WITH_DESKTOP`. The examples' package (`funkgui-examples-<platform>`) carries every one of these licences,
   FunkGui's own and Inter's in `licences/`. `funkgui_add_font()` copies into each plug-in bundle or application the
   licences of what FunkGui compiles into it: the bundled face's, stb's and nanosvg's in every configuration with
-  `FunkGui::core`, and bgfx's, bx's, bimg's and bgfx.cmake's with bgfx. SDL's and any face an application loads are
-  the application's to ship.
+  `FunkGui::core`, and bgfx's, bx's, bimg's and bgfx.cmake's with bgfx. SDL's and any face an application loads are the
+  application's to ship (`funkgui_add_font(<target> INTER)` ships Inter's subset with its licence, [Fonts](#fonts)).
 

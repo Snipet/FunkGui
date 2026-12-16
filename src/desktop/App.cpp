@@ -2,9 +2,12 @@
 
 #include "HostWindow.h"
 
+#include <funkgui/canvas/SoftRaster.h>
+
 #include <algorithm>
 #include <limits>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -67,6 +70,27 @@ namespace funkgui::desktop
     bool Window::capture(std::vector<std::uint8_t>& rgba, int& w, int& h, std::string& why)
     {
         return impl_->host.capture(rgba, w, h, why);
+    }
+
+    bool Window::writePng(const std::string& path, std::string* why)
+    {
+        Image img;
+        std::string reason;
+        if (!capture(img.rgba, img.w, img.h, reason))
+        {
+            if (why != nullptr)
+                *why = reason.empty() ? std::string("no frame to read back") : reason;
+            return false;
+        }
+        if (!funkgui::writePng(img, path.c_str()))
+        {
+            if (why != nullptr)
+                *why = "cannot write " + path;
+            return false;
+        }
+        if (why != nullptr)
+            why->clear();
+        return true;
     }
 
     Window::Diagnostics Window::diagnostics() const { return impl_->host.diagnostics(); }

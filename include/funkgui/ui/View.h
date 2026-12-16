@@ -234,7 +234,8 @@ namespace funkgui::ui
         ViewOptions& grid(float g) noexcept { layoutGrid = g; return *this; }
     };
 
-    // What a View counts (tests, profiling).
+    // What a View counts (tests, profiling). It counts work and times nothing: to time a rebuild, a hover or a draw,
+    // measure the HeadlessHost call with std::chrono::steady_clock (README, "Testing an application").
     struct ViewStats
     {
         uint64_t builds = 0, restyles = 0, layouts = 0, draws = 0;

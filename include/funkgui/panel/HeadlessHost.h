@@ -42,7 +42,25 @@ namespace funkgui
         void  doubleClick(float x, float y, Mods = {});
         void  drag(float x0, float y0, float x1, float y1, int steps = 8, Mods = {});
         void  wheel(float x, float y, float dy, bool smooth = false, Mods = {});
-        void  keys(const char* spec);          // HR replayKeys grammar + home,end,pageup,pagedown
+        // Key presses, one Panel::key() each, in order. `spec` is a comma-separated list of keys (spaces around a
+        // key are ignored); a key is one character (one UTF-8 code point: `a`, `A`, `é`, `7`, `.`) or one of the
+        // names `return` (Enter), `tab`, `escape`, `backspace`, `delete`, `space`, `up`, `down`, `left`, `right`,
+        // `home`, `end`, `pageup`, `pagedown`, after any of the prefixes `shift+`, `cmd+`, `alt+`, `ctrl+` (names and
+        // prefixes in any case). A character is Key::character with that character and no Shift (`A` is an upper-case
+        // A); under `cmd+` an upper-case letter is sent as its lower case, as a desktop sends a shortcut.
+        //   host.keys("M,i,l,k,return");      // types "Milk", then Enter
+        //   host.keys("cmd+a, backspace");     // select all, delete
+        //   host.keys("shift+tab");            // the focus back one stop
+        // A key that is none of these (a word such as "Milk", "enter", an empty key between two commas) sends
+        // nothing and is counted in log.keysIgnored (v0.29.0), so a test can assert it typed what it meant:
+        // P.eq("typed", host.log.keysIgnored, 0). A comma cannot be typed through keys(): type(",") sends one.
+        void  keys(const char* spec);
+        // v0.29.0: types UTF-8 text, one Panel::key() per code point, as a desktop window delivers typed text:
+        // Key::character with that character and no modifier, except '\n' (Key::enter), '\t' (Key::tab) and ' '
+        // (Key::space with ch ' ', as keys("space")). A malformed byte sequence and any other control character
+        // ('\r' included) sends nothing and is counted in log.keysIgnored. Returns the number of key events sent.
+        //   host.type("Buy milk\n");          // eight characters, then Enter
+        int   type(std::string_view utf8);
 
         // ---- F1: buttons, whole wheel events, magnify -------------------------------------------------------------
         // The calls above send Button::left, as before. These send `button` on every pointer event of the gesture
@@ -60,7 +78,11 @@ namespace funkgui
         bool  magnify(const MagnifyEvent&);
         std::vector<A11yItem> accessibility() const;
         bool  writeDump(const char* path) const;                     // the last draw()'s frame, dump v2
-        bool  writePng (const char* path, int supersample = 2) const;   // SoftRaster: agents can look at frames
+        // The last draw()'s frame rasterised by SoftRaster (no GPU) to an RGBA PNG at the frame's physical size: the
+        // Panel's logical size times the constructor's dpi (2 by default: a 1200 x 800 View is a 2400 x 1600 PNG; give
+        // dpi 1 for logical size). `supersample` (clamped to 1..4) is samples per pixel per axis: quality and time,
+        // not size. False when nothing was drawn yet or the file cannot be written.
+        bool  writePng (const char* path, int supersample = 2) const;
 
         // HostServices calls, for asserts. `batches` counts beginBatch calls; `batchDepth` is the open depth; `zooms`
         // counts setZoomPercent calls, accepted or not (G7c).
@@ -90,6 +112,8 @@ namespace funkgui
             // v0.29.0: setWindowTitle, every call (an empty title included).
             int  titles = 0;                         // setWindowTitle calls
             std::string lastTitle{};                 // the last title asked for
+            // v0.29.0: keys() keys and type() code points that sent nothing (see keys()); 0 when all were sent.
+            int  keysIgnored = 0;
         } log;
 
         // G7c (v0.8.0): the UI zoom a Panel's ZOOM control reads and writes, simulated. HeadlessHost stays logical:
