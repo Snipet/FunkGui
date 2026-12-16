@@ -66,3 +66,27 @@ set_tests_properties(fg.web.host PROPERTIES LABELS "fg;live" TIMEOUT 180)
 
 # ---- funkgui_web_services / fg.web.services (v0.13.0): the services behind the seam, on a page of their own ---------
 include(${CMAKE_CURRENT_SOURCE_DIR}/services.cmake)
+
+# ---- funkgui_web_view / fg.web.view (v0.29.0): a funkgui::ui::View on WebHost and WebGlSink ---------------------------
+#   funkgui_web_view   view.cpp over FunkGui::web and FunkGui::core, linked for a browser like funkgui_web_page: view.html,
+#                      funkgui_web_view.js and funkgui_web_view.wasm beside the other pages. Built by `funkgui_tests`.
+#   fg.web.view        the same runner on that page (`check-page.mjs <dir> --page view`). Labels fg;live.
+set(_fg_view_sources ${CMAKE_CURRENT_SOURCE_DIR}/view.cpp)
+add_executable(funkgui_web_view EXCLUDE_FROM_ALL ${_fg_view_sources})
+set_target_properties(funkgui_web_view PROPERTIES FUNKGUI_BROWSER ON)
+target_link_libraries(funkgui_web_view PRIVATE FunkGui::core FunkGui::web)
+target_link_options(funkgui_web_view PRIVATE -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH=1)
+funkgui_configure_product(funkgui_web_view PRODUCT FunkGui OBJC_PREFIX FunkGui ENV_PREFIX FUNKGUI_ PREFS_FOLDER FunkGui)
+_funkgui_internal_target(funkgui_web_view ${_fg_view_sources})
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/view.html ${CMAKE_CURRENT_BINARY_DIR}/view.html COPYONLY)
+add_dependencies(funkgui_tests funkgui_web_view)
+
+get_property(_fg_known GLOBAL PROPERTY FUNKGUI_TEST_NAMES)
+if("fg.web.view" IN_LIST _fg_known)
+  message(FATAL_ERROR "${CMAKE_CURRENT_LIST_FILE}: duplicate FunkGui test name fg.web.view")
+endif()
+set_property(GLOBAL APPEND PROPERTY FUNKGUI_TEST_NAMES fg.web.view)
+add_test(NAME fg.web.view
+         COMMAND ${PROJECT_SOURCE_DIR}/tools/web/check-page.mjs ${CMAKE_CURRENT_BINARY_DIR} --page view
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(fg.web.view PROPERTIES LABELS "fg;live" TIMEOUT 180)
