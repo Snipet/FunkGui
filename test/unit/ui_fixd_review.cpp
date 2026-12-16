@@ -587,6 +587,32 @@ int main(int argc, char** argv)
         P.eq("hover.after_translate", !t.isHovered("a"), 1);
     }
 
+    // ---- #7 follow-up (the fuzzer's last rebuild mismatches): a sheet edit without a layout hit-tests the hover again
+    {
+        FnView v([&](BuildContext&)
+                 {
+                     return div().sizeFull()
+                         .child(div().id("a").cls("a").w(60).h(40))
+                         .child(div().id("b").cls("b").w(60).h(40).mt(-40).z(-1));   // under a
+                 },
+                 ViewOptions{ 200, 100, 0, 0, true, 1.0f });
+        HeadlessHost host(v, 0, 1.0f);
+        host.move(30, 20);
+        host.tick(1);
+        P.eq("hover.sheet_before", v.isHovered("a") && !v.isHovered("b"), 1);
+        v.styleSheet().rule(".a").pointerEvents(PointerEvents::none);   // a rule edit: a restyle, no layout
+        host.tick(1);
+        P.eq("hover.sheet_pointer_events", !v.isHovered("a") && v.isHovered("b"), 1);
+        auto g = v.styleSheet().group("g");
+        g.rule(".b").translateX(100.0f);             // b moves from under the pointer
+        host.tick(1);
+        P.eq("hover.sheet_translate", !v.isHovered("b"), 1);
+        g.clear();                                   // and back
+        host.tick(1);
+        P.eq("hover.sheet_translate_back", v.isHovered("b"), 1);
+        P.eq("hover.sheet_no_layout", v.stats().layouts, 1);
+    }
+
     // ---- #8: a group registered again and again (groupgrow.cpp) ------------------------------------------------------
     {
         StyleSheet sheet;

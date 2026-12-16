@@ -541,6 +541,9 @@ namespace funkgui::ui
                 }
                 placeShifts(0, static_cast<uint32_t>(nodes.size()));
                 syncMedia();
+                // REVIEW-F follow-up: a sheet edit may move or hide boxes, or change pointer-events, without a layout:
+                // hit-test the hover again (View.h "Input"; once per refresh like every layout's)
+                hoverStaleLayout = true;
             }
         }
         paintDirty = true;
