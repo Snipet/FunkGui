@@ -88,7 +88,14 @@ namespace funkgui::ui
 
     // ---- dispatch -----------------------------------------------------------------------------------------------
 
-    void View::Impl::beginDispatch() { ++dispatchDepth; }
+    // FIX-UI-D (#1): an event (input, a command, an a11y action) that starts while a rebuild the application asked for
+    // from outside is pending rebuilds first, so its handlers, hit test and overlays are the current tree's.
+    void View::Impl::beginDispatch()
+    {
+        if (dispatchDepth == 0 && staleTree)
+            refresh();
+        ++dispatchDepth;
+    }
 
     void View::Impl::endDispatch()
     {
@@ -324,6 +331,14 @@ namespace funkgui::ui
         if (n != kNone)
             styleQueue.push_back(n);
         paintDirty = true;
+        // FIX-UI-D (#5): a focus()/blur() a blur or focus handler gives waits until this change has fired both events,
+        // then runs (in order, through runCommands' bounded rounds), so the events never cross
+        ++focusDepth;
+        struct Depth
+        {
+            int& d;
+            ~Depth() { --d; }
+        } depth{ focusDepth };
         if (old != kNone && hasSlot(nodes[old], Slot::blur))
         {
             FocusEvent f;
@@ -340,6 +355,8 @@ namespace funkgui::ui
             nodes[n].el->handlers->focus(f);
             handlerRan = true;
         }
+        if (focusDepth == 1 && !commands.empty() && !runningCommands && !inBuild)
+            runCommands();                           // (inside runCommands, its own loop takes them)
     }
 
     // FIX-UI-C: document order, with each overlay's elements right after its anchor's subtree (HTML's popover
@@ -424,7 +441,9 @@ namespace funkgui::ui
         const uint32_t to = stops[next];
         const uint64_t toIdent = nodes[to].ident;
         setFocus(to, true);
-        if (nodeByIdent(toIdent) == to)              // (still the tree: a focus handler cannot rebuild here)
+        if (nodeByIdent(toIdent) == to && focusIdent == toIdent)   // (still the tree: a handler cannot rebuild
+                                                                 // here; FIX-UI-D: and a blur handler's focus() did
+                                                                 // not move it on)
         {
             // scroll its ancestors so it shows
             Rect r = nodes[to].border;
@@ -986,10 +1005,13 @@ namespace funkgui::ui
     void View::textComposition(const TextComposition& t)
     {
         auto& im = *impl_;
+        im.beginDispatch();                          // (FIX-UI-D: a pending rebuild first, then the focused element)
         const uint32_t f = im.nodeByIdent(im.focusIdent);
         if (f == kNone)
+        {
+            im.endDispatch();
             return;
-        im.beginDispatch();
+        }
         CompositionEvent c;
         c.text = t.text;
         c.cursor = t.cursor;
@@ -1072,6 +1094,7 @@ namespace funkgui::ui
     void View::a11yAction(uint32_t id, A11yAction action, double value)
     {
         auto& im = *impl_;
+        im.beginDispatch();                          // (FIX-UI-D: a pending rebuild first, then the element's id)
         uint32_t n = kNone;
         for (uint32_t i = 0; i < im.nodes.size() && n == kNone; ++i)
         {
@@ -1083,8 +1106,10 @@ namespace funkgui::ui
                 n = i;
         }
         if (n == kNone)
+        {
+            im.endDispatch();
             return;
-        im.beginDispatch();
+        }
         const detail::ElementData& d = *im.nodes[n].el;
         if (action == A11yAction::press || action == A11yAction::toggle)
         {

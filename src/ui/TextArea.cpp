@@ -12,6 +12,7 @@
 #include <funkgui/core/Col.h>
 #include <funkgui/panel/HostServices.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 #include <funkgui/text/TextFit.h>
 #include <funkgui/text/TextStyle.h>
 #include <funkgui/ui/Color.h>
@@ -55,13 +56,14 @@ namespace funkgui::ui
             TextStyle ts{};
             int       tabSize = 4;
             bool      wrap = true;
+            uint64_t  fonts = 0;                     // fonts::generation(): fallbacks set, a face unloaded (F4)
 
             // Widths within 1 px are one: layout's pixel snapping must not make measure and paint disagree.
             bool sameAs(const LayoutKey& o) const noexcept
             {
                 return std::fabs(width - o.width) < 1.0f && ts.px == o.ts.px && ts.tracking == o.ts.tracking
                     && ts.weight == o.ts.weight && ts.tabular == o.ts.tabular && ts.font == o.ts.font
-                    && tabSize == o.tabSize && wrap == o.wrap;
+                    && tabSize == o.tabSize && wrap == o.wrap && fonts == o.fonts;
             }
         };
 
@@ -78,13 +80,36 @@ namespace funkgui::ui
             uint32_t firstLine = 0, lines = 1;
         };
 
-        // A code-point boundary of a line: its byte offset (in the string measured) and the pen there.
+        // A code-point boundary of a line: its byte offset from the line's start and the pen there.
         struct Stop
         {
             uint32_t at = 0;
             float    x = 0.0f;
             bool     stop = true;                    // a caret stop
         };
+
+        // FIX-TEXT (REVIEW-E F8): a line at least this long keeps its stops between calls (a long line without
+        // wrapping: one measure per edit, not one per caret move, frame and question), and is painted from its
+        // visible part only. Shorter lines are measured each time, as before.
+        constexpr size_t kLongLine = 256;            // bytes
+        constexpr size_t kKeptLines = 4;
+
+        struct KeptStops
+        {
+            size_t line = std::numeric_limits<size_t>::max();
+            size_t a = 0, b = 0;                     // the line's bytes when measured
+            float  w = 0.0f;
+            uint64_t use = 0;
+            std::vector<Stop> st;
+        };
+
+        // The pen at offset `at` (from the line's start) of a line's stops: the last stop at or before it.
+        float xIn(const std::vector<Stop>& st, size_t at)
+        {
+            const auto it = std::upper_bound(st.begin(), st.end(), at,
+                                             [](size_t v, const Stop& s) { return v < s.at; });
+            return it == st.begin() ? 0.0f : std::prev(it)->x;
+        }
 
         class TextLayout
         {
@@ -100,6 +125,7 @@ namespace funkgui::ui
             void release()
             {
                 valid = false;
+                std::vector<KeptStops>().swap(kept_);
                 std::vector<Para>().swap(paras);
                 std::vector<VLine>().swap(lines);
                 std::vector<uint32_t>().swap(cps_);
@@ -116,6 +142,7 @@ namespace funkgui::ui
                 key = k;
                 valid = true;
                 ++fullLayouts;
+                kept_.clear();
                 paras.clear();
                 lines.clear();
                 maxW_ = 0.0f;
@@ -140,10 +167,20 @@ namespace funkgui::ui
 
             // Bytes [from, oldTo) of the text were replaced and are now [from, newTo): re-wraps the paragraphs the
             // edit touched and moves the ones after it.
+            // FIX-TEXT (REVIEW-E F1): a range that does not describe this text and this layout drops the layout (the
+            // next question lays it out whole) rather than reading outside the text.
             void edit(const std::string& text, size_t from, size_t oldTo, size_t newTo)
             {
                 if (!valid)
                     return;
+                const size_t oldSize = paras.empty() ? 0 : size_t{ paras.back().start } + paras.back().len;
+                if (paras.empty() || from > oldTo || oldTo > oldSize || from > newTo || newTo > text.size()
+                    || text.size() != oldSize - (oldTo - from) + (newTo - from))
+                {
+                    valid = false;
+                    kept_.clear();
+                    return;
+                }
                 tab_ = tabStop();
                 const size_t p0 = paraAt(from);
                 const size_t p1 = paraAt(oldTo);
@@ -184,6 +221,58 @@ namespace funkgui::ui
                     paras[q].start = static_cast<uint32_t>(static_cast<int64_t>(paras[q].start) + delta);
                     paras[q].firstLine = static_cast<uint32_t>(static_cast<int64_t>(paras[q].firstLine) + dLines);
                 }
+                // kept stops: the edited lines' go, the later lines' move (their bytes did not change)
+                for (KeptStops& k : kept_)
+                {
+                    if (k.line == std::numeric_limits<size_t>::max() || k.line < l0)
+                        continue;
+                    if (k.line < l1)
+                        k.line = std::numeric_limits<size_t>::max();
+                    else
+                    {
+                        k.line = static_cast<size_t>(static_cast<int64_t>(k.line) + dLines);
+                        k.a = static_cast<size_t>(static_cast<int64_t>(k.a) + delta);
+                        k.b = static_cast<size_t>(static_cast<int64_t>(k.b) + delta);
+                    }
+                }
+            }
+
+            // The stops of visual line `line` (bytes [a, b) of text, as range() gives them) and its width: a long
+            // line's kept (F8), a short one's measured into `scratch`. The reference is valid until the next call.
+            const std::vector<Stop>& lineStops(const std::string& text, size_t line, size_t a, size_t b, float& w,
+                                               std::vector<Stop>& scratch)
+            {
+                if (b - a < kLongLine)
+                {
+                    w = stops(text, a, b, scratch);
+                    return scratch;
+                }
+                if (kept_.capacity() < kKeptLines)
+                    kept_.reserve(kKeptLines);   // no reallocation: a reference handed out stays put
+                for (KeptStops& k : kept_)
+                    if (k.line == line && k.a == a && k.b == b)
+                    {
+                        k.use = ++keptClock_;
+                        w = k.w;
+                        return k.st;
+                    }
+                KeptStops* slot = nullptr;
+                if (kept_.size() < kKeptLines)
+                    slot = &kept_.emplace_back();
+                else
+                {
+                    slot = &kept_[0];
+                    for (KeptStops& k : kept_)
+                        if (k.use < slot->use)
+                            slot = &k;
+                }
+                slot->line = line;
+                slot->a = a;
+                slot->b = b;
+                slot->use = ++keptClock_;
+                slot->w = stops(text, a, b, slot->st);
+                w = slot->w;
+                return slot->st;
             }
 
             float maxWidth()
@@ -257,21 +346,24 @@ namespace funkgui::ui
 
             // The boundaries of bytes [from, to) of s set as one line (tabs to their stops from its start), the end
             // included, into out; returns the line's width without its trailing blanks.
+            // (Offsets in out are from `from`.)
             float stops(const std::string& s, size_t from, size_t to, std::vector<Stop>& out)
             {
                 out.clear();
+                to = std::min(to, s.size());
+                from = std::min(from, to);
                 const float tab = tabStop();
                 const float tr = key.ts.tracking;
                 float x = 0.0f, vis = 0.0f;
                 size_t i = from;
-                out.push_back({ static_cast<uint32_t>(from), 0.0f, true });
+                out.push_back({ 0u, 0.0f, true });
                 while (i < to)
                 {
                     if (s[i] == '\t')
                     {
                         x = (std::floor(x / tab + 1e-4f) + 1.0f) * tab;
                         ++i;
-                        out.push_back({ static_cast<uint32_t>(i), x, isStop(s, i) });
+                        out.push_back({ static_cast<uint32_t>(i - from), x, isStop(s, i) });
                         continue;
                     }
                     size_t j = i;
@@ -292,7 +384,7 @@ namespace funkgui::ui
                         ++k;
                         if (c0 != ' ')
                             vis = x + pen - tr;
-                        out.push_back({ static_cast<uint32_t>(i + b), x + pen, isStop(s, i + b) });
+                        out.push_back({ static_cast<uint32_t>(i + b - from), x + pen, isStop(s, i + b) });
                     }
                     x += pen;
                     i = j;
@@ -457,6 +549,8 @@ namespace funkgui::ui
             std::string seg_;
             std::vector<Para> newParas_;
             std::vector<VLine> newLines_;
+            std::vector<KeptStops> kept_;
+            uint64_t keptClock_ = 0;
             float tab_ = 1.0f;
             float maxW_ = 0.0f;
             bool maxDirty_ = false;
@@ -602,14 +696,27 @@ namespace funkgui::ui
                 d->lastUse = ++clock;
             }
 
-            // A new document: no undo step, undo and redo cleared, the selection clamped.
+            // A new document: no undo step, undo and redo cleared, the selection clamped, a press in progress ended.
+            // FIX-TEXT (REVIEW-E F10): the layout re-wraps only the paragraphs between the common prefix and suffix
+            // of the old text and the new one (an edit in the other window of the same document costs this one about
+            // what the edit cost there).
             static void adopt(Doc& d, std::string_view value)
             {
-                d.hasRaw = sanitize(value, d.text);
+                std::string fresh;
+                d.hasRaw = sanitize(value, fresh);
                 if (d.hasRaw)
                     d.raw.assign(value);
                 else
                     std::string().swap(d.raw);
+                const size_t a = d.text.size(), b = fresh.size(), lim = std::min(a, b);
+                const size_t pre = static_cast<size_t>(
+                    std::mismatch(d.text.begin(), d.text.begin() + static_cast<std::ptrdiff_t>(lim), fresh.begin()).first
+                    - d.text.begin());
+                size_t suf = 0;
+                while (suf < lim - pre && d.text[a - 1 - suf] == fresh[b - 1 - suf])
+                    ++suf;
+                d.lay.edit(fresh, pre, a - suf, b - suf);
+                d.text.swap(fresh);
                 d.cps = cpCount(d.text);
                 d.undo.clear();
                 d.redo.clear();
@@ -620,7 +727,30 @@ namespace funkgui::ui
                 d.upstream = false;
                 d.goalX = -1.0f;
                 d.comp.clear();
-                d.lay.valid = false;
+                endPress(d);
+            }
+
+            // FIX-TEXT (REVIEW-E F1): the text changed under a press (an edit, an undo, a new value): the word or
+            // paragraph it selected no longer describes the text, so the press ends (a drag selects again after the
+            // next press). A scrollbar drag goes on: it holds no offset.
+            static void endPress(Doc& d)
+            {
+                d.dragging = false;
+                d.autoScroll = false;
+                d.gran = 0;
+                d.gA = d.gB = 0;
+            }
+
+            // FIX-TEXT (F1): every stored offset back on a code-point boundary inside the text (a no-op when the
+            // edits kept them there, as they do): run before an event's handler uses them.
+            static void checkOffsets(Doc& d)
+            {
+                d.caret = boundary(d.text, d.caret);
+                d.anchor = boundary(d.text, d.anchor);
+                d.gA = boundary(d.text, d.gA);
+                d.gB = boundary(d.text, d.gB);
+                if (d.caret == 0)
+                    d.upstream = false;
             }
 
             // ---- geometry -------------------------------------------------------------------------------------
@@ -632,6 +762,7 @@ namespace funkgui::ui
                 k.tabSize = std::max(1, opt.tabSize);
                 k.wrap = opt.wrap;
                 k.width = opt.wrap ? std::max(0.0f, width) : 0.0f;
+                k.fonts = funkgui::fonts::generation();
                 return k;
             }
 
@@ -695,19 +826,6 @@ namespace funkgui::ui
                 return g.align == Align::centre ? room * 0.5f : room;
             }
 
-            // The pen at offset `at` of a line's stops (the last stop at or before it).
-            static float xIn(const std::vector<Stop>& st, size_t at)
-            {
-                float x = 0.0f;
-                for (const Stop& s : st)
-                {
-                    if (s.at > at)
-                        break;
-                    x = s.x;
-                }
-                return x;
-            }
-
             // The caret's line and x (content px from the line box's left, alignment included).
             void caretPos(const Geo& g, size_t& line, float& x)
             {
@@ -717,8 +835,9 @@ namespace funkgui::ui
                 size_t a, b;
                 bool soft;
                 L.range(line, a, b, soft);
-                const float w = L.stops(d.text, a, b, d.stops);
-                x = alignOffset(g, w) + xIn(d.stops, d.caret);
+                float w = 0.0f;
+                const std::vector<Stop>& st = L.lineStops(d.text, line, a, b, w, d.stops);
+                x = alignOffset(g, w) + xIn(st, d.caret > a ? d.caret - a : 0);
                 if (opt.wrap)
                     x = std::min(x, std::max(0.0f, g.content.w - 1.0f));   // hanging blanks stop at the edge
             }
@@ -731,12 +850,23 @@ namespace funkgui::ui
                 size_t a, b;
                 bool soft;
                 L.range(line, a, b, soft);
-                const float w = L.stops(d.text, a, b, d.stops);
+                float w = 0.0f;
+                const std::vector<Stop>& st = L.lineStops(d.text, line, a, b, w, d.stops);
                 const float xr = x - alignOffset(g, w);
-                size_t best = a;
-                float bestD = std::numeric_limits<float>::max();
-                for (const Stop& s : d.stops)
+                size_t lo = 0, hi = st.size();
+                if (st.size() > 2 * kLongLine)
                 {
+                    // F8: a long line looks near the pen (pens only grow along a line) rather than at every stop
+                    const size_t k = static_cast<size_t>(std::lower_bound(st.begin(), st.end(), xr,
+                                                         [](const Stop& s, float v) { return s.x < v; }) - st.begin());
+                    lo = k > kLongLine ? k - kLongLine : 0;
+                    hi = std::min(st.size(), k + kLongLine);
+                }
+                size_t best = 0;
+                float bestD = std::numeric_limits<float>::max();
+                for (size_t k = lo; k < hi; ++k)
+                {
+                    const Stop& s = st[k];
                     if (!s.stop)
                         continue;
                     const float dd = std::fabs(s.x - xr);
@@ -746,6 +876,7 @@ namespace funkgui::ui
                         best = s.at;
                     }
                 }
+                best += a;
                 upstream = soft && best == b && b > a;
                 return best;
             }
@@ -925,6 +1056,9 @@ namespace funkgui::ui
                 if (opt.readOnly)
                     return false;
                 Doc& d = doc();
+                checkOffsets(d);
+                to = boundary(d.text, to);           // F1: a range inside the text, on code-point boundaries
+                from = boundary(d.text, std::min(from, to));
                 const size_t removedCps = cpCount(std::string_view(d.text).substr(from, to - from));
                 if (opt.maxLength > 0)
                 {
@@ -948,6 +1082,7 @@ namespace funkgui::ui
                 d.upstream = false;
                 d.goalX = -1.0f;
                 d.last = kind;
+                endPress(d);
                 changed();
                 return true;
             }
@@ -959,6 +1094,21 @@ namespace funkgui::ui
                 Doc& d = doc();
                 if (opt.readOnly)
                     return false;
+                checkOffsets(d);
+                // F1: a step that does not describe the text (it never should) drops the history, not the bytes
+                const auto fits = [&d](const Step& s, const std::string& now)
+                {
+                    return s.at <= d.text.size() && now.size() <= d.text.size() - s.at
+                        && d.text.compare(s.at, now.size(), now) == 0;
+                };
+                if ((isUndo && !d.undo.empty() && !fits(d.undo.back(), d.undo.back().inserted))
+                    || (!isUndo && !d.redo.empty() && !fits(d.redo.back(), d.redo.back().removed)))
+                {
+                    d.undo.clear();
+                    d.redo.clear();
+                    d.undoBytes = 0;
+                    return false;
+                }
                 if (isUndo)
                 {
                     if (d.undo.empty())
@@ -968,8 +1118,8 @@ namespace funkgui::ui
                     d.text.replace(s.at, s.inserted.size(), s.removed);
                     d.cps = d.cps - cpCount(s.inserted) + cpCount(s.removed);
                     d.lay.edit(d.text, s.at, s.at + s.inserted.size(), s.at + s.removed.size());
-                    d.caret = std::min(s.caretBefore, d.text.size());
-                    d.anchor = std::min(s.anchorBefore, d.text.size());
+                    d.caret = boundary(d.text, s.caretBefore);
+                    d.anchor = boundary(d.text, s.anchorBefore);
                     d.redo.push_back(std::move(s));
                 }
                 else
@@ -987,6 +1137,7 @@ namespace funkgui::ui
                 d.upstream = false;
                 d.goalX = -1.0f;
                 d.last = EditKind::none;
+                endPress(d);
                 changed();
                 return true;
             }
@@ -1117,6 +1268,7 @@ namespace funkgui::ui
                 const bool docMod = meta ? m.cmd : m.ctrl;
                 const bool chord = meta ? m.cmd : m.ctrl;
                 Doc& d = doc();
+                checkOffsets(d);
                 const size_t n = d.text.size();
                 switch (e.key)
                 {
@@ -1384,15 +1536,16 @@ namespace funkgui::ui
                         wordAt(d.text, at, a, b);
                     else
                         paraAt(at, a, b);
-                    if (at < d.gA)
+                    const size_t gA = boundary(d.text, d.gA), gB = boundary(d.text, d.gB);   // F1
+                    if (at < gA)
                     {
-                        d.anchor = d.gB;
-                        d.caret = a;
+                        d.anchor = gB;
+                        d.caret = boundary(d.text, a);
                     }
                     else
                     {
-                        d.anchor = d.gA;
-                        d.caret = std::max(b, d.gB);
+                        d.anchor = gA;
+                        d.caret = boundary(d.text, std::max(b, gB));
                     }
                     d.upstream = false;
                 }
@@ -1419,6 +1572,7 @@ namespace funkgui::ui
                     return;
                 const Geo g = geo();
                 Doc& d = doc();
+                checkOffsets(d);
                 if (!g.ok)
                     return;
                 bool vertical = true;
@@ -1482,6 +1636,7 @@ namespace funkgui::ui
                 }
                 if (!d.dragging)
                     return;
+                checkOffsets(d);
                 d.dragPoint = e.view;
                 const bool outside = e.view.y < g.content.y || e.view.y >= g.content.bottom();
                 if (outside && !d.autoScroll)
@@ -1500,6 +1655,7 @@ namespace funkgui::ui
             void autoStep(const Geo& g)
             {
                 Doc& d = doc();
+                checkOffsets(d);
                 const double now = view->time();
                 const float dt = d.autoTime >= 0.0 ? static_cast<float>(now - d.autoTime) : 0.0f;
                 d.autoTime = now;
@@ -1572,10 +1728,11 @@ namespace funkgui::ui
                 const size_t paraEnd = soft ? b : b + 1;     // the '\n' belongs to the line
                 if (to <= a || from >= paraEnd || (from >= b && soft))
                     return false;
-                const float w = L.stops(d.text, a, b, d.stops);
+                float w = 0.0f;
+                const std::vector<Stop>& st = L.lineStops(d.text, line, a, b, w, d.stops);
                 const float ax = alignOffset(f.g, w);
-                float x0 = xIn(d.stops, std::max(from, a));
-                float x1 = xIn(d.stops, std::min(to, b));
+                float x0 = xIn(st, std::max(from, a) - a);
+                float x1 = xIn(st, std::min(to, b) - a);
                 if (to > b && !soft && b < d.text.size())
                     x1 += funkgui::text::width(atlas(), " ", f.g.ts);   // the selected line feed
                 if (opt.wrap)
@@ -1634,7 +1791,7 @@ namespace funkgui::ui
                         t.append(d.text, d.caret, b - d.caret);
                         const float w = L.stops(t, 0, t.size(), d.stops);
                         const float ax = alignOffset(g, w);
-                        drawRuns(c, t, 0, t.size(), d.stops, ox + ax, yTop(line), g.ts, ink);
+                        drawRuns(c, t, 0, t.size(), d.stops, ox + ax, yTop(line), g.ts, ink, padBox);
                         const float u0 = xIn(d.stops, c0), u1 = xIn(d.stops, c1);
                         c.rrect(ox + ax + u0, yTop(line) + glyphH, u1 - u0, 1.0f, 0.0f, ink);
                         size_t at = c1;
@@ -1651,17 +1808,18 @@ namespace funkgui::ui
                     Rect sr;
                     if (!composing && selRect(f, line, sr))
                         c.rrect(sr.x, sr.y, sr.w, sr.h, 0.0f, faded(focused ? col.sel : col.selInactive, op));
-                    const float w = L.stops(d.text, a, b, d.stops);
+                    float w = 0.0f;
+                    const std::vector<Stop>& st = L.lineStops(d.text, line, a, b, w, d.stops);
                     const float ax = alignOffset(g, w);
-                    drawRuns(c, d.text, a, b, d.stops, ox + ax, yTop(line), g.ts, ink);
+                    drawRuns(c, d.text, a, b, st, ox + ax, yTop(line), g.ts, ink, padBox);
                     if (line == caretLine)
-                        caretX = ax + xIn(d.stops, d.caret);
+                        caretX = ax + xIn(st, d.caret > a ? d.caret - a : 0);
                 }
                 if (d.text.empty() && !composing && !opt.placeholder.empty())
                 {
                     const float w = L.stops(opt.placeholder, 0, opt.placeholder.size(), d.stops);
                     drawRuns(c, opt.placeholder, 0, opt.placeholder.size(), d.stops, ox + alignOffset(g, w), yTop(0),
-                             g.ts, faded(col.placeholder, op));
+                             g.ts, faded(col.placeholder, op), padBox);
                 }
                 if (focused && !opt.readOnly && std::fmod(info.time - d.blinkOrigin, 1.0) < 0.5)
                 {
@@ -1689,13 +1847,31 @@ namespace funkgui::ui
                 c.popClip();
             }
 
-            // Draws bytes [from, to) of s as runs between tabs, at the stops' pens (left edge x0).
+            // Draws bytes [from, to) of s as runs between tabs, at the stops' pens (left edge x0). A long line (F8)
+            // draws only its stops within the clip's x range (and 64 px either side), cut at caret stops.
             void drawRuns(Canvas& c, const std::string& s, size_t from, size_t to, const std::vector<Stop>& st,
-                          float x0, float yTop, const TextStyle& ts, Col ink)
+                          float x0, float yTop, const TextStyle& ts, Col ink, const Rect& clip)
             {
                 Doc& d = doc();
                 size_t k = 0;                        // the stop at i
                 size_t i = from;
+                if (st.size() > 2 * kLongLine && to - from > kLongLine)
+                {
+                    const auto byX = [](const Stop& q, float v) { return q.x < v; };
+                    size_t k0 = static_cast<size_t>(std::lower_bound(st.begin(), st.end(), clip.x - x0 - 64.0f, byX)
+                                                    - st.begin());
+                    size_t k1 = static_cast<size_t>(std::lower_bound(st.begin(), st.end(),
+                                                                     clip.right() - x0 + 64.0f, byX) - st.begin());
+                    k0 = std::min(k0, st.size() - 1);
+                    k1 = std::min(k1, st.size() - 1);
+                    while (k0 > 0 && !st[k0].stop)
+                        --k0;
+                    while (k1 + 1 < st.size() && !st[k1].stop)
+                        ++k1;
+                    k = k0;
+                    i = std::min(to, from + st[k0].at);
+                    to = std::max(i, std::min(to, from + st[k1].at));
+                }
                 while (i < to)
                 {
                     if (s[i] == '\t')
@@ -1712,7 +1888,7 @@ namespace funkgui::ui
                     }
                     if (any)
                     {
-                        while (k + 1 < st.size() && st[k].at < i)
+                        while (k + 1 < st.size() && from + st[k].at < i)
                             ++k;
                         d.scratch.assign(s, i, j - i);
                         c.text(d.scratch.c_str(), x0 + st[k].x, yTop, ts, ink);
@@ -1759,6 +1935,7 @@ namespace funkgui::ui
         ctl.col.barHot = t.color("ink52");
         ctl.select(value);
         Doc& d = ctl.doc();
+        Ctl::checkOffsets(d);
         Ctl* cp = &ctl;
 
         const bool focused = cx.isFocused(id);
@@ -1786,6 +1963,7 @@ namespace funkgui::ui
             e.focusable();
         else
             e.textInput();
+        e.a11yReadOnly(ctl.opt.readOnly);            // FIX-UI-D (REVIEW-E F7): announced as not editable
         e.label(!ctl.opt.label.empty() ? ctl.opt.label : ctl.opt.placeholder);
         e.a11yValueFn([cp] { return cp->doc().text; });   // read when accessibility asks, not copied per build
         e.measure([cp](float availW, MeasureMode mode) { return cp->measure(availW, mode); });

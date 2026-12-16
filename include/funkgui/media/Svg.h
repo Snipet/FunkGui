@@ -144,6 +144,13 @@ namespace funkgui::media
         static constexpr int kMaxVariants = 8;
         uint32_t idFor(float logicalW, float logicalH, float dpi, const Col* tint, Tint mode = Tint::currentColor);
         void     beginPlacement() noexcept { ++pass_; }
+        // FIX-UI-D: pins held by a consumer across other consumers' placements. A consumer that keeps drawing a variant
+        // (each ui::View pins the ids its svg elements show, for as long as they show them) pins its id here: a pinned
+        // variant of any SvgPicture is never trimmed, so one picture shown by two Views (two windows) keeps both Views'
+        // variants (the cache holds more than kMaxVariants while pins and the current pass need them). Counted (each
+        // pin needs one unpin); an id no variant has is ignored. Process-wide, for the thread that calls idFor().
+        static void pinVariant(uint32_t id);
+        static void unpinVariant(uint32_t id) noexcept;
         int      variantCount() const noexcept { return static_cast<int>(variants_.size()); }
 
         uint32_t id() const noexcept { return id_; } // the last id idFor() registered; 0 before

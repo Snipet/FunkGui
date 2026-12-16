@@ -4,8 +4,10 @@
 #include <funkgui/canvas/Canvas.h>
 #include <funkgui/core/Col.h>
 #include <funkgui/core/Theme.h>
+#include <funkgui/text/Fonts.h>
 #include <funkgui/ui/CodeEditor.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <memory>
@@ -26,6 +28,7 @@ namespace funkgui::ui
             Theme    theme{};                        // the View's tokens as the editor's theme (each build)
             double   clock = 0.0;                    // the View time the editor's blink was last advanced to
             double   blinkOrigin = 0.0;              // when the blink last restarted (an event), View time
+            uint64_t fonts = 0;                      // fonts::generation() when the editor last laid out (F4)
 
             // Brings the caret blink up to the View's clock (TextEditor::tick); the same time twice is a no-op.
             void advance(double now)
@@ -101,6 +104,24 @@ namespace funkgui::ui
             return th;
         }
 
+        // The editor's box from the View's current layout (a build, an event, a tick: never draw()), and a layout
+        // again when the fonts changed (F4).
+        void syncEditor(CodeEditorState& st, const View& v, std::string_view id, const Rect& border)
+        {
+            if (const uint64_t g = fonts::generation(); g != st.fonts)
+            {
+                st.fonts = g;
+                st.ed->setOptions(st.applied);
+            }
+            if (!(border.w > 0.0f))
+                return;
+            // FIX-TEXT (REVIEW-E F9), FIX-UI-D: the element's content box as the layout resolved it (what the paint
+            // callback is given), exactly
+            const Rect cb = v.contentBounds(id);
+            if (!sameRect(cb, st.ed->bounds()))
+                st.ed->setBounds(cb);
+        }
+
         PointerEvent pointerOf(const PointerFields& p)
         {
             PointerEvent e;
@@ -166,6 +187,7 @@ namespace funkgui::ui
             st.value = value;
             st.rev = st.ed->revision();
             st.clock = st.blinkOrigin = now;
+            st.fonts = fonts::generation();
         }
         else
         {
@@ -199,15 +221,21 @@ namespace funkgui::ui
             ed->setFocused(focused);
             st.blinkOrigin = now;
         }
-        if (const Rect b = cx.bounds(id); b.w > 0.0f && !sameRect(b, ed->bounds()))
-            ed->setBounds(b);
+        const Rect border = cx.bounds(id);
+        syncEditor(st, cx.view(), id, border);
 
         auto cb = std::make_shared<std::function<void(const std::string&)>>(std::move(onChange));
         CodeEditorState* sp = &st;
         View* view = &cx.view();
-        // Before each forwarded event: the blink up to now. After it: the blink restarts there (the editor restarts
-        // it on every caret move, focus and press), and an edit is reported.
-        auto before = [sp, view] { sp->advance(view->time()); };
+        const std::string eid(id);
+        // Before each forwarded event: the box from the current layout (F9: hit-testing in what is drawn) and the blink
+        // up to now. After it: the blink restarts there (the editor restarts it on every caret move, focus and press),
+        // and an edit is reported.
+        auto before = [sp, view, eid]
+        {
+            syncEditor(*sp, *view, eid, view->bounds(eid));
+            sp->advance(view->time());
+        };
         auto sync = [sp, cb]()
         {
             sp->blinkOrigin = sp->clock;
@@ -224,25 +252,41 @@ namespace funkgui::ui
         Element e = canvas([sp](Canvas& c, const Rect& r, const PaintInfo& info)
         {
             TextEditor& ted = *sp->ed;
-            // The layout may have moved it since the last build (a restyle, a scroll): its box is what is drawn.
-            if (!sameRect(r, ted.bounds()))
-                ted.setBounds(r);
+            if (sameRect(r, ted.bounds()))
+            {
+                ted.draw(c, faded(sp->theme, info.opacity), false);
+                return;
+            }
+            // FIX-TEXT (F9): the layout moved or resized it since the editor last had its box (a scroll, a restyle,
+            // the first frame): drawn in the box it is given, and left as it was (draw() changes no state; the next
+            // tick, event or build gives it the box).
+            const Rect had = ted.bounds();
+            const Point scroll = ted.scroll();
+            ted.setBounds(r);
             ted.draw(c, faded(sp->theme, info.opacity), false);
+            ted.setBounds(had);
+            ted.setScroll(scroll.x, scroll.y);
         });
         e.id(id).type("codeeditor").textInput().cursor(Cursor::text).role(a11yrole::editableText);
         e.a11yValueFn([sp] { return sp->value; });   // read when accessibility asks, not copied per build
         const TextEditorOptions& eo = ed->options();
-        if (focused && eo.blinkCaret && eo.blinkPeriod > 0.0f && std::isfinite(eo.blinkPeriod))
-        {
+        e.a11yReadOnly(eo.readOnly);                 // FIX-UI-D (REVIEW-E F7): announced as not editable
+        const bool blinks = focused && eo.blinkCaret && eo.blinkPeriod > 0.0f && std::isfinite(eo.blinkPeriod);
+        if (blinks)
             e.animate(eo.blinkPeriod * 0.5f, st.blinkOrigin);
-            // the blink's clock follows the View's in the component tick hook (draw() only reads it)
-            e.onTick([sp](const TickEvent& t) { sp->advance(t.time); });
-        }
-        if (focused)
+        // The component tick hook: the editor's box follows the layout (F9), and while it blinks the blink's clock
+        // follows the View's (draw() only reads it).
+        e.onTick([sp, view, eid, blinks](const TickEvent& t)
         {
-            const Rect b = ed->bounds();
+            syncEditor(*sp, *view, eid, view->bounds(eid));
+            if (blinks)
+                sp->advance(t.time);
+        });
+        if (focused && border.w > 0.0f)
+        {
+            // F9: relative to the element's border box (Element::caretRect), the editor's caret where it draws it
             const Point p = ed->caretPoint();
-            e.caretRect({ p.x - b.x, p.y - b.y, 2.0f, ed->rowHeight() });
+            e.caretRect({ p.x - border.x, p.y - border.y, 2.0f, ed->rowHeight() });
         }
         e.onMouseDown([ed, before, sync](const MouseEvent& m)
         {

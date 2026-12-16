@@ -313,11 +313,15 @@ and `draw()` about 0.3 ms (subtrees outside the clip are culled).
 
 A View is made with `ViewOptions`, by designated initialisers or fluently (`ViewOptions().size(800, 600).minSize(400,
 300)`, `.fixed()`, `.grid(2)`, `.defaultFont(id)`); a minimum of 0 means the smaller of the opening size and 100 px.
-`onLayout()` runs after each layout, where `bounds(id)` is current (inside `build()` it answers the last layout's).
+`onLayout()` runs after each layout, where `bounds(id)` (the border box) and `contentBounds(id)` (inside border and
+padding) are current (inside `build()` they answer the last layout's).
 `update(dt)` runs every tick, and `Element::onTick(TickEvent)` gives one element the same hook while it is displayed
 (it rebuilds nothing by itself). Every user callback runs under the View's dispatch guard: a handler may change state,
 give commands or invalidate, and the View acts on it once the callback returns; a `focus(id)` or `scrollTo` for an
-element the coming rebuild creates waits for that build.
+element the coming rebuild creates waits for that build. An `invalidate()` from outside a callback (the model changed)
+marks the tree stale: the View rebuilds before it runs any element's callback again (tick, input, commands,
+accessibility actions), so a handler never runs against a model item that is gone; until then accessibility answers
+its last values and `draw()` leaves `canvas()` callbacks out.
 
 ### Style sheets and themes
 
