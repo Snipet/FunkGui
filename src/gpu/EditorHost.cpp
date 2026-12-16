@@ -849,6 +849,13 @@ namespace funkgui
             case Cursor::grabbing:     setMouseCursor(cursors_->shared->grabbing()); break;
             case Cursor::copy:         setMouseCursor(MC::CopyingCursor); break;
             case Cursor::notAllowed:   setMouseCursor(cursors_->shared->notAllowed()); break;
+            // v0.29.0 (panel/Input.h): JUCE's own; it has no progress cursor, so progress is wait.
+            case Cursor::text:         setMouseCursor(MC::IBeamCursor); break;
+            case Cursor::resizeNwSe:   setMouseCursor(MC::TopLeftCornerResizeCursor); break;
+            case Cursor::resizeNeSw:   setMouseCursor(MC::TopRightCornerResizeCursor); break;
+            case Cursor::resizeAll:    setMouseCursor(MC::UpDownLeftRightResizeCursor); break;
+            case Cursor::wait:         setMouseCursor(MC::WaitCursor); break;
+            case Cursor::progress:     setMouseCursor(MC::WaitCursor); break;
         }
     }
 

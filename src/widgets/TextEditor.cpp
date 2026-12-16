@@ -2002,6 +2002,9 @@ namespace funkgui
                 return typeTab();
             case Key::space:
                 return !cmd && !e.mods.ctrl && editable() && typeText(" ", Kind::typing);
+            // v0.29.0: never this widget's
+            case Key::f1: case Key::f2: case Key::f3: case Key::f4: case Key::f5: case Key::f6:
+            case Key::f7: case Key::f8: case Key::f9: case Key::f10: case Key::f11: case Key::f12: case Key::insert:
             case Key::escape:
                 return false;
             case Key::character:

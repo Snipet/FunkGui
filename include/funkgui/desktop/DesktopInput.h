@@ -24,7 +24,8 @@
 //   what HeadlessHost::keys gives. Ctrl with Alt off Apple's platforms is AltGr, which types: it is no chord. Every
 //   other press is refused here, and its text, if it has any, arrives as text.
 // - Text (SDL_EVENT_TEXT_INPUT): each code point at or above U+0020 is one Key::character, except the space, which the
-//   key press already delivered. No IME composition is shown (README, "Desktop": what is not there).
+//   key press already delivered. An input method's composition in progress (SDL_EVENT_TEXT_EDITING) goes to
+//   Panel::textComposition (v0.29.0).
 // - The wheel in JUCE's units and sign (positive dy: wheel up, away from the user; positive dx: left), as
 //   web::wheelFromDom gives them. SDL reports notches off macOS: a whole number of them is a notched wheel, 50 / 256
 //   a notch (web::kWheelPerNotch) and not smooth; a fraction is a precision touchpad or a free-spinning wheel, the same
@@ -126,6 +127,63 @@ namespace funkgui::desktop
         out.ch = keycode >= U'A' && keycode <= U'Z' ? keycode - U'A' + U'a' : static_cast<char32_t>(keycode);
         return true;
     }
+
+    // v0.29.0: the keys App's windows add (desktop/App.h): F1..F12 and Insert, with the modifiers held, any of them;
+    // false, and `out` not a key to deliver, for every other key code. DesktopHost keeps to keyFromSdl alone (F1 there
+    // is refused, as since v0.28.0), so an application of that host sees exactly what it saw. A window tries
+    // keyFromSdl first and this after it.
+    inline constexpr uint32_t kKeyF1 = 0x4000003au, kKeyF12 = 0x40000045u, kKeyInsert = 0x40000049u;
+
+    constexpr bool extraKeyFromSdl(uint32_t keycode, uint16_t sdlMods, bool apple, KeyEvent& out) noexcept
+    {
+        out = KeyEvent{};
+        out.mods = modsFromSdl(sdlMods, apple);
+        if (keycode >= kKeyF1 && keycode <= kKeyF12)
+        {
+            out.key = static_cast<Key>(static_cast<uint32_t>(Key::f1) + (keycode - kKeyF1));
+            return true;
+        }
+        if (keycode == kKeyInsert)
+        {
+            out.key = Key::insert;
+            return true;
+        }
+        return false;
+    }
+
+    // ---- cursors ----------------------------------------------------------------------------------------------------
+
+    // SDL_SystemCursor's values (SDL_mouse.h) that the Panel's cursors show; HostWindow.cpp holds each to SDL's.
+    inline constexpr int kSdlCursorDefault = 0, kSdlCursorText = 1, kSdlCursorWait = 2, kSdlCursorCrosshair = 3,
+                         kSdlCursorProgress = 4, kSdlCursorNwse = 5, kSdlCursorNesw = 6, kSdlCursorEw = 7,
+                         kSdlCursorNs = 8, kSdlCursorMove = 9, kSdlCursorNotAllowed = 10, kSdlCursorPointer = 11;
+
+    // The system cursor a Panel's Cursor shows. SDL has no open hand, closed hand or copy cursor: grab shows the
+    // pointing hand, grabbing the four arrows, copy the default arrow (v0.28.0's choice). v0.29.0's six are SDL's own.
+    constexpr int sdlCursorFor(Cursor c) noexcept
+    {
+        switch (c)
+        {
+            case Cursor::normal:       return kSdlCursorDefault;
+            case Cursor::leftRight:    return kSdlCursorEw;
+            case Cursor::upDown:       return kSdlCursorNs;
+            case Cursor::pointingHand: return kSdlCursorPointer;
+            case Cursor::crosshair:    return kSdlCursorCrosshair;
+            case Cursor::grab:         return kSdlCursorPointer;
+            case Cursor::grabbing:     return kSdlCursorMove;
+            case Cursor::copy:         return kSdlCursorDefault;
+            case Cursor::notAllowed:   return kSdlCursorNotAllowed;
+            case Cursor::text:         return kSdlCursorText;
+            case Cursor::resizeNwSe:   return kSdlCursorNwse;
+            case Cursor::resizeNeSw:   return kSdlCursorNesw;
+            case Cursor::resizeAll:    return kSdlCursorMove;
+            case Cursor::wait:         return kSdlCursorWait;
+            case Cursor::progress:     return kSdlCursorProgress;
+        }
+        return kSdlCursorDefault;
+    }
+
+    // ---- text -------------------------------------------------------------------------------------------------------
 
     // The next code point of a UTF-8 text from `at` on (SDL_EVENT_TEXT_INPUT's text), which it moves past it; 0 at the
     // end. A byte that starts no well-formed sequence is skipped, one at a time.

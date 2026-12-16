@@ -268,6 +268,12 @@ namespace funkgui::web
             case Cursor::grabbing:     return "grabbing";
             case Cursor::copy:         return "copy";
             case Cursor::notAllowed:   return "not-allowed";
+            case Cursor::text:         return "text";             // v0.29.0's six (panel/Input.h)
+            case Cursor::resizeNwSe:   return "nwse-resize";
+            case Cursor::resizeNeSw:   return "nesw-resize";
+            case Cursor::resizeAll:    return "move";
+            case Cursor::wait:         return "wait";
+            case Cursor::progress:     return "progress";
         }
         return "default";
     }

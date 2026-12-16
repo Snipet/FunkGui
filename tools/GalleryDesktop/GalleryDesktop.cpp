@@ -4,7 +4,7 @@
 // what a person runs to see and try FunkGui::desktop, and what a machine runs to prove a platform draws.
 //
 //   funkgui_gallery_desktop [--section <name>] [--theme <0|1>] [--frames <n>] [--shot <file.png>] [--info] [--list]
-//                           [--resize]
+//                           [--resize] [--windows <n>]
 //
 // - --section: a gallery section, "primitives" when it is not given (else the first registered one). In the window,
 //   F1 and F2 show the section before and after it and F3 the other theme; the window takes each section's size.
@@ -20,6 +20,10 @@
 //   a frame along the window's edges, a block in each corner, a grid from the top left, and the Panel's size in
 //   logical px as text in the middle. While the window's edge is dragged the frame should stay on the edge, the
 //   blocks in the corners, and the text should say the size without lagging. F3 still changes the theme.
+// - --windows n (v0.29.0): n sections, from --section on, each in a window of its own, all in one desktop::App (several
+//   windows on one bgfx). F3 changes the theme in every one; closing the last window ends it. With --frames or
+//   --shot, every window runs the frames on the pinned clock and --shot x.png writes one PNG a window, x-1.png,
+//   x-2.png, ... (the first window opened is 1).
 // A clean exit prints one line, "fg.desktop: ok renderer=<name> frames=<n>". A failure to open prints why and exits 1.
 
 #include "../../test/gallery/GalleryPanel.h"
@@ -28,6 +32,7 @@
 #include <funkgui/core/Theme.h>
 #include <funkgui/core/TypeScale.h>
 #include <funkgui/core/Version.h>
+#include <funkgui/desktop/App.h>
 #include <funkgui/desktop/DesktopHost.h>
 #include <funkgui/gpu/GpuInfo.h>
 #include <funkgui/prefs/UiPreferences.h>
@@ -55,6 +60,7 @@ namespace
         std::string shot;
         int  theme = -1;
         long frames = 0;
+        int  windows = 0;
         bool info = false, list = false, resize = false, bad = false;
     };
 
@@ -128,10 +134,12 @@ namespace
                 a.list = true;
             else if (arg == "--resize")
                 a.resize = true;
+            else if (arg == "--windows" && more)
+                a.windows = std::atoi(argv[++i]);
             else
                 a.bad = true;
         }
-        if (a.frames < 0 || a.theme >= funkgui::Theme::kCount)
+        if (a.frames < 0 || a.theme >= funkgui::Theme::kCount || a.windows < 0 || a.windows > 16)
             a.bad = true;
         return a;
     }
@@ -139,6 +147,105 @@ namespace
     std::string titleOf(const G::SectionInfo& s)
     {
         return "FunkGui gallery: " + s.name + "   (F1/F2: section, F3: theme)";
+    }
+
+    // "x.png" -> "x-<n>.png" (--windows' shots).
+    std::string numbered(const std::string& shot, int n)
+    {
+        const std::size_t dot = shot.rfind('.');
+        const std::size_t slash = shot.find_last_of("/\\");
+        const bool ext = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+        return (ext ? shot.substr(0, dot) : shot) + "-" + std::to_string(n) + (ext ? shot.substr(dot) : ".png");
+    }
+
+    // --windows n: n sections from `first` on, each in its own window of one App (the top of this file).
+    int runWindows(const Args& args, std::size_t first)
+    {
+        const std::vector<G::SectionInfo>& sections = G::sections();
+        const bool machine = args.frames > 0 || !args.shot.empty();
+        const long frames = args.frames > 0 ? args.frames : 120;
+
+        std::vector<std::unique_ptr<G::GalleryPanel>> panels;   // outlive the App, which closes their windows
+        funkgui::desktop::AppOptions ao;
+        ao.fixedDt = machine ? 1.0f / 60.0f : 0.0f;
+        funkgui::desktop::App* appPtr = nullptr;
+        ao.rawEvent = [&appPtr](const SDL_Event& e)                // F3 is the gallery's, in every window
+        {
+            if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat || e.key.key != SDLK_F3)
+                return false;
+            auto& prefs = funkgui::UiPreferences::get();
+            prefs.setTheme((prefs.theme() + 1) % funkgui::Theme::kCount);
+            if (appPtr != nullptr)
+                appPtr->requestFrame();
+            return true;
+        };
+        funkgui::desktop::App app(std::move(ao));
+        appPtr = &app;
+        std::vector<funkgui::desktop::Window*> windows;
+        for (int i = 0; i < args.windows && !sections.empty(); ++i)
+        {
+            const G::SectionInfo& section = sections[(first + static_cast<std::size_t>(i)) % sections.size()];
+            panels.push_back(std::make_unique<G::GalleryPanel>(section));
+            funkgui::desktop::WindowOptions wo;
+            wo.title = "FunkGui gallery: " + section.name + "   (window " + std::to_string(i + 1) + " of "
+                     + std::to_string(args.windows) + "; F3: theme)";
+            wo.themeIndex = args.theme;
+            wo.positioned = true;                    // cascaded, so a person sees every window
+            wo.x = 60 + 40 * i;
+            wo.y = 60 + 40 * i;
+            wo.zoomSteps = { 100, 125, 150, 175 };
+            wo.zoomPrefKey = "uiZoom";
+            funkgui::desktop::Window* w = app.open(*panels.back(), std::move(wo));
+            if (w == nullptr)
+            {
+                std::fprintf(stderr, "funkgui_gallery_desktop: window %d: %s\n", i + 1, app.lastError().c_str());
+                return 1;
+            }
+            windows.push_back(w);
+        }
+        if (windows.empty())
+        {
+            std::fprintf(stderr, "funkgui_gallery_desktop: no gallery section to show\n");
+            return 1;
+        }
+        int code = 0;
+        if (machine)
+        {
+            while (static_cast<long>(windows.front()->diagnostics().ticks) < frames && app.pump())
+            {
+            }                                        // the pinned clock draws every window at every turn
+            for (std::size_t i = 0; i < windows.size() && !args.shot.empty(); ++i)
+            {
+                funkgui::Image img;
+                std::string why;
+                const std::string file = numbered(args.shot, static_cast<int>(i) + 1);
+                if (!windows[i]->isOpen() || !windows[i]->capture(img.rgba, img.w, img.h, why))
+                {
+                    std::fprintf(stderr, "funkgui_gallery_desktop: no picture of window %zu: %s\n", i + 1, why.c_str());
+                    code = 1;
+                }
+                else if (!funkgui::writePng(img, file.c_str()))
+                {
+                    std::fprintf(stderr, "funkgui_gallery_desktop: could not write %s\n", file.c_str());
+                    code = 1;
+                }
+                else
+                    std::printf("fg.desktop: wrote %s (%d x %d)\n", file.c_str(), img.w, img.h);
+            }
+        }
+        else
+            code = app.run();
+
+        unsigned drawn = 0;
+        std::string renderer;
+        for (funkgui::desktop::Window* w : app.windows())
+        {
+            drawn += w->diagnostics().frames;
+            renderer = w->diagnostics().renderer;
+        }
+        if (code == 0)
+            std::printf("fg.desktop: ok renderer=%s windows=%zu frames=%u\n", renderer.c_str(), windows.size(), drawn);
+        return code;
     }
 }
 
@@ -148,7 +255,7 @@ int main(int argc, char** argv)
     if (args.bad)
     {
         std::fprintf(stderr, "usage: funkgui_gallery_desktop [--section <name>] [--theme <0|1>] [--frames <n>] "
-                             "[--shot <file.png>] [--info] [--list] [--resize]\n");
+                             "[--shot <file.png>] [--info] [--list] [--resize] [--windows <n>]\n");
         return 2;
     }
     const std::vector<G::SectionInfo>& sections = G::sections();
@@ -166,6 +273,15 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "funkgui_gallery_desktop: no gallery section '%s' (--list names them)\n", wanted.c_str());
         return 2;
+    }
+
+    if (args.windows > 0)
+    {
+        std::size_t first = 0;
+        for (std::size_t i = 0; i < sections.size(); ++i)
+            if (&sections[i] == section)
+                first = i;
+        return runWindows(args, first);
     }
 
     G::GalleryPanel panel(*section);

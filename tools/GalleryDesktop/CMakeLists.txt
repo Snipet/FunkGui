@@ -8,7 +8,8 @@
 #                             executable on every platform (on macOS too: no bundle), with the licences of what it
 #                             holds in licences/ beside it. EXCLUDE_FROM_ALL, built by `funkgui_tools`.
 #                               funkgui_gallery_desktop [--section <name>] [--theme <0|1>] [--frames <n>]
-#                                                       [--shot <file.png>] [--info] [--list]
+#                                                       [--shot <file.png>] [--info] [--list] [--resize]
+#                                                       [--windows <n>]   (v0.29.0: n sections, n windows, one App)
 if(NOT TARGET FunkGuiDesktop)
   return()
 endif()
