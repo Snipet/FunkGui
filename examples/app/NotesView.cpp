@@ -8,13 +8,12 @@
 // - sidebar(): its width is a tween, so it slides when toggled; the content inside keeps its width and is clipped.
 // - listPane()/noteRow(): a virtualList builds only the rows in view, so 10,000 notes cost what 15 do. appear() fades
 //   in the row of a note just made; contextMenu() gives each row a right-click menu.
-// - editor(): textInput for the title, textArea for the body, badges for the tags and a popover to add one; ids carry
-//   the note's id ("title/42"), so each note gets its own caret and undo history.
+// - editor(): textInput for the title, textArea for the body (prose in Inter), badges for the tags and a popover to add
+//   one. The title's id carries the note's id ("title/42"); the body is one element ("body") whose documentKey is the
+//   note's id, so each note keeps its own caret, scroll and undo history in the one field.
 // - overlays(): the dialogs, the popover and the toast are built only while they are open.
 
 #include "NotesView.h"
-
-#include <funkgui/widgets/TextEditor.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -57,6 +56,13 @@ namespace notes
             }
             return "No additional text";
         }
+    }
+
+    Element noteBody(BuildContext& cx, Model& model, uint64_t id, const std::string& body)
+    {
+        return textArea(cx, kBodyId, body, [&model, id](const std::string& s) { model.edit(id, [&](Note& x) { x.body = s; }); },
+                        { .placeholder = "Start writing...", .label = "Body", .documentKey = std::to_string(id) })
+            .cls("note-body");
     }
 
     // ---- the window --------------------------------------------------------------------------------------------------
@@ -154,11 +160,13 @@ namespace notes
         pane.child(div().cls("list-head").child(text(heading).cls("list-title"))
                        .child(text(thousands(rows.size())).cls("count")));
         if (rows.empty())
-            return pane.child(filter_.text.empty() ? emptyState("No notes here", "Make one with the + button.", true)
-                                                   : emptyState("No matches", "Nothing contains that text.", false));
-        return pane.child(virtualList(cx, "list", static_cast<int>(rows.size()), 68.0f,
-                                      [&](int i) { return noteRow(cx, model_.notes()[rows[static_cast<size_t>(i)]]); })
-                              .cls("list").focusable().role(funkgui::a11yrole::list).label("Notes"));
+            return std::move(pane).child(filter_.text.empty()
+                                             ? emptyState("No notes here", "Make one with the + button.", true)
+                                             : emptyState("No matches", "Nothing contains that text.", false));
+        return std::move(pane).child(
+            virtualList(cx, "list", static_cast<int>(rows.size()), 68.0f,
+                        [&](int i) { return noteRow(cx, model_.notes()[rows[static_cast<size_t>(i)]]); })
+                .cls("list").focusable().role(funkgui::a11yrole::list).label("Notes"));
     }
 
     Element NotesView::noteRow(BuildContext& cx, const Note& n)
@@ -231,7 +239,7 @@ namespace notes
             .child(textInput(cx, titleId(id), n->title,
                              [this, id](const std::string& s) { model_.edit(id, [&](Note& x) { x.title = s; }); },
                              { .placeholder = "Title",
-                               .onSubmit = [this, id](const std::string&) { focus(bodyId(id)); },
+                               .onSubmit = [this](const std::string&) { focus(kBodyId); },
                                .label = "Title" })
                        .cls("note-title"))
             .child(tagsRow(cx, *n));
@@ -245,19 +253,9 @@ namespace notes
                 head.child(text("Picture not found: " + n->image).cls("empty-hint"));
         }
 
-        TextAreaOptions o;
-        o.editor.style = bodyFont();
-        o.editor.lineNumbers = false;
-        o.editor.wordWrap = true;
-        o.editor.highlightLine = false;
-        o.editor.placeholder = "Start writing...";
-        o.editor.a11yTitle = "Body";
-        o.tabMovesFocus = true;
         return div().cls("editor")
             .child(std::move(head))
-            .child(textArea(cx, bodyId(id), n->body,
-                            [this, id](const std::string& s) { model_.edit(id, [&](Note& x) { x.body = s; }); }, o)
-                       .cls("note-body"));
+            .child(noteBody(cx, model_, id, n->body));
     }
 
     Element NotesView::tagsRow(BuildContext&, const Note& n)

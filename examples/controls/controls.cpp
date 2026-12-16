@@ -4,8 +4,8 @@
 // shows what was stored, and the two monospaced lines at the bottom print the model as it changes. Nothing is bound,
 // observed or two-way: the struct is the truth, and "Discard" is one assignment.
 //
-// Tabs: General (text fields: a name, a short code with a length limit and Enter to submit, a password; a build script
-// in a syntax-highlighted text area; check boxes; two radio groups, one over an enum), Audio (selects that open the
+// Tabs: General (text fields: a name, a short code with a length limit and Enter to submit, a password; a description
+// in a prose text area that grows with its text; a build script in the syntax-highlighted code editor; check boxes; two radio groups, one over an enum), Audio (selects that open the
 // host's menu; sliders with their values; a progress bar; a switch that enables a section, whose controls are disabled
 // while it is off), Advanced (a list of 100,000 rows filtered by a search field, a context menu on each row; a danger
 // zone) and About (badges, a large button, an indeterminate then a determinate progress bar). Around them: icon buttons
@@ -14,14 +14,16 @@
 // Keyboard: everything works without a pointer. Tab and Shift+Tab move through the controls in order (the focus ring
 // is the `focus` token's outline); a radio group or the tab bar is one Tab stop whose arrow keys choose; Enter or Space
 // presses a button, ticks a check box or opens a select (Up and Down change it while it is closed); a slider takes the
-// arrows, Page Up/Down, Home and End; the text area keeps Tab for indenting unless it was made with tabMovesFocus
-// (this one is, so Tab leaves it); Escape closes the popover and the dialog, whose focus is trapped until it closes.
+// arrows, Page Up/Down, Home and End; Tab leaves the description, and the code editor keeps Tab for indenting unless it
+// was made with tabMovesFocus (this one is, so Tab leaves it too); Escape closes the popover and the dialog, whose focus is trapped until it closes.
 //
 // What to look at:
 // - checkbox(label, value, onChange), toggle, slider(value, onChange, SliderRange{lo, hi, step}), radioGroup (an int,
 //   or an enum: radioGroup<E>(cx, id, value, {{E, label}...}, onChange)): the value + callback convention.
-// - textInput(cx, id, value, onChange, TextInputOptions{...}) and textArea(cx, id, value, onChange, TextAreaOptions):
-//   components with state of their own (caret, undo) keep it in cx.state under their id; the text stays yours.
+// - textInput(cx, id, value, onChange, TextInputOptions{...}), textArea(cx, id, value, onChange, TextAreaOptions{...})
+//   for prose (any face, UTF-8, wrapping; autoGrow) and codeEditor(cx, id, value, onChange, CodeEditorOptions) for
+//   code (monospaced, highlighted in the tokens' colours, line numbers): components with state of their own (caret,
+//   undo) keep it in cx.state under their id; the text stays yours.
 // - tabs(cx, id, active, labels, onChange, panel): only the active tab's panel is built.
 // - select(cx, index, options, onChange) and contextMenu(cx, items, onChoose): menus are the host's.
 // - virtualList(cx, id, count, rowHeight, row): only the rows in view are built (the count under the list says so).
@@ -74,6 +76,7 @@ public:
     struct Settings
     {
         std::string name = "Night Drive", code = "ND-01", password, script = kScript;
+        std::string description = "Second single. Mix due Friday; the stems are rendered by the script below.";
         bool reopen = true, autosave = true, reports = false;
         int indent = 1;                                  // Tabs, 2 spaces, 4 spaces
         LineEnding endings = LineEnding::lf;
@@ -187,7 +190,7 @@ private:
     // ---- General ------------------------------------------------------------------------------------------------
     Element project(BuildContext& cx)
     {
-        TextAreaOptions script;
+        CodeEditorOptions script;
         script.highlighter = [] { return std::make_unique<funkgui::text::KeywordHighlighter>(
                                       funkgui::text::KeywordRules::scriptLike()); };
         script.tabMovesFocus = true;                     // Tab leaves the editor: the form stays keyboard-operable
@@ -205,20 +208,15 @@ private:
                                                   [this](const std::string& s)
                                                   { m_.password = s; note("password changed"); },
                                                   { .placeholder = "Password", .password = true })))
+            .child(text("Description").textColor(theme().ink70))
+            .child(textArea(cx, "description", m_.description,
+                            [this](const std::string& s) { m_.description = s; note("description edited"); },
+                            { .placeholder = "What is this project?", .label = "Description", .autoGrow = true,
+                              .minRows = 2, .maxRows = 6 }))
             .child(text("Build script").textColor(theme().ink70))
-            .child(scriptArea(cx, script)));
-    }
-
-    Element scriptArea(BuildContext& cx, TextAreaOptions options)
-    {
-        Element area = textArea(cx, "script", m_.script,
-                                [this](const std::string& s) { m_.script = s; note("script edited"); }, std::move(options));
-        // TextAreaOptions has no palette, and an editor without one draws every highlighted span as plain text: the
-        // editor itself (made by the call above, kept while the tab is shown) is given KeywordHighlighter's colours.
-        if (funkgui::TextEditor* ed = textAreaEditor(cx, "script"); ed != nullptr && ed->palette().empty())
-            ed->setPalette(funkgui::TextEditor::defaultPalette());
-        area.h(150);
-        return area;
+            .child(codeEditor(cx, "script", m_.script,
+                              [this](const std::string& s) { m_.script = s; note("script edited"); }, std::move(script))
+                       .h(150)));
     }
 
     Element editor(BuildContext& cx)
@@ -418,9 +416,10 @@ private:
     {
         static const char* const indents[] = { "tabs", "2", "4" };
         char a[240], b[240];
-        std::snprintf(a, sizeof a, "name=\"%s\" code=%s key=%zu chars reopen=%d autosave=%d reports=%d indent=%s %s",
-                      m_.name.c_str(), m_.code.c_str(), m_.password.size(), m_.reopen, m_.autosave, m_.reports,
-                      indents[m_.indent], m_.endings == LineEnding::lf ? "LF" : "CRLF");
+        std::snprintf(a, sizeof a, "name=\"%s\" code=%s key=%zu chars description=%zu bytes reopen=%d autosave=%d "
+                      "reports=%d indent=%s %s", m_.name.c_str(), m_.code.c_str(), m_.password.size(),
+                      m_.description.size(), m_.reopen, m_.autosave, m_.reports, indents[m_.indent],
+                      m_.endings == LineEnding::lf ? "LF" : "CRLF");
         std::snprintf(b, sizeof b, "rate=%s buffer=%s gain=%s pan=%s latency=%s monitor=%d input=%s developer=%d",
                       kRates[static_cast<size_t>(m_.rate)].c_str(), kBuffers[static_cast<size_t>(m_.buffer)].c_str(),
                       db(m_.gainDb).c_str(), pan(m_.pan).c_str(), ms(m_.latencyMs).c_str(), m_.monitor,
@@ -448,23 +447,17 @@ private:
     // The filter runs when the query changes (in its callback), never in build().
     void refilter()
     {
-        std::string q = query_;
-        std::transform(q.begin(), q.end(), q.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto lower = [](std::string s)
+        {
+            std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return s;
+        };
+        const std::string q = lower(query_);
         shown_.clear();
         for (int i = 0; i < kEntries; ++i)
-        {
-            if (std::find(removed_.begin(), removed_.end(), i) != removed_.end())
-                continue;
-            if (q.empty())
-            {
+            if (std::find(removed_.begin(), removed_.end(), i) == removed_.end()
+                && (q.empty() || lower(entries_[static_cast<size_t>(i)]).find(q) != std::string::npos))
                 shown_.push_back(i);
-                continue;
-            }
-            std::string s = entries_[static_cast<size_t>(i)];
-            std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (s.find(q) != std::string::npos)
-                shown_.push_back(i);
-        }
     }
 
     static std::string entryName(int i)
@@ -496,8 +489,7 @@ private:
         return v > -0.005f && v < 0.005f ? "C" : printed(v < 0.0f ? "L %.0f" : "R %.0f", (v < 0.0f ? -v : v) * 100.0f);
     }
 
-    // Icons made in code: SVG text, currentColor taking the element's text colour. One SvgPicture per use: a
-    // picture shared by several elements is tinted by the last.
+    // Icons made in code: SVG text, currentColor taking the element's text colour (each element its own tint).
     static constexpr const char* kApp =
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='1' y='1' width='22' height='22' rx='6' "
         "fill='currentColor'/><path d='M5 13 L8.5 8 L12 16 L15.5 9 L19 12' fill='none' stroke='#ffffff' "

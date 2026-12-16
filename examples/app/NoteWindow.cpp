@@ -6,8 +6,9 @@
 // - model_.observe([this] { invalidate(); }) in the constructor and unobserve() in the destructor: the right way for
 //   one View to hear of a change made by another. The observer runs on the UI thread (every change is made there) and
 //   invalidate() only asks for a rebuild at the next tick, so a burst of edits costs one rebuild per frame.
-// - The text fields keep their own caret and undo history (state by element id, per View); a value that changed
-//   elsewhere is adopted at the next build (ui/Components.h, textInput and textArea).
+// - The text fields keep their own caret and undo history (state by element id and, for the body, by note: per View);
+//   a value that changed elsewhere is adopted at the next build (ui/Components.h's textInput, ui/TextArea.h's
+//   textArea: a new value from the model is a new document there, with no undo step).
 // - A note deleted in the main window leaves this one with nothing to show: build() says so.
 
 #include "NotesView.h"
@@ -42,12 +43,6 @@ namespace notes
         Element tags = div().cls("tags");
         for (const std::string& t : n->tags)
             tags.child(badge(t).cls("tag"));
-        TextAreaOptions o;
-        o.editor.style = bodyFont();
-        o.editor.lineNumbers = false;
-        o.editor.wordWrap = true;
-        o.editor.highlightLine = false;
-        o.tabMovesFocus = true;
         return div().cls("app").child(div().cls("editor")
             .child(div().cls("editor-head")
                        .child(textInput(cx, NotesView::titleId(id), n->title,
@@ -55,8 +50,6 @@ namespace notes
                                         { .placeholder = "Title", .label = "Title" })
                                   .cls("note-title"))
                        .child(std::move(tags)))
-            .child(textArea(cx, NotesView::bodyId(id), n->body,
-                            [this, id](const std::string& s) { model_.edit(id, [&](Note& x) { x.body = s; }); }, o)
-                       .cls("note-body")));
+            .child(noteBody(cx, model_, id, n->body)));
     }
 }

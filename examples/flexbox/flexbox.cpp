@@ -213,7 +213,7 @@ private:
         auto page = div().flex1().relative().p(10).gap(7).rounded(6).overflowHidden().border(1, th.ink32);
         for (int i = 0; i < 9; ++i)
             page.child(line(pct(static_cast<float>(90 - (i * 17) % 45))));
-        return page.child(
+        return std::move(page).child(
             div().absolute().inset(0).bg(rgba(0, 0, 0, 0.55f)).flex().itemsCenter().justifyCenter()   // the scrim
                 .child(div().w(pct(75)).maxW(260).p(12).gap(8).rounded(8).bg(th.ground).border(1, th.ink32)
                            .shadow(0, 8, 24, rgba(0, 0, 0, 0.5f))

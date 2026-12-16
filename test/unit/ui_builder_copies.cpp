@@ -6,8 +6,8 @@
 //   reference; a style-sheet Rule (used as an lvalue) keeps returning Rule&.
 // - zero.*: Element::deepCopies() does not move while the brief's Counter, a 5-deep idiomatic tree with a handler, and
 //   the styling and stylesheet examples (compiled here as fg.examples does) are built and rebuilt headless; the
-//   handler's functor is not copied either. The flexbox example makes exactly one copy a build (`return page.child(…)`
-//   on a named Element, which the counter is there to reveal).
+//   handler's functor is not copied either; nor the flexbox example (whose `return page.child(…)` on a named Element
+//   made one copy a build until it became `return std::move(page).child(…)`).
 // - explicit.*: a copy construction, a copy assignment and children() of an lvalue range count; moves do not.
 // - perf.depth_1000_ms: an idiomatic nesting 1,000 deep (div().p(1).bg(…).onClick(…).child(nest(d - 1))), built and
 //   destroyed (a note, with a generous bound: before FIX-UI-A it copied the subtree once per level).
@@ -178,15 +178,10 @@ int main(int argc, char** argv)
         P.eq("zero.example_styling", static_cast<int64_t>(copiesOf(v, v)), 0);
     }
     {
-        // flexbox's modal() ends in `return page.child(…);` on a named Element: an lvalue chain, so one deliberate-
-        // looking copy per build (reported to the examples' owner; `return std::move(page).child(…)` moves).
+        // flexbox's modal() ends in `return std::move(page).child(…);` on its named Element (TEXTAREA-INTEGRATE: it
+        // was `return page.child(…)`, an lvalue chain, one copy per build).
         FlexboxView v;
-        funkgui::HeadlessHost host(v, 0, 1.0f);
-        host.settle(600);
-        const uint64_t c0 = Element::deepCopies();
-        v.invalidate();
-        v.flush();
-        P.eq("zero.example_flexbox_one_named_copy", static_cast<int64_t>(Element::deepCopies() - c0), 1);
+        P.eq("zero.example_flexbox", static_cast<int64_t>(copiesOf(v, v)), 0);
     }
     {
         StylesheetView v;

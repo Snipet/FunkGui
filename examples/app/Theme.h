@@ -9,7 +9,7 @@
 //   (`s.rule(".row:selected", [](Style& st, const Tokens& t) { ... })`), so switching theme is one setTokens() and no
 //   rule is rebuilt. "font" is a token too: the View's whole tree inherits it.
 // - fillSheet(sheet): pseudo-states (:hover, :selected, :focus-visible, :disabled), descendant selectors, transitions
-//   on everything interactive (`transition(0.12f)`), and the components' own types (button, textinput, badge,
+//   on everything interactive (`transition(0.12f)`), and the components' own types (button, textinput, textarea, badge,
 //   virtuallist) restyled where the defaults do not suit.
 // - Icons: tiny hand-written SVGs that stroke with currentColor, so each takes the text colour of the element that
 //   shows it. One SvgPicture per place an icon is drawn in a given colour: a picture drawn in two colours at once shows
@@ -17,7 +17,6 @@
 
 #include <funkgui/media/Svg.h>
 #include <funkgui/text/Fonts.h>
-#include <funkgui/text/TextStyle.h>
 #include <funkgui/ui/Ui.h>
 
 #include <cstdint>
@@ -63,15 +62,6 @@ namespace notes
              .set("danger", rgb(0xd1433b)).set("dangerHover", rgb(0xb8362f)).set("shadow", ui::rgba(40, 30, 10, 0.16f))
              .set("scrim", ui::rgba(30, 28, 24, 0.28f));
         t.set("focus", t.color("accent")).set("font", static_cast<float>(font)).set("radius", 6.0f);
-        return t;
-    }
-
-    // The note's body. The text area draws with the bundled monospaced face whatever this says (README.md, "What the
-    // library lacks"), so this is its size and weight only.
-    inline funkgui::TextStyle bodyFont()
-    {
-        funkgui::TextStyle t;
-        t.px = 14.0f;
         return t;
     }
 
@@ -147,7 +137,10 @@ namespace notes
         s.rule("button.add-tag", [c](Style& st, T t) { st.h(22).px(8).textSize(12).textColor(c(t, "ink52")); });
         s.rule(".attachment", [c](Style& st, T t)
                { st.maxH(180).maxW(ui::pct(100.0f)).rounded(8).border(1, c(t, "line")).selfStart(); });
-        s.rule("textarea.note-body").flex1().minH(120).mx(22).mb(8);
+        // the body: prose in the View's face (the `font` token: Inter), frameless, aligned with the title
+        s.rule("textarea.note-body", [c](Style& st, T t)
+               { st.flex1().minH(120).mx(28).mb(8).px(0).py(4).border(0).bg(ui::transparent()).textSize(14)
+                     .lineHeight(1.5f).textColor(c(t, "ink100")); });
         s.rule(".tag-pop").w(240).gap(8).p(2);
         s.rule(".tag-pop .hint", [c](Style& st, T t) { st.textSize(11).textColor(c(t, "ink52")); });
         s.rule(".suggestions").flex().flexWrap().gap(6);

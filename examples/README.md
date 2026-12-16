@@ -48,7 +48,8 @@ its clicks (its hover fading in and out), a cell that switches the theme, and th
 
 The flagship: **Notes**, a complete note-taking application in seven files (`app/README.md` walks through it), the
 kind of program people build with Electron. A toolbar, a sidebar of tags that slides away, a list that stays fast with
-10,000 notes, an editor with tags and an attached picture, dialogs, a context menu, keyboard shortcuts, search as you
+10,000 notes, an editor with tags, an attached picture and a body of prose in Inter (`textArea`, one field that keeps a
+caret and an undo history per note through its `documentKey`), dialogs, a context menu, keyboard shortcuts, search as you
 type, save and open through the system's dialogs, files and pictures dropped on the window, a note opened in a second
 window that edits the same model, an export on a worker thread with its progress, autosave, both themes, and a layout
 that changes below 720 px. Look for the split itself: `Model.h` (plain data and observers), `Theme.h` (the style sheet
@@ -176,8 +177,9 @@ to the window and a line cut with an ellipsis, and the glyph atlas's numbers. Lo
 Every ready-made component of `ui/Components.h` in one realistic window, a project's settings, and the data flow they
 share: **value + callback**. The View owns a plain struct of settings; each control is given the value it shows and a
 callback that stores the new one, and the two monospaced lines at the bottom print the struct as it changes (Discard
-and Revert are one assignment each). Four tabs: text fields (a length limit with Enter to submit, a password), a build
-script in a syntax-highlighted text area, check boxes, radio groups over an int and over an enum; selects that open the
+and Revert are one assignment each). Four tabs: text fields (a length limit with Enter to submit, a password), a
+description in a prose `textArea` that grows with its text, a build script in the `codeEditor` (highlighted in the
+tokens' colours by its default palette), check boxes, radio groups over an int and over an enum; selects that open the
 host's menu, sliders with their values, a progress bar, a switch that enables a section whose controls are disabled
 while it is off; a list of 100,000 rows filtered by a search field, of which only the visible rows are built, with a
 context menu on each row; badges, a large button and an update check with an indeterminate then a determinate bar.
@@ -185,7 +187,7 @@ Around them: icon buttons made from SVG text, tooltips, a popover anchored to Sh
 focus is trapped until Escape or a button closes it. Everything is keyboard-operable (Tab, arrows in groups, Enter and
 Space, Escape). Inter (`fonts/Inter/`, copied beside the executable) is the View's face through the sheet's `font`
 token; without the file it falls back to the bundled face. Look for `checkbox`, `slider` with `SliderRange`,
-`radioGroup<E>`, `textInput` with `TextInputOptions`, `textArea`, `tabs`, `select`, `contextMenu`, `virtualList`,
+`radioGroup<E>`, `textInput` with `TextInputOptions`, `textArea` with `autoGrow`, `codeEditor`, `tabs`, `select`, `contextMenu`, `virtualList`,
 `popover`, `dialog`, `Element::tooltip` and `disabled`.
 
 ![controls](pictures/controls.png)
