@@ -63,6 +63,14 @@
 // does not compile or link, the sink is still ok() and draws every frame, each gradient draw drawing nothing and
 // counted (gradientsNotDrawn()), and gradientError() says why.
 //
+// Gradient runs (v0.29.0; gpu/BgfxSink.h "Gradient runs"): as on the native sink, gradient draws that follow each other
+// in the plan with nothing between them are one instanced draw call (glDrawElementsInstanced over a unit quad) of the
+// batched gradient program (<funkgui/shaders/ui.es300.h> vs_gradient_batch_es300, fs_gradient_batch_es300), one 80-byte
+// record each in an instance buffer and their numbers in an RGBA32F table texture (texelFetch: WebGL2 samples RGBA32F
+// with NEAREST and no extension), at most 256 a call; gradientPixels in GL's rows from the bottom, as gl_FragCoord
+// counts them. Same GradientBatching rule and GRADIENT_BATCH variable. Optional like the gradient program: built only
+// with it, and a batched program or table the browser refuses leaves every gradient one call each.
+//
 // Text runs (v0.29.0, Canvas::text in a loaded face; canvas/PrimList.h TextRun): drawn as on the native sink: each
 // run's glyphs are the text primitives canvas/Expand.h glyphPrim makes, after the gradient draws' vertices in the one
 // buffer, drawn with the UI program and this sink's R8 texture of the dynamic glyph atlas (text/Fonts.h; linear,
@@ -144,6 +152,21 @@ namespace funkgui
         // that does not compile, as a browser that refused it would; false stops. Main thread.
         static void refuseGradientProgramForTesting(bool on) noexcept;
 
+        // v0.29.0: gradient runs (the header). automatic: a run of two or more drawing gradient draws is one call;
+        // off: every gradient one call (the reference); always: a run of one too. A sink starts as the environment's
+        // GRADIENT_BATCH says (funkgui::env: 0 off, always always), else automatic. gradientBatchReady: the batched
+        // program and its table were built. lastGradientCalls / lastGradientBatchedCalls: the draw calls the last
+        // submit() made for gradient draws, and those of them that were batched.
+        enum class GradientBatching : uint8_t { automatic, off, always };
+        void setGradientBatching(GradientBatching mode) noexcept { batching_ = mode; }
+        GradientBatching gradientBatching() const noexcept { return batching_; }
+        bool gradientBatchReady() const noexcept { return gradientBatchProgram_ != 0; }
+        uint32_t lastGradientCalls() const noexcept { return lastGradientCalls_; }
+        uint32_t lastGradientBatchedCalls() const noexcept { return lastGradientBatched_; }
+        // For tests: sinks built (or rebuilt) from now on build no batched gradient program, as a browser that refused
+        // it; false stops. Main thread.
+        static void refuseGradientBatchForTesting(bool on) noexcept;
+
         // For tests: the drawing buffer as an Image (canvas/SoftRaster.h: RGBA8 rows from the top-left; alpha is 255,
         // the canvas is opaque) at the size of the last submit(). Call it in the task that called submit(): the
         // browser clears an unpreserved drawing buffer once it has presented it. An Image with w == 0 when nothing was
@@ -191,6 +214,17 @@ namespace funkgui
         int      uGradViewSize_ = -1, uGradRect_ = -1, uGradRadii_ = -1, uGradGeom_ = -1, uGradParams_ = -1,
                  uGradRange_ = -1, uGradPos_ = -1, uGradCol_ = -1;
         std::string gradientError_;                  // v0.29.0: why gradientProgram_ is 0 ("" when built)
+        // v0.29.0: the batched gradient program, its vertex array (the unit quad, its indices, the instance buffer),
+        // the table texture, and the gradient runs of the last submit().
+        static GradientBatching batchingFromEnvironment() noexcept;
+        void buildGradientBatch();
+        GradientBatching batching_ = batchingFromEnvironment();
+        uint32_t gradientBatchProgram_ = 0;
+        uint32_t gradientBatchVertexArray_ = 0;
+        uint32_t quadBuffer_ = 0, quadIndices_ = 0, instanceBuffer_ = 0, tableTexture_ = 0;
+        int      uBatchViewSize_ = -1;
+        uint32_t lastGradientCalls_ = 0, lastGradientBatched_ = 0;
+        std::vector<float> batchRecords_, batchTexels_;
         uint32_t gradientsNotDrawn_ = 0;
         uint32_t staleTextRuns_ = 0;
         // v0.29.0: the dynamic glyph atlas's texture (0 = none yet), what it holds, and the GPU plan.

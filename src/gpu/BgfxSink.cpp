@@ -5,10 +5,13 @@
 #include "ShaderLibraryDetail.h"
 #include "TextGpu.h"
 
+#include <funkgui/core/Env.h>
 #include <funkgui/gpu/BgfxContext.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <string_view>
 #include <memory>
 
 // BgfxSink::submit (02 §3.4, §4.5; G7): the snapshot's SdfCanvas::begin()/end() (gpu/SdfCanvas.cpp, HR
@@ -17,7 +20,8 @@
 // v0.19.0: a frame with shader draws is the same calls, split into the runs funkgui::drawSteps gives, with each
 // shader draw submitted between them (gpu/BgfxSink.h); without shader draws there is one run, so one draw call.
 // v0.20.0: image draws are split out the same way, each one draw call with the image program (src/gpu/ImageGpu.h).
-// v0.29.0: gradient draws likewise, each one draw call with the gradient program (src/gpu/GradientGpu.h).
+// v0.29.0: gradient draws likewise, each one draw call with the gradient program (src/gpu/GradientGpu.h); a run of
+// them one instanced call of the batched gradient program (gpu/BgfxSink.h "Gradient runs").
 // v0.26.0: a run of primitives is one instanced draw call over the context's quad (gpu/BgfxSink.h), the same draw calls
 // in the same order; a frame drawn as vertices is the code below as it was.
 // v0.29.0: text runs are text primitives over the dynamic glyph atlas (src/gpu/TextGpu.h), drawn in the order
@@ -59,6 +63,9 @@ namespace funkgui
             return units <= kMostUnits && bgfx::getAvailInstanceDataBuffer(static_cast<uint32_t>(units), 16) >= units;
         }
 
+        // v0.29.0: the floats of one gradient table row (src/gpu/GradientGpu.h).
+        constexpr std::size_t kRowFloats = static_cast<std::size_t>(gradients::gpu::kTableTexels) * 4u;
+
         // v0.29.0: BgfxSink::totalSkipped(), over every sink of the process.
         std::atomic<uint32_t> gGradientsNotDrawn{ 0 }, gWithoutAtlas{ 0 }, gStaleRuns{ 0 };
     }
@@ -78,6 +85,22 @@ namespace funkgui
     {
         gradients::gpu::refuseForTesting(r.gradientProgram);
         fonts::gpu::refuseForTesting(r.glyphAtlas);
+        gradients::gpu::refuseBatchForTesting(r.gradientBatch, r.gradientTable);
+    }
+
+    bool BgfxSink::gradientBatchReady() noexcept { return gradients::gpu::batchReady(); }
+
+    BgfxSink::GradientBatching BgfxSink::batchingFromEnvironment() noexcept
+    {
+        const char* v = env("GRADIENT_BATCH");
+        if (v == nullptr)
+            return GradientBatching::automatic;
+        const std::string_view value(v);
+        if (value == "0")
+            return GradientBatching::off;
+        if (value == "always")
+            return GradientBatching::always;
+        return GradientBatching::automatic;
     }
 
     BgfxSink::Result BgfxSink::submit(const PrimList& list, bgfx::ViewId view, bgfx::FrameBufferHandle fb, int physW,
@@ -96,6 +119,7 @@ namespace funkgui
         lastDraws_ = 0;
         lastBytes_ = 0;
         lastSkipped_ = Skipped{};
+        lastGradientCalls_ = GradientCalls{};
         images::gpu::sweep();                        // v0.20.0: textures of removed or replaced pictures go
         if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty()
             && list.textRuns.empty())
@@ -132,7 +156,82 @@ namespace funkgui
             for (const TextRun& r : list.textRuns)
                 for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
                     instances_.push_back(instance(glyphOf(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i])));
-        const auto nInstances = asInstances ? static_cast<uint32_t>(instances_.size()) : 0u;
+        const auto primInstances = asInstances ? static_cast<uint32_t>(instances_.size()) : 0u;
+        drawSteps(list, steps_);
+        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
+
+        // v0.29.0: the gradient runs (gpu/BgfxSink.h "Gradient runs"): which gradient steps of the plan draw in a
+        // batched call, each with its record after the primitives' and its table row. Nothing without gradients.
+        instances_.resize(primInstances);            // (without instances: nothing, rather than a stale list)
+        recordGradient_.clear();
+        tableTexels_.clear();
+        bgfx::ProgramHandle batchProgram = BGFX_INVALID_HANDLE;
+        const float dpi = info.dpi > 0.05f ? info.dpi : 1.0f;     // HR's guard on the backing scale
+        if (!list.gradients.empty())
+        {
+            gradientSlot_.assign(plan_.size(), -1);
+            // The batched program draws only where the gradient program does (it is that program's arithmetic): with
+            // the gradient program refused, gradient draws are counted and drawn as nothing, as ever.
+            if (batching_ != GradientBatching::off && ctx.instancing() && bgfx::isValid(gradients::gpu::program()))
+                batchProgram = gradients::gpu::batchProgram();
+            for (std::size_t i = 0; i < plan_.size();)
+            {
+                if (plan_[i].kind != DrawStep::Kind::gradient)
+                {
+                    ++i;
+                    continue;
+                }
+                std::size_t end = i;
+                int drawing = 0;
+                for (; end < plan_.size() && plan_[end].kind == DrawStep::Kind::gradient; ++end)
+                {
+                    const PixelRect px = gradientPixels(list.gradients[plan_[end].first], info, physW, physH);
+                    drawing += px.w > 0 && px.h > 0 ? 1 : 0;
+                }
+                const bool batched = bgfx::isValid(batchProgram) && drawing > 0
+                                     && (drawing >= 2 || batching_ == GradientBatching::always);
+                for (std::size_t k = i; batched && k < end; ++k)
+                {
+                    const uint32_t g = plan_[k].first;
+                    const GradientDraw& d = list.gradients[g];
+                    const PixelRect px = gradientPixels(d, info, physW, physH);
+                    if (px.w <= 0 || px.h <= 0)
+                    {
+                        gradientSlot_[k] = -2;           // nothing of it on screen: no record
+                        continue;
+                    }
+                    Vtx quad[kVerticesPerPrim];
+                    expandGradient(d, quad);
+                    const auto record = static_cast<uint32_t>(recordGradient_.size());
+                    gradients::gpu::Record r{};
+                    r.corners[0] = quad[0].x;            // a
+                    r.corners[1] = quad[0].y;
+                    r.corners[2] = quad[2].x;            // c
+                    r.corners[3] = quad[2].y;
+                    r.px[0] = quad[0].d0[2];
+                    r.px[1] = quad[0].d0[3];
+                    r.px[2] = quad[2].d0[2];
+                    r.px[3] = quad[2].d0[3];
+                    r.clip[0] = static_cast<float>(px.x);
+                    r.clip[1] = static_cast<float>(px.y);
+                    r.clip[2] = static_cast<float>(px.x + px.w);
+                    r.clip[3] = static_cast<float>(px.y + px.h);
+                    r.row[0] = static_cast<float>(record % static_cast<uint32_t>(kGradientTableRows));
+                    Inst slot{};
+                    static_assert(sizeof slot == sizeof r, "a gradient record is an instance record's size");
+                    std::memcpy(&slot, &r, sizeof r);
+                    instances_.push_back(slot);
+                    recordGradient_.push_back(g);
+                    tableTexels_.resize(tableTexels_.size() + kRowFloats);
+                    float* row = tableTexels_.data() + tableTexels_.size() - kRowFloats;
+                    gradients::gpu::tableRow(gradientShading(d), row);
+                    gradientSlot_[k] = static_cast<int32_t>(record);
+                }
+                i = end;
+            }
+        }
+        static_assert(gradients::gpu::kTableRows == kGradientTableRows, "one table size");
+        const auto nInstances = static_cast<uint32_t>(instances_.size());
         if (asInstances)
             scratch_.clear();
         else
@@ -221,13 +320,101 @@ namespace funkgui
         }
         const float* unorm8 = unorm8Values();
 
-        const float dpi = info.dpi > 0.05f ? info.dpi : 1.0f;     // HR's guard on the backing scale
         const float viewSize[4] = { static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), 1.0f / dpi,
                                     info.seconds };
-        drawSteps(list, steps_);
-        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
-        for (const DrawStep& step : plan_)
+
+        // v0.29.0: one gradient draw with the gradient program, as each was before gradient runs (the reference).
+        const auto drawGradient = [&](uint32_t index)
         {
+            const GradientDraw& g = list.gradients[index];
+            const bgfx::ProgramHandle program = gradients::gpu::program();
+            const PixelRect px = gradientPixels(g, info, physW, physH);
+            if (!bgfx::isValid(program))
+            {
+                ++skipped.gradientsNotDrawn;         // v0.29.0: the frame draws on, the gradient is counted
+                return;
+            }
+            if (px.w <= 0 || px.h <= 0)
+                return;                              // nothing of it on screen
+            const GradientShading sh = gradientShading(g);
+            const gradients::gpu::Uniforms& u = gradients::gpu::uniforms();
+            bgfx::setUniform(ctx.uViewSize(), viewSize);
+            bgfx::setUniform(u.rect, sh.rect);
+            bgfx::setUniform(u.radii, sh.radii);
+            bgfx::setUniform(u.geom, sh.geom);
+            bgfx::setUniform(u.params, sh.params);
+            bgfx::setUniform(u.range, sh.range);
+            bgfx::setUniform(u.pos, sh.pos, static_cast<uint16_t>(Gradient::kMaxStops));
+            bgfx::setUniform(u.col, sh.col, static_cast<uint16_t>(Gradient::kMaxStops));
+            bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
+            bgfx::setVertexBuffer(0, &tvb, gradientVertices + index * static_cast<uint32_t>(kVerticesPerPrim),
+                                  static_cast<uint32_t>(kVerticesPerPrim));
+            bgfx::setState(kState);
+            bgfx::submit(view, program);
+            ++lastDraws_;
+            ++lastGradientCalls_.drawCalls;
+        };
+
+        // v0.29.0: the gradient tables, made at their first call and destroyed after the frame's draws.
+        const auto records = static_cast<uint32_t>(recordGradient_.size());
+        const uint32_t tableCount = (records + static_cast<uint32_t>(kGradientTableRows) - 1u)
+                                    / static_cast<uint32_t>(kGradientTableRows);
+        bgfx::TextureHandle tables[1] = { BGFX_INVALID_HANDLE };   // the common case without a heap
+        std::vector<bgfx::TextureHandle> moreTables;
+        if (tableCount > 1)
+            moreTables.assign(tableCount, bgfx::TextureHandle(BGFX_INVALID_HANDLE));
+        bgfx::TextureHandle* table = tableCount > 1 ? moreTables.data() : tables;
+        std::vector<uint8_t> tableTried(tableCount, 0);
+        const auto tableOf = [&](uint32_t t)
+        {
+            if (tableTried[t] == 0)
+            {
+                tableTried[t] = 1;
+                const uint32_t first = t * static_cast<uint32_t>(kGradientTableRows);
+                const auto rows = static_cast<int>(std::min(records - first,
+                                                            static_cast<uint32_t>(kGradientTableRows)));
+                table[t] = gradients::gpu::makeTable(tableTexels_.data() + first * kRowFloats, rows);
+                if (bgfx::isValid(table[t]))
+                    ++lastGradientCalls_.tables;
+                else
+                    ++lastGradientCalls_.refusedTables;
+            }
+            return table[t];
+        };
+        // Records first .. last (one run, in order) as one call per table they lie in.
+        const auto drawRecords = [&](uint32_t first, uint32_t last)
+        {
+            while (first <= last)
+            {
+                const uint32_t t = first / static_cast<uint32_t>(kGradientTableRows);
+                const uint32_t end = std::min(last, (t + 1u) * static_cast<uint32_t>(kGradientTableRows) - 1u);
+                const bgfx::TextureHandle texture = tableOf(t);
+                if (!bgfx::isValid(texture))
+                {
+                    for (uint32_t k = first; k <= end; ++k)
+                        drawGradient(recordGradient_[k]);   // a refused table: one call each, as before
+                }
+                else
+                {
+                    bgfx::setUniform(ctx.uViewSize(), viewSize);
+                    bgfx::setTexture(0, gradients::gpu::tableSampler(), texture);
+                    bgfx::setVertexBuffer(0, ctx.quad());
+                    bgfx::setIndexBuffer(ctx.quadIndices());
+                    bgfx::setInstanceDataBuffer(&idb, primInstances + first, end - first + 1u);
+                    bgfx::setState(kState);
+                    bgfx::submit(view, batchProgram);
+                    ++lastDraws_;
+                    ++lastGradientCalls_.drawCalls;
+                    ++lastGradientCalls_.batchedCalls;
+                    lastGradientCalls_.batchedDraws += end - first + 1u;
+                }
+                first = end + 1u;
+            }
+        };
+
+        for (std::size_t at = 0; at < plan_.size(); ++at)
+        {
+            const DrawStep& step = plan_[at];
             if (step.kind == DrawStep::Kind::text)
             {
                 // v0.29.0: the runs' glyphs as text primitives with the UI program and the dynamic atlas on stage 0.
@@ -319,33 +506,23 @@ namespace funkgui
             if (step.kind == DrawStep::Kind::gradient)
             {
                 // v0.29.0: one gradient with the gradient program (shaders/fs_gradient.sc; canvas/PrimList.h
-                // GradientDraw), its numbers from gradientShading.
-                const GradientDraw& g = list.gradients[step.first];
-                const bgfx::ProgramHandle program = gradients::gpu::program();
-                const PixelRect px = gradientPixels(g, info, physW, physH);
-                if (!bgfx::isValid(program))
+                // GradientDraw), its numbers from gradientShading; or, at the first of a batched run, the run's records
+                // (gpu/BgfxSink.h "Gradient runs"), the rest of the run then drawn.
+                const int32_t slot = gradientSlot_[at];
+                if (slot == -1)
                 {
-                    ++skipped.gradientsNotDrawn;     // v0.29.0: the frame draws on, the gradient is counted
+                    drawGradient(step.first);
                     continue;
                 }
-                if (px.w <= 0 || px.h <= 0)
+                if (slot < 0)
                     continue;                        // nothing of it on screen
-                const GradientShading sh = gradientShading(g);
-                const gradients::gpu::Uniforms& u = gradients::gpu::uniforms();
-                bgfx::setUniform(ctx.uViewSize(), viewSize);
-                bgfx::setUniform(u.rect, sh.rect);
-                bgfx::setUniform(u.radii, sh.radii);
-                bgfx::setUniform(u.geom, sh.geom);
-                bgfx::setUniform(u.params, sh.params);
-                bgfx::setUniform(u.range, sh.range);
-                bgfx::setUniform(u.pos, sh.pos, static_cast<uint16_t>(Gradient::kMaxStops));
-                bgfx::setUniform(u.col, sh.col, static_cast<uint16_t>(Gradient::kMaxStops));
-                bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
-                bgfx::setVertexBuffer(0, &tvb, gradientVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
-                                      static_cast<uint32_t>(kVerticesPerPrim));
-                bgfx::setState(kState);
-                bgfx::submit(view, program);
-                ++lastDraws_;
+                uint32_t last = static_cast<uint32_t>(slot);
+                std::size_t next = at + 1;
+                for (; next < plan_.size() && plan_[next].kind == DrawStep::Kind::gradient; ++next)
+                    if (gradientSlot_[next] >= 0)
+                        last = static_cast<uint32_t>(gradientSlot_[next]);
+                drawRecords(static_cast<uint32_t>(slot), last);
+                at = next - 1;                       // the run's other steps are drawn
                 continue;
             }
             const ShaderDraw& s = list.shaders[step.first];
@@ -365,7 +542,10 @@ namespace funkgui
             bgfx::submit(view, program);
             ++lastDraws_;
         }
-        lastVertices_ = n + nInstances * static_cast<uint32_t>(kVerticesPerPrim);
+        for (uint32_t t = 0; t < tableCount; ++t)
+            if (bgfx::isValid(table[t]))
+                bgfx::destroy(table[t]);             // bgfx frees it after the frame that reads it
+        lastVertices_ = n + primInstances * static_cast<uint32_t>(kVerticesPerPrim);
         lastBytes_ = n * static_cast<uint32_t>(sizeof(Vtx)) + nInstances * static_cast<uint32_t>(kInstanceBytes);
         lastGeometry_ = asInstances ? Geometry::instances : Geometry::vertices;
         lastSkipped_ = skipped;
