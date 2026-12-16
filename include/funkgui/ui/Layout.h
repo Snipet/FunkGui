@@ -16,8 +16,9 @@
 // outlive the call. NodeIds are dense, in add() order, from 0; the first node added is the root.
 //
 // What it does, CSS's way (a deviation says so)
-// - Every node is a flex container (Style.h: no block); a node with no children is a leaf, sized by its measure
-//   function (if any) plus padding and border. The root is a block-level box in the available space: width auto fills
+// - Every node is a flex container (Style.h: no block), in the direction its LayoutProps say (row by default: the
+//   block-like column default of a ui::Element is decided by the View before it adds the node, ui/Element.h); a node
+//   with no children is a leaf, sized by its measure function (if any) plus padding and border. The root is a block-level box in the available space: width auto fills
 //   it (less the root's margins), height auto is its content height; percentages of the root resolve against the
 //   available space. Inline size first: a node's width is always known before its children are laid out (from its
 //   width property, its parent's flex/stretch, or fit-content: min(max-content, max(min-content, available))), its
@@ -65,6 +66,28 @@
 // question reuses that answer, so the function must be consistent: measured exactly at a width it chose itself, the
 // content takes the same height. measureCalls() counts the calls of the last compute().
 //
+// Robustness (FIX-UI-A): no input makes the engine loop, recurse without bound or answer a non-finite number.
+// - Numbers are sanitised as add()/setStyle() copy them (the Style itself keeps what was set): a non-finite or negative
+//   flex-grow/flex-shrink is 0 and a finite one at most 1e7; a non-finite or non-positive aspect ratio is none, others
+//   are clamped to 1e-6..1e6; a length whose value is not finite takes the property's initial value (width, height,
+//   min/max sizes, flex-basis and insets: auto; margins, paddings and gaps: 0), a finite one is clamped to
+//   ±kMaxLayoutPx (a percentage's value too); a border width that is not finite is 0, else clamped likewise. Negative
+//   finite values are kept (the engine handles them as before: a negative margin is CSS's, a negative size is 0).
+// - A measure function's answer that is NaN or negative counts as 0, beyond kMaxLayoutPx (or +inf) as kMaxLayoutPx.
+//   compute()'s available sizes are clamped to 0..kMaxLayoutPx (NaN: 0); a pixel scale that is not finite and > 0 is
+//   none, above kMaxPixelScale it is kMaxPixelScale.
+// - Every size is clamped to 0..kMaxLayoutPx as each node is laid out (so percentages cannot compound past it), and
+//   every value of every LayoutBox is finite and within ±kMaxLayoutPx (sizes 0..kMaxLayoutPx). A sane layout (all
+//   values far below 1e7 px) is not moved by a single bit.
+// - Depth: a node at depth kMaxDepth or deeper (the root is at depth 0) is dropped: it is treated as display: none
+//   (empty box, displayed == false, as its whole subtree), which droppedNodes() counts. It stays in the tree (its id,
+//   parent and sibling links are valid). So every recursive pass (layout, intrinsic sizes, finish) is at most
+//   kMaxDepth levels deep. Measured (fg.ui.layout_robust's stack rows; clang 18, x86-64), the worst shape (a chain of
+//   auto-sized columns, or of absolute/growing items) takes about 1.0 KB of stack per level optimised (-O2) and 2.8 KB
+//   unoptimised (-O0): about 130 KB and 360 KB at kMaxDepth = 128, well inside Windows' default 1 MB main-thread stack
+//   (where a DAW runs a plug-in's GUI) together with the host's own frames. The test asserts < 4 KB a level.
+//   hideSubtree() and clear() do not recurse. A View applies the same limit to its own passes (ui/View.h).
+//
 // Pixel snapping: compute(w, h, scale) rounds every edge's absolute position (x · scale to the nearest integer, then /
 // scale), Yoga's way: edges, not sizes, so neighbours that touch still touch and nothing gaps or overlaps. Without
 // a scale (or scale <= 0) results stay fractional.
@@ -80,6 +103,13 @@ namespace funkgui::ui
 {
     using NodeId = uint32_t;
     inline constexpr NodeId kNoNode = 0xFFFFFFFFu;
+
+    // The deepest level that is laid out is kMaxDepth - 1 (the root is level 0); see "Robustness" above.
+    inline constexpr int kMaxDepth = 128;
+    // No coordinate or size that leaves the engine is beyond ±kMaxLayoutPx logical px.
+    inline constexpr float kMaxLayoutPx = 1.0e7f;
+    // compute()'s pixel scale is at most this.
+    inline constexpr float kMaxPixelScale = 1024.0f;
 
     struct Size
     {
@@ -139,6 +169,12 @@ namespace funkgui::ui
         // Calls to measure functions in the last compute() (for tests and profiling).
         uint32_t measureCalls() const noexcept { return measureCalls_; }
 
+        // Nodes added at depth kMaxDepth or deeper since the last clear() (never laid out; see "Robustness").
+        uint32_t droppedNodes() const noexcept { return dropped_; }
+        // A node's depth (the root's is 0); dropped(n): depth(n) >= kMaxDepth.
+        uint32_t depth(NodeId n) const noexcept { return nodes_[n].depth; }
+        bool dropped(NodeId n) const noexcept { return nodes_[n].dropped; }
+
     private:
         struct Item;
         struct Line;
@@ -163,6 +199,8 @@ namespace funkgui::ui
             LayoutProps  style;
             NodeId       parent = kNoNode, firstChild = kNoNode, lastChild = kNoNode, next = kNoNode;
             uint32_t     childCount = 0;
+            uint32_t     depth = 0;
+            bool         dropped = false;
             MeasureFn    measure = nullptr;
             void*        ctx = nullptr;
             LayoutBox    box;
@@ -200,5 +238,6 @@ namespace funkgui::ui
         std::vector<Line> lines_;
         uint32_t generation_ = 0;
         uint32_t measureCalls_ = 0;
+        uint32_t dropped_ = 0;
     };
 }

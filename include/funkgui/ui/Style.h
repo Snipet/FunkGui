@@ -21,8 +21,10 @@
 // - lerp(a, b, t) interpolates two computed styles for a transition (see its comment).
 //
 // Choices (where CSS has no single answer or this library differs)
-// - display is flex or none. There is no block: every element is a flex container (row by default, as CSS's flex);
-//   stack vertically with flexCol().
+// - display is flex or none. There is no block layout: every element is a flex container. A Style's own default
+//   flex-direction is row (CSS's initial value, and what ui/Layout.h lays out), but a ui::Element in a ui::View is
+//   block-like: a column until something sets display (flex()), then a row unless flexCol() says otherwise (the rule
+//   and its "a block's children do not shrink" corollary are in ui/Element.h).
 // - position is relative (the default, so every element is the containing block of its absolute children, and inset
 //   on a relative element offsets it visually as CSS's) or absolute.
 // - FlexAlign is one enum for align-items, align-self, align-content and justify-content: `start`/`end` are CSS's
@@ -70,7 +72,9 @@ namespace funkgui::ui
     enum class Overflow : uint8_t { visible, hidden, scroll };
     enum class PointerEvents : uint8_t { autoEvents, none };
     enum class Visibility : uint8_t { visible, hidden };
-    enum class WhiteSpace : uint8_t { normal, nowrap };
+    // normal: runs of white space collapse, lines wrap; nowrap: collapse, no wrapping; pre (FIX-UI): runs of spaces
+    // and tabs are kept, lines break only at \n.
+    enum class WhiteSpace : uint8_t { normal, nowrap, pre };
     enum class TextOverflow : uint8_t { clip, ellipsis };
 
     // How two computed styles differ (Style::changes).
@@ -206,158 +210,169 @@ namespace funkgui::ui
         }
     };
 
+    // Internal: declares a fluent member as two ref-qualified overloads, `R& name params &` (whose body follows the
+    // macro) and `R&& name params &&`, which calls the first on *this and returns it as an rvalue. So a chain on a named
+    // object returns an lvalue reference (`row.child(…)` as before), and a chain on a temporary stays a temporary all the
+    // way (`div().p(4).child(…)`): `child(Element)` and `return div()…;` then move the subtree instead of copying it.
+    // `args` forwards `params` (moving by-value parameters).
+#define FUNKGUI_UI_FLUENT(R, name, params, args)                                                                      \
+    R&& name params && { return static_cast<R&&>(this->name args); }                                                  \
+    R& name params &
+
     // The fluent setters, mixed in by CRTP: `struct Element : Styled<Element> { Style& styleRef(); … }`. Each writes
-    // the property, marks it set on the host's Style and returns D&. A length takes a bare number (logical px) or a
-    // Length (ui::pct(50), ui::auto_()). Names follow GPUI/Tailwind: x is horizontal, y vertical; T R B L are sides.
+    // the property, marks it set on the host's Style and returns the host: D& on an lvalue, D&& on an rvalue
+    // (FUNKGUI_UI_FLUENT above: a chain on a temporary moves, never copies). A length takes a bare number (logical px)
+    // or a Length (ui::pct(50), ui::auto_()). Names follow GPUI/Tailwind: x is horizontal, y vertical; T R B L are
+    // sides. Values are stored as given; ui/Layout.h and Style::textStyle() sanitise non-finite and absurd numbers.
     template <class D>
     struct Styled
     {
         static constexpr float kBoldWeight = 0.05f;           // TextStyle's "reads semibold"; what bold() sets
 
         // display, position
-        D& flex()                         { return set(Prop::display, lay().display, Display::flex); }
-        D& hidden()                       { return set(Prop::display, lay().display, Display::none); }
-        D& display(Display v)             { return set(Prop::display, lay().display, v); }
-        D& relative()                     { return set(Prop::position, lay().position, Position::relative); }
-        D& absolute()                     { return set(Prop::position, lay().position, Position::absolute); }
-        D& position(Position v)           { return set(Prop::position, lay().position, v); }
-        D& top(Length v)                  { return set(Prop::insetTop, lay().inset.top, v); }
-        D& right(Length v)                { return set(Prop::insetRight, lay().inset.right, v); }
-        D& bottom(Length v)               { return set(Prop::insetBottom, lay().inset.bottom, v); }
-        D& left(Length v)                 { return set(Prop::insetLeft, lay().inset.left, v); }
-        D& inset(Length v)                { top(v); right(v); bottom(v); return left(v); }
-        D& inset(Length t, Length r, Length b, Length l) { top(t); right(r); bottom(b); return left(l); }
-        D& insetX(Length v)               { left(v); return right(v); }
-        D& insetY(Length v)               { top(v); return bottom(v); }
+        FUNKGUI_UI_FLUENT(D, flex, (), ())                             { return set(Prop::display, lay().display, Display::flex); }
+        FUNKGUI_UI_FLUENT(D, hidden, (), ())                           { return set(Prop::display, lay().display, Display::none); }
+        FUNKGUI_UI_FLUENT(D, display, (Display v), (v))                { return set(Prop::display, lay().display, v); }
+        FUNKGUI_UI_FLUENT(D, relative, (), ())                         { return set(Prop::position, lay().position, Position::relative); }
+        FUNKGUI_UI_FLUENT(D, absolute, (), ())                         { return set(Prop::position, lay().position, Position::absolute); }
+        FUNKGUI_UI_FLUENT(D, position, (Position v), (v))              { return set(Prop::position, lay().position, v); }
+        FUNKGUI_UI_FLUENT(D, top, (Length v), (v))                     { return set(Prop::insetTop, lay().inset.top, v); }
+        FUNKGUI_UI_FLUENT(D, right, (Length v), (v))                   { return set(Prop::insetRight, lay().inset.right, v); }
+        FUNKGUI_UI_FLUENT(D, bottom, (Length v), (v))                  { return set(Prop::insetBottom, lay().inset.bottom, v); }
+        FUNKGUI_UI_FLUENT(D, left, (Length v), (v))                    { return set(Prop::insetLeft, lay().inset.left, v); }
+        FUNKGUI_UI_FLUENT(D, inset, (Length v), (v))                   { top(v); right(v); bottom(v); return left(v); }
+        FUNKGUI_UI_FLUENT(D, inset, (Length t, Length r, Length b, Length l), (t, r, b, l)) { top(t); right(r); bottom(b); return left(l); }
+        FUNKGUI_UI_FLUENT(D, insetX, (Length v), (v))                  { left(v); return right(v); }
+        FUNKGUI_UI_FLUENT(D, insetY, (Length v), (v))                  { top(v); return bottom(v); }
 
         // flex container
-        D& flexDirection(FlexDirection v) { return set(Prop::flexDirection, lay().flexDirection, v); }
-        D& flexRow()                      { return flexDirection(FlexDirection::row); }
-        D& flexCol()                      { return flexDirection(FlexDirection::column); }
-        D& flexRowReverse()               { return flexDirection(FlexDirection::rowReverse); }
-        D& flexColReverse()               { return flexDirection(FlexDirection::columnReverse); }
-        D& flexWrap()                     { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::wrap); }
-        D& flexWrapReverse()              { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::wrapReverse); }
-        D& flexNowrap()                   { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::nowrap); }
-        D& flexWrap(FlexWrap v)           { return set(Prop::flexWrap, lay().flexWrap, v); }
-        D& alignItems(FlexAlign v)        { return set(Prop::alignItems, lay().alignItems, v); }
-        D& itemsStart()                   { return alignItems(FlexAlign::start); }
-        D& itemsCenter()                  { return alignItems(FlexAlign::center); }
-        D& itemsEnd()                     { return alignItems(FlexAlign::end); }
-        D& itemsStretch()                 { return alignItems(FlexAlign::stretch); }
-        D& itemsBaseline()                { return alignItems(FlexAlign::baseline); }
-        D& justifyContent(FlexAlign v)    { return set(Prop::justifyContent, lay().justifyContent, v); }
-        D& justifyStart()                 { return justifyContent(FlexAlign::start); }
-        D& justifyCenter()                { return justifyContent(FlexAlign::center); }
-        D& justifyEnd()                   { return justifyContent(FlexAlign::end); }
-        D& justifyBetween()               { return justifyContent(FlexAlign::spaceBetween); }
-        D& justifyAround()                { return justifyContent(FlexAlign::spaceAround); }
-        D& justifyEvenly()                { return justifyContent(FlexAlign::spaceEvenly); }
-        D& alignContent(FlexAlign v)      { return set(Prop::alignContent, lay().alignContent, v); }
-        D& contentStart()                 { return alignContent(FlexAlign::start); }
-        D& contentCenter()                { return alignContent(FlexAlign::center); }
-        D& contentEnd()                   { return alignContent(FlexAlign::end); }
-        D& contentStretch()               { return alignContent(FlexAlign::stretch); }
-        D& contentBetween()               { return alignContent(FlexAlign::spaceBetween); }
-        D& contentAround()                { return alignContent(FlexAlign::spaceAround); }
-        D& contentEvenly()                { return alignContent(FlexAlign::spaceEvenly); }
-        D& gap(Length v)                  { gapX(v); return gapY(v); }
-        D& gapX(Length v)                 { return set(Prop::columnGap, lay().columnGap, v); }  // between columns
-        D& gapY(Length v)                 { return set(Prop::rowGap, lay().rowGap, v); }        // between rows
+        FUNKGUI_UI_FLUENT(D, flexDirection, (FlexDirection v), (v))    { return set(Prop::flexDirection, lay().flexDirection, v); }
+        FUNKGUI_UI_FLUENT(D, flexRow, (), ())                          { return flexDirection(FlexDirection::row); }
+        FUNKGUI_UI_FLUENT(D, flexCol, (), ())                          { return flexDirection(FlexDirection::column); }
+        FUNKGUI_UI_FLUENT(D, flexRowReverse, (), ())                   { return flexDirection(FlexDirection::rowReverse); }
+        FUNKGUI_UI_FLUENT(D, flexColReverse, (), ())                   { return flexDirection(FlexDirection::columnReverse); }
+        FUNKGUI_UI_FLUENT(D, flexWrap, (), ())                         { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::wrap); }
+        FUNKGUI_UI_FLUENT(D, flexWrapReverse, (), ())                  { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::wrapReverse); }
+        FUNKGUI_UI_FLUENT(D, flexNowrap, (), ())                       { return set(Prop::flexWrap, lay().flexWrap, FlexWrap::nowrap); }
+        FUNKGUI_UI_FLUENT(D, flexWrap, (FlexWrap v), (v))              { return set(Prop::flexWrap, lay().flexWrap, v); }
+        FUNKGUI_UI_FLUENT(D, alignItems, (FlexAlign v), (v))           { return set(Prop::alignItems, lay().alignItems, v); }
+        FUNKGUI_UI_FLUENT(D, itemsStart, (), ())                       { return alignItems(FlexAlign::start); }
+        FUNKGUI_UI_FLUENT(D, itemsCenter, (), ())                      { return alignItems(FlexAlign::center); }
+        FUNKGUI_UI_FLUENT(D, itemsEnd, (), ())                         { return alignItems(FlexAlign::end); }
+        FUNKGUI_UI_FLUENT(D, itemsStretch, (), ())                     { return alignItems(FlexAlign::stretch); }
+        FUNKGUI_UI_FLUENT(D, itemsBaseline, (), ())                    { return alignItems(FlexAlign::baseline); }
+        FUNKGUI_UI_FLUENT(D, justifyContent, (FlexAlign v), (v))       { return set(Prop::justifyContent, lay().justifyContent, v); }
+        FUNKGUI_UI_FLUENT(D, justifyStart, (), ())                     { return justifyContent(FlexAlign::start); }
+        FUNKGUI_UI_FLUENT(D, justifyCenter, (), ())                    { return justifyContent(FlexAlign::center); }
+        FUNKGUI_UI_FLUENT(D, justifyEnd, (), ())                       { return justifyContent(FlexAlign::end); }
+        FUNKGUI_UI_FLUENT(D, justifyBetween, (), ())                   { return justifyContent(FlexAlign::spaceBetween); }
+        FUNKGUI_UI_FLUENT(D, justifyAround, (), ())                    { return justifyContent(FlexAlign::spaceAround); }
+        FUNKGUI_UI_FLUENT(D, justifyEvenly, (), ())                    { return justifyContent(FlexAlign::spaceEvenly); }
+        FUNKGUI_UI_FLUENT(D, alignContent, (FlexAlign v), (v))         { return set(Prop::alignContent, lay().alignContent, v); }
+        FUNKGUI_UI_FLUENT(D, contentStart, (), ())                     { return alignContent(FlexAlign::start); }
+        FUNKGUI_UI_FLUENT(D, contentCenter, (), ())                    { return alignContent(FlexAlign::center); }
+        FUNKGUI_UI_FLUENT(D, contentEnd, (), ())                       { return alignContent(FlexAlign::end); }
+        FUNKGUI_UI_FLUENT(D, contentStretch, (), ())                   { return alignContent(FlexAlign::stretch); }
+        FUNKGUI_UI_FLUENT(D, contentBetween, (), ())                   { return alignContent(FlexAlign::spaceBetween); }
+        FUNKGUI_UI_FLUENT(D, contentAround, (), ())                    { return alignContent(FlexAlign::spaceAround); }
+        FUNKGUI_UI_FLUENT(D, contentEvenly, (), ())                    { return alignContent(FlexAlign::spaceEvenly); }
+        FUNKGUI_UI_FLUENT(D, gap, (Length v), (v))                     { gapX(v); return gapY(v); }
+        FUNKGUI_UI_FLUENT(D, gapX, (Length v), (v))                    { return set(Prop::columnGap, lay().columnGap, v); }  // between columns
+        FUNKGUI_UI_FLUENT(D, gapY, (Length v), (v))                    { return set(Prop::rowGap, lay().rowGap, v); }        // between rows
 
         // flex item
-        D& alignSelf(FlexAlign v)         { return set(Prop::alignSelf, lay().alignSelf, v); }
-        D& selfAuto()                     { return alignSelf(FlexAlign::autoAlign); }
-        D& selfStart()                    { return alignSelf(FlexAlign::start); }
-        D& selfCenter()                   { return alignSelf(FlexAlign::center); }
-        D& selfEnd()                      { return alignSelf(FlexAlign::end); }
-        D& selfStretch()                  { return alignSelf(FlexAlign::stretch); }
-        D& selfBaseline()                 { return alignSelf(FlexAlign::baseline); }
-        D& grow(float v = 1.0f)           { return set(Prop::flexGrow, lay().flexGrow, v); }
-        D& grow0()                        { return grow(0.0f); }
-        D& shrink(float v = 1.0f)         { return set(Prop::flexShrink, lay().flexShrink, v); }
-        D& shrink0()                      { return shrink(0.0f); }
-        D& basis(Length v)                { return set(Prop::flexBasis, lay().flexBasis, v); }
-        D& flex(float g, float s, Length b) { grow(g); shrink(s); return basis(b); }   // CSS's flex shorthand
-        D& flex1()                        { return flex(1.0f, 1.0f, pct(0.0f)); }       // flex: 1 1 0%
-        D& flexAuto()                     { return flex(1.0f, 1.0f, auto_()); }         // flex: 1 1 auto
-        D& flexInitial()                  { return flex(0.0f, 1.0f, auto_()); }         // flex: 0 1 auto
-        D& flexNone()                     { return flex(0.0f, 0.0f, auto_()); }         // flex: none
+        FUNKGUI_UI_FLUENT(D, alignSelf, (FlexAlign v), (v))            { return set(Prop::alignSelf, lay().alignSelf, v); }
+        FUNKGUI_UI_FLUENT(D, selfAuto, (), ())                         { return alignSelf(FlexAlign::autoAlign); }
+        FUNKGUI_UI_FLUENT(D, selfStart, (), ())                        { return alignSelf(FlexAlign::start); }
+        FUNKGUI_UI_FLUENT(D, selfCenter, (), ())                       { return alignSelf(FlexAlign::center); }
+        FUNKGUI_UI_FLUENT(D, selfEnd, (), ())                          { return alignSelf(FlexAlign::end); }
+        FUNKGUI_UI_FLUENT(D, selfStretch, (), ())                      { return alignSelf(FlexAlign::stretch); }
+        FUNKGUI_UI_FLUENT(D, selfBaseline, (), ())                     { return alignSelf(FlexAlign::baseline); }
+        FUNKGUI_UI_FLUENT(D, grow, (float v = 1.0f), (v))              { return set(Prop::flexGrow, lay().flexGrow, v); }
+        FUNKGUI_UI_FLUENT(D, grow0, (), ())                            { return grow(0.0f); }
+        FUNKGUI_UI_FLUENT(D, shrink, (float v = 1.0f), (v))            { return set(Prop::flexShrink, lay().flexShrink, v); }
+        FUNKGUI_UI_FLUENT(D, shrink0, (), ())                          { return shrink(0.0f); }
+        FUNKGUI_UI_FLUENT(D, basis, (Length v), (v))                   { return set(Prop::flexBasis, lay().flexBasis, v); }
+        FUNKGUI_UI_FLUENT(D, flex, (float g, float s, Length b), (g, s, b)) { grow(g); shrink(s); return basis(b); }   // CSS's flex shorthand
+        FUNKGUI_UI_FLUENT(D, flex1, (), ())                            { return flex(1.0f, 1.0f, pct(0.0f)); }       // flex: 1 1 0%
+        FUNKGUI_UI_FLUENT(D, flexAuto, (), ())                         { return flex(1.0f, 1.0f, auto_()); }         // flex: 1 1 auto
+        FUNKGUI_UI_FLUENT(D, flexInitial, (), ())                      { return flex(0.0f, 1.0f, auto_()); }         // flex: 0 1 auto
+        FUNKGUI_UI_FLUENT(D, flexNone, (), ())                         { return flex(0.0f, 0.0f, auto_()); }         // flex: none
 
         // sizes
-        D& w(Length v)                    { return set(Prop::width, lay().width, v); }
-        D& h(Length v)                    { return set(Prop::height, lay().height, v); }
-        D& size(Length v)                 { w(v); return h(v); }
-        D& size(Length wv, Length hv)     { w(wv); return h(hv); }
-        D& minW(Length v)                 { return set(Prop::minWidth, lay().minWidth, v); }
-        D& minH(Length v)                 { return set(Prop::minHeight, lay().minHeight, v); }
-        D& maxW(Length v)                 { return set(Prop::maxWidth, lay().maxWidth, v); }
-        D& maxH(Length v)                 { return set(Prop::maxHeight, lay().maxHeight, v); }
-        D& wFull()                        { return w(pct(100.0f)); }
-        D& hFull()                        { return h(pct(100.0f)); }
-        D& sizeFull()                     { wFull(); return hFull(); }
-        D& aspect(float widthOverHeight)  { return set(Prop::aspectRatio, lay().aspectRatio, widthOverHeight); }
+        FUNKGUI_UI_FLUENT(D, w, (Length v), (v))                       { return set(Prop::width, lay().width, v); }
+        FUNKGUI_UI_FLUENT(D, h, (Length v), (v))                       { return set(Prop::height, lay().height, v); }
+        FUNKGUI_UI_FLUENT(D, size, (Length v), (v))                    { w(v); return h(v); }
+        FUNKGUI_UI_FLUENT(D, size, (Length wv, Length hv), (wv, hv))   { w(wv); return h(hv); }
+        FUNKGUI_UI_FLUENT(D, minW, (Length v), (v))                    { return set(Prop::minWidth, lay().minWidth, v); }
+        FUNKGUI_UI_FLUENT(D, minH, (Length v), (v))                    { return set(Prop::minHeight, lay().minHeight, v); }
+        FUNKGUI_UI_FLUENT(D, maxW, (Length v), (v))                    { return set(Prop::maxWidth, lay().maxWidth, v); }
+        FUNKGUI_UI_FLUENT(D, maxH, (Length v), (v))                    { return set(Prop::maxHeight, lay().maxHeight, v); }
+        FUNKGUI_UI_FLUENT(D, wFull, (), ())                            { return w(pct(100.0f)); }
+        FUNKGUI_UI_FLUENT(D, hFull, (), ())                            { return h(pct(100.0f)); }
+        FUNKGUI_UI_FLUENT(D, sizeFull, (), ())                         { wFull(); return hFull(); }
+        FUNKGUI_UI_FLUENT(D, aspect, (float widthOverHeight), (widthOverHeight)) { return set(Prop::aspectRatio, lay().aspectRatio, widthOverHeight); }
 
         // padding, margin (auto margins absorb free space)
-        D& pt(Length v)                   { return set(Prop::paddingTop, lay().padding.top, v); }
-        D& pr(Length v)                   { return set(Prop::paddingRight, lay().padding.right, v); }
-        D& pb(Length v)                   { return set(Prop::paddingBottom, lay().padding.bottom, v); }
-        D& pl(Length v)                   { return set(Prop::paddingLeft, lay().padding.left, v); }
-        D& px(Length v)                   { pl(v); return pr(v); }
-        D& py(Length v)                   { pt(v); return pb(v); }
-        D& p(Length v)                    { px(v); return py(v); }
-        D& mt(Length v)                   { return set(Prop::marginTop, lay().margin.top, v); }
-        D& mr(Length v)                   { return set(Prop::marginRight, lay().margin.right, v); }
-        D& mb(Length v)                   { return set(Prop::marginBottom, lay().margin.bottom, v); }
-        D& ml(Length v)                   { return set(Prop::marginLeft, lay().margin.left, v); }
-        D& mx(Length v)                   { ml(v); return mr(v); }
-        D& my(Length v)                   { mt(v); return mb(v); }
-        D& m(Length v)                    { mx(v); return my(v); }
-        D& mxAuto()                       { return mx(auto_()); }
-        D& myAuto()                       { return my(auto_()); }
-        D& mAuto()                        { return m(auto_()); }
-        D& mtAuto()                       { return mt(auto_()); }
-        D& mrAuto()                       { return mr(auto_()); }
-        D& mbAuto()                       { return mb(auto_()); }
-        D& mlAuto()                       { return ml(auto_()); }
+        FUNKGUI_UI_FLUENT(D, pt, (Length v), (v))                      { return set(Prop::paddingTop, lay().padding.top, v); }
+        FUNKGUI_UI_FLUENT(D, pr, (Length v), (v))                      { return set(Prop::paddingRight, lay().padding.right, v); }
+        FUNKGUI_UI_FLUENT(D, pb, (Length v), (v))                      { return set(Prop::paddingBottom, lay().padding.bottom, v); }
+        FUNKGUI_UI_FLUENT(D, pl, (Length v), (v))                      { return set(Prop::paddingLeft, lay().padding.left, v); }
+        FUNKGUI_UI_FLUENT(D, px, (Length v), (v))                      { pl(v); return pr(v); }
+        FUNKGUI_UI_FLUENT(D, py, (Length v), (v))                      { pt(v); return pb(v); }
+        FUNKGUI_UI_FLUENT(D, p, (Length v), (v))                       { px(v); return py(v); }
+        FUNKGUI_UI_FLUENT(D, mt, (Length v), (v))                      { return set(Prop::marginTop, lay().margin.top, v); }
+        FUNKGUI_UI_FLUENT(D, mr, (Length v), (v))                      { return set(Prop::marginRight, lay().margin.right, v); }
+        FUNKGUI_UI_FLUENT(D, mb, (Length v), (v))                      { return set(Prop::marginBottom, lay().margin.bottom, v); }
+        FUNKGUI_UI_FLUENT(D, ml, (Length v), (v))                      { return set(Prop::marginLeft, lay().margin.left, v); }
+        FUNKGUI_UI_FLUENT(D, mx, (Length v), (v))                      { ml(v); return mr(v); }
+        FUNKGUI_UI_FLUENT(D, my, (Length v), (v))                      { mt(v); return mb(v); }
+        FUNKGUI_UI_FLUENT(D, m, (Length v), (v))                       { mx(v); return my(v); }
+        FUNKGUI_UI_FLUENT(D, mxAuto, (), ())                           { return mx(auto_()); }
+        FUNKGUI_UI_FLUENT(D, myAuto, (), ())                           { return my(auto_()); }
+        FUNKGUI_UI_FLUENT(D, mAuto, (), ())                            { return m(auto_()); }
+        FUNKGUI_UI_FLUENT(D, mtAuto, (), ())                           { return mt(auto_()); }
+        FUNKGUI_UI_FLUENT(D, mrAuto, (), ())                           { return mr(auto_()); }
+        FUNKGUI_UI_FLUENT(D, mbAuto, (), ())                           { return mb(auto_()); }
+        FUNKGUI_UI_FLUENT(D, mlAuto, (), ())                           { return ml(auto_()); }
 
         // border (widths are layout; colours paint)
-        D& borderT(float wv)              { return set(Prop::borderTopWidth, lay().border.top, wv); }
-        D& borderR(float wv)              { return set(Prop::borderRightWidth, lay().border.right, wv); }
-        D& borderB(float wv)              { return set(Prop::borderBottomWidth, lay().border.bottom, wv); }
-        D& borderL(float wv)              { return set(Prop::borderLeftWidth, lay().border.left, wv); }
-        D& borderX(float wv)              { borderL(wv); return borderR(wv); }
-        D& borderY(float wv)              { borderT(wv); return borderB(wv); }
-        D& border(float wv)               { borderX(wv); return borderY(wv); }
-        D& borderColorT(Col c)            { return set(Prop::borderTopColor, vis().borderColor.top, c); }
-        D& borderColorR(Col c)            { return set(Prop::borderRightColor, vis().borderColor.right, c); }
-        D& borderColorB(Col c)            { return set(Prop::borderBottomColor, vis().borderColor.bottom, c); }
-        D& borderColorL(Col c)            { return set(Prop::borderLeftColor, vis().borderColor.left, c); }
-        D& borderColor(Col c)             { borderColorT(c); borderColorR(c); borderColorB(c); return borderColorL(c); }
-        D& border(float wv, Col c)        { border(wv); return borderColor(c); }
-        D& borderT(float wv, Col c)       { borderT(wv); return borderColorT(c); }
-        D& borderR(float wv, Col c)       { borderR(wv); return borderColorR(c); }
-        D& borderB(float wv, Col c)       { borderB(wv); return borderColorB(c); }
-        D& borderL(float wv, Col c)       { borderL(wv); return borderColorL(c); }
+        FUNKGUI_UI_FLUENT(D, borderT, (float wv), (wv))                { return set(Prop::borderTopWidth, lay().border.top, wv); }
+        FUNKGUI_UI_FLUENT(D, borderR, (float wv), (wv))                { return set(Prop::borderRightWidth, lay().border.right, wv); }
+        FUNKGUI_UI_FLUENT(D, borderB, (float wv), (wv))                { return set(Prop::borderBottomWidth, lay().border.bottom, wv); }
+        FUNKGUI_UI_FLUENT(D, borderL, (float wv), (wv))                { return set(Prop::borderLeftWidth, lay().border.left, wv); }
+        FUNKGUI_UI_FLUENT(D, borderX, (float wv), (wv))                { borderL(wv); return borderR(wv); }
+        FUNKGUI_UI_FLUENT(D, borderY, (float wv), (wv))                { borderT(wv); return borderB(wv); }
+        FUNKGUI_UI_FLUENT(D, border, (float wv), (wv))                 { borderX(wv); return borderY(wv); }
+        FUNKGUI_UI_FLUENT(D, borderColorT, (Col c), (c))               { return set(Prop::borderTopColor, vis().borderColor.top, c); }
+        FUNKGUI_UI_FLUENT(D, borderColorR, (Col c), (c))               { return set(Prop::borderRightColor, vis().borderColor.right, c); }
+        FUNKGUI_UI_FLUENT(D, borderColorB, (Col c), (c))               { return set(Prop::borderBottomColor, vis().borderColor.bottom, c); }
+        FUNKGUI_UI_FLUENT(D, borderColorL, (Col c), (c))               { return set(Prop::borderLeftColor, vis().borderColor.left, c); }
+        FUNKGUI_UI_FLUENT(D, borderColor, (Col c), (c))                { borderColorT(c); borderColorR(c); borderColorB(c); return borderColorL(c); }
+        FUNKGUI_UI_FLUENT(D, border, (float wv, Col c), (wv, c))       { border(wv); return borderColor(c); }
+        FUNKGUI_UI_FLUENT(D, borderT, (float wv, Col c), (wv, c))      { borderT(wv); return borderColorT(c); }
+        FUNKGUI_UI_FLUENT(D, borderR, (float wv, Col c), (wv, c))      { borderR(wv); return borderColorR(c); }
+        FUNKGUI_UI_FLUENT(D, borderB, (float wv, Col c), (wv, c))      { borderB(wv); return borderColorB(c); }
+        FUNKGUI_UI_FLUENT(D, borderL, (float wv, Col c), (wv, c))      { borderL(wv); return borderColorL(c); }
 
         // corner radii, px
-        D& roundedTL(float r)             { return set(Prop::borderTopLeftRadius, vis().borderRadius.topLeft, r); }
-        D& roundedTR(float r)             { return set(Prop::borderTopRightRadius, vis().borderRadius.topRight, r); }
-        D& roundedBR(float r)             { return set(Prop::borderBottomRightRadius, vis().borderRadius.bottomRight, r); }
-        D& roundedBL(float r)             { return set(Prop::borderBottomLeftRadius, vis().borderRadius.bottomLeft, r); }
-        D& rounded(float tl, float tr, float br, float bl) { roundedTL(tl); roundedTR(tr); roundedBR(br); return roundedBL(bl); }
-        D& rounded(float r)               { return rounded(r, r, r, r); }
-        D& roundedT(float r)              { roundedTL(r); return roundedTR(r); }
-        D& roundedB(float r)              { roundedBL(r); return roundedBR(r); }
-        D& roundedL(float r)              { roundedTL(r); return roundedBL(r); }
-        D& roundedR(float r)              { roundedTR(r); return roundedBR(r); }
-        D& roundedFull()                  { return rounded(9999.0f); }
+        FUNKGUI_UI_FLUENT(D, roundedTL, (float r), (r))                { return set(Prop::borderTopLeftRadius, vis().borderRadius.topLeft, r); }
+        FUNKGUI_UI_FLUENT(D, roundedTR, (float r), (r))                { return set(Prop::borderTopRightRadius, vis().borderRadius.topRight, r); }
+        FUNKGUI_UI_FLUENT(D, roundedBR, (float r), (r))                { return set(Prop::borderBottomRightRadius, vis().borderRadius.bottomRight, r); }
+        FUNKGUI_UI_FLUENT(D, roundedBL, (float r), (r))                { return set(Prop::borderBottomLeftRadius, vis().borderRadius.bottomLeft, r); }
+        FUNKGUI_UI_FLUENT(D, rounded, (float tl, float tr, float br, float bl), (tl, tr, br, bl)) { roundedTL(tl); roundedTR(tr); roundedBR(br); return roundedBL(bl); }
+        FUNKGUI_UI_FLUENT(D, rounded, (float r), (r))                  { return rounded(r, r, r, r); }
+        FUNKGUI_UI_FLUENT(D, roundedT, (float r), (r))                 { roundedTL(r); return roundedTR(r); }
+        FUNKGUI_UI_FLUENT(D, roundedB, (float r), (r))                 { roundedBL(r); return roundedBR(r); }
+        FUNKGUI_UI_FLUENT(D, roundedL, (float r), (r))                 { roundedTL(r); return roundedBL(r); }
+        FUNKGUI_UI_FLUENT(D, roundedR, (float r), (r))                 { roundedTR(r); return roundedBR(r); }
+        FUNKGUI_UI_FLUENT(D, roundedFull, (), ())                      { return rounded(9999.0f); }
 
         // paint
-        D& bg(Col c)                      { return set(Prop::background, vis().background, c); }
-        D& bg(const Gradient& g)          { return set(Prop::backgroundGradient, vis().backgroundGradient, g); }
-        D& opacity(float v)               { return set(Prop::opacity, vis().opacity, v); }
-        D& shadow(const BoxShadow& s)
+        FUNKGUI_UI_FLUENT(D, bg, (Col c), (c))                         { return set(Prop::background, vis().background, c); }
+        FUNKGUI_UI_FLUENT(D, bg, (const Gradient& g), (g))             { return set(Prop::backgroundGradient, vis().backgroundGradient, g); }
+        FUNKGUI_UI_FLUENT(D, opacity, (float v), (v))                  { return set(Prop::opacity, vis().opacity, v); }
+        FUNKGUI_UI_FLUENT(D, shadow, (const BoxShadow& s), (s))
         {
             auto& v = vis();
             v.shadows[0] = s;
@@ -365,9 +380,10 @@ namespace funkgui::ui
             st().mark(Prop::boxShadow);
             return self();
         }
-        D& shadow(float x, float y, float blur, Col c)              { return shadow(BoxShadow{ x, y, blur, 0.0f, c }); }
-        D& shadow(float x, float y, float blur, float spread, Col c) { return shadow(BoxShadow{ x, y, blur, spread, c }); }
-        D& addShadow(const BoxShadow& s)                           // appends; beyond kMaxShadows it is dropped
+        FUNKGUI_UI_FLUENT(D, shadow, (float x, float y, float blur, Col c), (x, y, blur, c)) { return shadow(BoxShadow{ x, y, blur, 0.0f, c }); }
+        FUNKGUI_UI_FLUENT(D, shadow, (float x, float y, float blur, float spread, Col c), (x, y, blur, spread, c)) { return shadow(BoxShadow{ x, y, blur, spread, c }); }
+        // appends; beyond kMaxShadows it is dropped
+        FUNKGUI_UI_FLUENT(D, addShadow, (const BoxShadow& s), (s))
         {
             auto& v = vis();
             if (v.shadowCount < VisualProps::kMaxShadows)
@@ -375,64 +391,64 @@ namespace funkgui::ui
             st().mark(Prop::boxShadow);
             return self();
         }
-        D& shadowNone()                   { vis().shadowCount = 0; st().mark(Prop::boxShadow); return self(); }
-        D& z(int32_t v)                   { return set(Prop::zIndex, vis().zIndex, v); }
-        D& overflowX(Overflow v)          { return set(Prop::overflowX, lay().overflowX, v); }
-        D& overflowY(Overflow v)          { return set(Prop::overflowY, lay().overflowY, v); }
-        D& overflow(Overflow v)           { overflowX(v); return overflowY(v); }
-        D& overflowVisible()              { return overflow(Overflow::visible); }
-        D& overflowHidden()               { return overflow(Overflow::hidden); }
-        D& overflowScroll()               { return overflow(Overflow::scroll); }
-        D& overflowXHidden()              { return overflowX(Overflow::hidden); }
-        D& overflowXScroll()              { return overflowX(Overflow::scroll); }
-        D& overflowYHidden()              { return overflowY(Overflow::hidden); }
-        D& overflowYScroll()              { return overflowY(Overflow::scroll); }
-        D& visibility(Visibility v)       { return set(Prop::visibility, vis().visibility, v); }
-        D& invisible()                    { return visibility(Visibility::hidden); }
-        D& visible()                      { return visibility(Visibility::visible); }
-        D& cursor(Cursor c)               { return set(Prop::cursor, vis().cursor, c); }
-        D& pointerEvents(PointerEvents v) { return set(Prop::pointerEvents, vis().pointerEvents, v); }
-        D& pointerEventsNone()            { return pointerEvents(PointerEvents::none); }
-        D& pointerEventsAuto()            { return pointerEvents(PointerEvents::autoEvents); }
-        D& outlineWidth(float wv)         { return set(Prop::outlineWidth, vis().outlineWidth, wv); }
-        D& outlineOffset(float v)         { return set(Prop::outlineOffset, vis().outlineOffset, v); }
-        D& outlineColor(Col c)            { return set(Prop::outlineColor, vis().outlineColor, c); }
-        D& outline(float wv, Col c)       { outlineWidth(wv); return outlineColor(c); }
-        D& outline(float wv, Col c, float offset) { outline(wv, c); return outlineOffset(offset); }
-        D& outlineNone()                  { return outlineWidth(0.0f); }
-        D& translateX(float v)            { return set(Prop::translateX, vis().translateX, v); }
-        D& translateY(float v)            { return set(Prop::translateY, vis().translateY, v); }
-        D& translate(float x, float y)    { translateX(x); return translateY(y); }
+        FUNKGUI_UI_FLUENT(D, shadowNone, (), ())                       { vis().shadowCount = 0; st().mark(Prop::boxShadow); return self(); }
+        FUNKGUI_UI_FLUENT(D, z, (int32_t v), (v))                      { return set(Prop::zIndex, vis().zIndex, v); }
+        FUNKGUI_UI_FLUENT(D, overflowX, (Overflow v), (v))             { return set(Prop::overflowX, lay().overflowX, v); }
+        FUNKGUI_UI_FLUENT(D, overflowY, (Overflow v), (v))             { return set(Prop::overflowY, lay().overflowY, v); }
+        FUNKGUI_UI_FLUENT(D, overflow, (Overflow v), (v))              { overflowX(v); return overflowY(v); }
+        FUNKGUI_UI_FLUENT(D, overflowVisible, (), ())                  { return overflow(Overflow::visible); }
+        FUNKGUI_UI_FLUENT(D, overflowHidden, (), ())                   { return overflow(Overflow::hidden); }
+        FUNKGUI_UI_FLUENT(D, overflowScroll, (), ())                   { return overflow(Overflow::scroll); }
+        FUNKGUI_UI_FLUENT(D, overflowXHidden, (), ())                  { return overflowX(Overflow::hidden); }
+        FUNKGUI_UI_FLUENT(D, overflowXScroll, (), ())                  { return overflowX(Overflow::scroll); }
+        FUNKGUI_UI_FLUENT(D, overflowYHidden, (), ())                  { return overflowY(Overflow::hidden); }
+        FUNKGUI_UI_FLUENT(D, overflowYScroll, (), ())                  { return overflowY(Overflow::scroll); }
+        FUNKGUI_UI_FLUENT(D, visibility, (Visibility v), (v))          { return set(Prop::visibility, vis().visibility, v); }
+        FUNKGUI_UI_FLUENT(D, invisible, (), ())                        { return visibility(Visibility::hidden); }
+        FUNKGUI_UI_FLUENT(D, visible, (), ())                          { return visibility(Visibility::visible); }
+        FUNKGUI_UI_FLUENT(D, cursor, (Cursor c), (c))                  { return set(Prop::cursor, vis().cursor, c); }
+        FUNKGUI_UI_FLUENT(D, pointerEvents, (PointerEvents v), (v))    { return set(Prop::pointerEvents, vis().pointerEvents, v); }
+        FUNKGUI_UI_FLUENT(D, pointerEventsNone, (), ())                { return pointerEvents(PointerEvents::none); }
+        FUNKGUI_UI_FLUENT(D, pointerEventsAuto, (), ())                { return pointerEvents(PointerEvents::autoEvents); }
+        FUNKGUI_UI_FLUENT(D, outlineWidth, (float wv), (wv))           { return set(Prop::outlineWidth, vis().outlineWidth, wv); }
+        FUNKGUI_UI_FLUENT(D, outlineOffset, (float v), (v))            { return set(Prop::outlineOffset, vis().outlineOffset, v); }
+        FUNKGUI_UI_FLUENT(D, outlineColor, (Col c), (c))               { return set(Prop::outlineColor, vis().outlineColor, c); }
+        FUNKGUI_UI_FLUENT(D, outline, (float wv, Col c), (wv, c))      { outlineWidth(wv); return outlineColor(c); }
+        FUNKGUI_UI_FLUENT(D, outline, (float wv, Col c, float offset), (wv, c, offset)) { outline(wv, c); return outlineOffset(offset); }
+        FUNKGUI_UI_FLUENT(D, outlineNone, (), ())                      { return outlineWidth(0.0f); }
+        FUNKGUI_UI_FLUENT(D, translateX, (float v), (v))               { return set(Prop::translateX, vis().translateX, v); }
+        FUNKGUI_UI_FLUENT(D, translateY, (float v), (v))               { return set(Prop::translateY, vis().translateY, v); }
+        FUNKGUI_UI_FLUENT(D, translate, (float x, float y), (x, y))    { translateX(x); return translateY(y); }
 
         // transitions (ui/Transition.h): paint changes of this element animate over `seconds` after `delay`
-        D& transition(float seconds, Easing e = Easing::ease, float delay = 0.0f)
+        FUNKGUI_UI_FLUENT(D, transition, (float seconds, Easing e = Easing::ease, float delay = 0.0f), (seconds, e, delay))
         {
             return set(Prop::transition, st().motion, TransitionSpec{ seconds, delay, e });
         }
-        D& transitionNone()               { return set(Prop::transition, st().motion, TransitionSpec{}); }
+        FUNKGUI_UI_FLUENT(D, transitionNone, (), ())                   { return set(Prop::transition, st().motion, TransitionSpec{}); }
 
         // text (inherited, but textOverflow)
-        D& textColor(Col c)               { return set(Prop::color, txt().color, c); }
-        D& textSize(float v)              { return set(Prop::fontSize, txt().fontSize, v); }
-        D& fontWeight(float v)            { return set(Prop::fontWeight, txt().fontWeight, v); }
-        D& bold()                         { return fontWeight(kBoldWeight); }
-        D& fontNormal()                   { return fontWeight(0.0f); }
-        D& font(uint16_t id)              { return set(Prop::fontId, txt().fontId, id); }
-        D& tracking(float v)              { return set(Prop::letterSpacing, txt().letterSpacing, v); }
-        D& lineHeight(float multiplier)   { return set(Prop::lineHeight, txt().lineHeight, pct(multiplier * 100.0f)); }
-        D& lineHeightPx(float v)          { return set(Prop::lineHeight, txt().lineHeight, ui::px(v)); }
-        D& lineHeightNormal()             { return set(Prop::lineHeight, txt().lineHeight, auto_()); }
-        D& textAlign(Align a)             { return set(Prop::textAlign, txt().textAlign, a); }
-        D& textLeft()                     { return textAlign(Align::left); }
-        D& textCenter()                   { return textAlign(Align::centre); }
-        D& textRight()                    { return textAlign(Align::right); }
-        D& whiteSpace(WhiteSpace v)       { return set(Prop::whiteSpace, txt().whiteSpace, v); }
-        D& nowrap()                       { return whiteSpace(WhiteSpace::nowrap); }
-        D& whitespaceNormal()             { return whiteSpace(WhiteSpace::normal); }
-        D& textOverflow(TextOverflow v)   { return set(Prop::textOverflow, txt().textOverflow, v); }
-        D& ellipsis()                     { return textOverflow(TextOverflow::ellipsis); }
-        D& textClip()                     { return textOverflow(TextOverflow::clip); }
-        D& tabular(bool on = true)        { return set(Prop::tabularNums, txt().tabularNums, on); }
+        FUNKGUI_UI_FLUENT(D, textColor, (Col c), (c))                  { return set(Prop::color, txt().color, c); }
+        FUNKGUI_UI_FLUENT(D, textSize, (float v), (v))                 { return set(Prop::fontSize, txt().fontSize, v); }
+        FUNKGUI_UI_FLUENT(D, fontWeight, (float v), (v))               { return set(Prop::fontWeight, txt().fontWeight, v); }
+        FUNKGUI_UI_FLUENT(D, bold, (), ())                             { return fontWeight(kBoldWeight); }
+        FUNKGUI_UI_FLUENT(D, fontNormal, (), ())                       { return fontWeight(0.0f); }
+        FUNKGUI_UI_FLUENT(D, font, (uint16_t id), (id))                { return set(Prop::fontId, txt().fontId, id); }
+        FUNKGUI_UI_FLUENT(D, tracking, (float v), (v))                 { return set(Prop::letterSpacing, txt().letterSpacing, v); }
+        FUNKGUI_UI_FLUENT(D, lineHeight, (float multiplier), (multiplier)) { return set(Prop::lineHeight, txt().lineHeight, pct(multiplier * 100.0f)); }
+        FUNKGUI_UI_FLUENT(D, lineHeightPx, (float v), (v))             { return set(Prop::lineHeight, txt().lineHeight, ui::px(v)); }
+        FUNKGUI_UI_FLUENT(D, lineHeightNormal, (), ())                 { return set(Prop::lineHeight, txt().lineHeight, auto_()); }
+        FUNKGUI_UI_FLUENT(D, textAlign, (Align a), (a))                { return set(Prop::textAlign, txt().textAlign, a); }
+        FUNKGUI_UI_FLUENT(D, textLeft, (), ())                         { return textAlign(Align::left); }
+        FUNKGUI_UI_FLUENT(D, textCenter, (), ())                       { return textAlign(Align::centre); }
+        FUNKGUI_UI_FLUENT(D, textRight, (), ())                        { return textAlign(Align::right); }
+        FUNKGUI_UI_FLUENT(D, whiteSpace, (WhiteSpace v), (v))          { return set(Prop::whiteSpace, txt().whiteSpace, v); }
+        FUNKGUI_UI_FLUENT(D, nowrap, (), ())                           { return whiteSpace(WhiteSpace::nowrap); }
+        FUNKGUI_UI_FLUENT(D, whitespaceNormal, (), ())                 { return whiteSpace(WhiteSpace::normal); }
+        FUNKGUI_UI_FLUENT(D, textOverflow, (TextOverflow v), (v))      { return set(Prop::textOverflow, txt().textOverflow, v); }
+        FUNKGUI_UI_FLUENT(D, ellipsis, (), ())                         { return textOverflow(TextOverflow::ellipsis); }
+        FUNKGUI_UI_FLUENT(D, textClip, (), ())                         { return textOverflow(TextOverflow::clip); }
+        FUNKGUI_UI_FLUENT(D, tabular, (bool on = true), (on))          { return set(Prop::tabularNums, txt().tabularNums, on); }
 
     private:
         D& self() { return static_cast<D&>(*this); }
@@ -490,10 +506,20 @@ namespace funkgui::ui
         //   fontSize * fontSize / text::metrics({fontSize, …, font}).em (about 1.21 × fontSize for Inter). A face that
         //   is not loaded keeps px = fontSize.
         // Every measurement and every paint of the UI layer goes through this, so they agree.
+        // Always finite and sane, whatever was set: a non-finite or non-positive fontSize is the default 13, others are
+        // clamped to kMinFontSize..kMaxFontSize (before the em conversion; the TextStyle's px is clamped the same way
+        // after it); a non-finite letterSpacing or fontWeight is 0, and they are clamped to ±kMaxFontSize and ±1.
         TextStyle textStyle() const noexcept;
 
         // The line height in px; `normalPx` stands for auto ("normal": the font's own, which only the text layer knows).
-        float usedLineHeight(float normalPx) const noexcept { return text.lineHeight.resolve(text.fontSize, normalPx); }
+        // A percentage is of the sanitised fontSize (above). Always finite, in 0..kMaxLineHeight: a result that is not
+        // finite is `normalPx` (0 if that is not finite either); a negative one is 0.
+        float usedLineHeight(float normalPx) const noexcept;
+
+        static constexpr float kDefaultFontSize = 13.0f;
+        static constexpr float kMinFontSize = 1.0f;
+        static constexpr float kMaxFontSize = 2048.0f;
+        static constexpr float kMaxLineHeight = 8192.0f;
     };
 
     // A computed style between a (t = 0) and b (t = 1), t clamped to 0..1, for transitions:

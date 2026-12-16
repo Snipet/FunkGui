@@ -5,6 +5,11 @@
 #include <funkgui/media/Picture.h>
 #include <funkgui/ui/Element.h>
 
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace funkgui::ui
 {
     namespace detail
@@ -12,15 +17,64 @@ namespace funkgui::ui
         namespace
         {
             // The pool: a per-thread free list, made on first use and never destroyed (a thread_local pointer has no
-            // destructor to run at an awkward time). At most kMaxPooled entries are kept.
-            constexpr size_t kMaxPooled = 1u << 16;
+            // destructor to run at an awkward time). Bounded by kMaxPooled entries and kMaxPoolBytes (ElementData.h).
             thread_local std::vector<ElementData*>* tPool = nullptr;
+            thread_local size_t tPoolBytes = 0;
+            // release()'s work list (an entry is expanded once its children are on the list), and whether a release
+            // loop is running on this thread.
+            struct Pending
+            {
+                ElementData* d;
+                bool expanded;
+            };
+            thread_local std::vector<Pending>* tPending = nullptr;
+            thread_local bool tReleasing = false;
+            thread_local uint64_t tDeepCopies = 0;
 
             std::vector<ElementData*>& pool()
             {
                 if (tPool == nullptr)
                     tPool = new std::vector<ElementData*>();
                 return *tPool;
+            }
+
+            std::vector<Pending>& pending()
+            {
+                if (tPending == nullptr)
+                    tPending = new std::vector<Pending>();
+                return *tPending;
+            }
+
+            // Clears s, freeing its buffer when it is larger than kMaxKeptBuffer.
+            void clearBuffer(std::string& s) noexcept
+            {
+                if (s.capacity() > kMaxKeptBuffer)
+                    std::string().swap(s);
+                else
+                    s.clear();
+            }
+
+            template <class T>
+            void clearBuffer(std::vector<T>& v) noexcept
+            {
+                if (v.capacity() * sizeof(T) > kMaxKeptBuffer)
+                    std::vector<T>().swap(v);
+                else
+                    v.clear();
+            }
+
+            // Back to the pool, or deleted when the pool is full.
+            void recycle(ElementData* d) noexcept
+            {
+                auto& p = pool();
+                const size_t bytes = retainedBytes(*d);
+                if (p.size() < kMaxPooled && tPoolBytes + bytes <= kMaxPoolBytes)
+                {
+                    p.push_back(d);
+                    tPoolBytes += bytes;
+                }
+                else
+                    delete d;
             }
 
             constexpr const char* kKindNames[] = { "div", "text", "image", "canvas", "svg" };
@@ -43,17 +97,32 @@ namespace funkgui::ui
             return *handlers;
         }
 
+        size_t retainedBytes(const ElementData& d) noexcept
+        {
+            size_t n = sizeof(ElementData);
+            for (const std::string* s : { &d.typeName, &d.idName, &d.classText, &d.label, &d.a11yValue, &d.text,
+                                          &d.tooltip })
+                n += s->capacity();
+            n += d.classes.capacity() * sizeof(uint64_t) + d.children.capacity() * sizeof(Element)
+               + d.refinements.capacity() * sizeof(Refinement);
+            if (d.handlers)
+                n += sizeof(Handlers);
+            if (d.enter)
+                n += sizeof(EnterSpec);
+            return n;
+        }
+
         void ElementData::reset() noexcept
         {
             kind = ElementKind::div;
             style = Style{};
             typeHash = idHash = keyHash = 0;
-            typeName.clear();
-            idName.clear();
-            classes.clear();
-            classText.clear();
-            children.clear();                        // releases the children into the pool
-            refinements.clear();
+            clearBuffer(typeName);
+            clearBuffer(idName);
+            clearBuffer(classes);
+            clearBuffer(classText);
+            clearBuffer(children);                   // release() took the children's storage out first
+            clearBuffer(refinements);
             if (handlers && hasHandlers)
                 handlers->clear();
             hasHandlers = false;
@@ -64,12 +133,12 @@ namespace funkgui::ui
             tabIndex = 0;
             hasRole = false;
             role = A11yRole::staticText;
-            label.clear();
-            a11yValue.clear();
+            clearBuffer(label);
+            clearBuffer(a11yValue);
             hasRange = false;
             v = lo = step = 0.0;
             hi = 1.0;
-            text.clear();
+            clearBuffer(text);
             imageId = 0;
             anim = nullptr;
             svg = nullptr;
@@ -78,7 +147,7 @@ namespace funkgui::ui
             measure = nullptr;
             hasIntrinsic = false;
             intrinsicW = intrinsicH = 0.0f;
-            tooltip.clear();
+            clearBuffer(tooltip);
             hasEnter = false;
             animates = false;
             animPeriod = 0.0f;
@@ -96,10 +165,6 @@ namespace funkgui::ui
             idName = o.idName;
             classes = o.classes;
             classText = o.classText;
-            children.clear();
-            children.reserve(o.children.size());
-            for (const Element& c : o.children)
-                children.push_back(Element(c));
             refinements = o.refinements;
             if (o.hasHandlers && o.handlers)
             {
@@ -153,6 +218,8 @@ namespace funkgui::ui
             {
                 ElementData* d = p.back();
                 p.pop_back();
+                const size_t bytes = retainedBytes(*d);
+                tPoolBytes = tPoolBytes > bytes ? tPoolBytes - bytes : 0;
                 return d;
             }
             return new ElementData();
@@ -162,12 +229,53 @@ namespace funkgui::ui
         {
             if (d == nullptr)
                 return;
-            d->reset();
-            auto& p = pool();
-            if (p.size() < kMaxPooled)
-                p.push_back(d);
-            else
-                delete d;
+            auto& work = pending();
+            work.push_back({ d, false });
+            if (tReleasing)
+                return;                              // the loop below (further up this stack) takes it
+            tReleasing = true;
+            // Post-order, first child first: the pool receives the entries in the order a recursive release gave
+            // (a subtree's nodes, then the node), so a rebuild of the same shape gets back entries whose buffers
+            // already have the capacity it needs.
+            while (!work.empty())
+            {
+                const Pending top = work.back();
+                work.pop_back();
+                ElementData* x = top.d;
+                if (!top.expanded)
+                {
+                    work.push_back({ x, true });
+                    for (size_t i = x->children.size(); i-- > 0;)
+                        if (ElementData* cd = ElementAccess::take(x->children[i]))
+                            work.push_back({ cd, false });
+                    continue;
+                }
+                x->reset();                          // a handler destroyed here may release more: they join `work`
+                recycle(x);
+            }
+            if (work.capacity() * sizeof(Pending) > kMaxKeptBuffer * 16)
+                std::vector<Pending>().swap(work);
+            tReleasing = false;
+        }
+
+        void copyTree(ElementData& dst, const ElementData& src)
+        {
+            std::vector<std::pair<ElementData*, const ElementData*>> work;
+            work.emplace_back(&dst, &src);
+            while (!work.empty())
+            {
+                const auto [d, s] = work.back();
+                work.pop_back();
+                d->copyFrom(*s);
+                d->children.clear();
+                d->children.reserve(s->children.size());
+                for (const Element& c : s->children)
+                {
+                    d->children.emplace_back();
+                    if (c.data() != nullptr)
+                        work.emplace_back(&d->children.back().mut(), c.data());
+                }
+            }
         }
     }
 
@@ -189,8 +297,13 @@ namespace funkgui::ui
     Element::Element(const Element& o) : Styled<Element>()
     {
         if (o.d_ != nullptr)
-            mut().copyFrom(*o.d_);
+        {
+            ++detail::tDeepCopies;
+            detail::copyTree(mut(), *o.d_);
+        }
     }
+
+    uint64_t Element::deepCopies() noexcept { return detail::tDeepCopies; }
 
     Element& Element::operator=(const Element& o)
     {
@@ -225,7 +338,7 @@ namespace funkgui::ui
         return d_ != nullptr ? d_->style : none;
     }
 
-    Element& Element::id(std::string_view name)
+    Element& Element::id(std::string_view name) &
     {
         auto& d = mut();
         d.idName.assign(name);
@@ -233,19 +346,19 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::key(int64_t k)
+    Element& Element::key(int64_t k) &
     {
         mut().keyHash = detail::mix(0x6b65792d696e74ull, static_cast<uint64_t>(k));
         return *this;
     }
 
-    Element& Element::key(std::string_view k)
+    Element& Element::key(std::string_view k) &
     {
         mut().keyHash = detail::mix(0x6b65792d737472ull, detail::nameHash(k));
         return *this;
     }
 
-    Element& Element::cls(std::string_view classes)
+    Element& Element::cls(std::string_view classes) &
     {
         auto& d = mut();
         size_t i = 0;
@@ -269,7 +382,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::type(std::string_view name)
+    Element& Element::type(std::string_view name) &
     {
         auto& d = mut();
         d.typeName.assign(name);
@@ -277,9 +390,9 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::disabled(bool on) { mut().disabled = on; return *this; }
+    Element& Element::disabled(bool on) & { mut().disabled = on; return *this; }
 
-    Element& Element::checked(bool on)
+    Element& Element::checked(bool on) &
     {
         auto& d = mut();
         d.checked = on;
@@ -287,17 +400,17 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::selected(bool on) { mut().selected = on; return *this; }
+    Element& Element::selected(bool on) & { mut().selected = on; return *this; }
 
-    Element& Element::child(Element e)
+    Element& Element::child(Element e) &
     {
         mut().children.push_back(std::move(e));
         return *this;
     }
 
-    Element& Element::child(std::string_view textContent) { return child(ui::text(std::string(textContent))); }
+    Element& Element::child(std::string_view textContent) & { return child(ui::text(std::string(textContent))); }
 
-    Element& Element::children(std::initializer_list<Element> list)
+    Element& Element::children(std::initializer_list<Element> list) &
     {
         auto& d = mut();
         for (const Element& e : list)
@@ -305,7 +418,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::refine(State s, const Style& over)
+    Element& Element::refine(State s, const Style& over) &
     {
         mut().refinements.push_back(detail::Refinement{ s, over });
         return *this;
@@ -400,13 +513,13 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::tooltip(std::string text)
+    Element& Element::tooltip(std::string text) &
     {
         mut().tooltip = std::move(text);
         return *this;
     }
 
-    Element& Element::appear(float seconds, const Style& from, Easing e)
+    Element& Element::appear(float seconds, const Style& from, Easing e) &
     {
         auto& d = mut();
         if (!d.enter)
@@ -418,7 +531,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::animate(float period, double origin)
+    Element& Element::animate(float period, double origin) &
     {
         auto& d = mut();
         d.animates = true;
@@ -427,13 +540,13 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::onA11yAction(A11yActionFn f)
+    Element& Element::onA11yAction(A11yActionFn f) &
     {
         mut().h().a11y = std::move(f);
         return *this;
     }
 
-    Element& Element::focusable(bool on)
+    Element& Element::focusable(bool on) &
     {
         auto& d = mut();
         d.focusable = on;
@@ -441,7 +554,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::tabIndex(int n)
+    Element& Element::tabIndex(int n) &
     {
         auto& d = mut();
         d.focusable = true;
@@ -449,7 +562,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::textInput(bool on)
+    Element& Element::textInput(bool on) &
     {
         auto& d = mut();
         d.textInput = on;
@@ -458,7 +571,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::caretRect(const Rect& local)
+    Element& Element::caretRect(const Rect& local) &
     {
         auto& d = mut();
         d.hasCaret = true;
@@ -466,7 +579,7 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::role(A11yRole r)
+    Element& Element::role(A11yRole r) &
     {
         auto& d = mut();
         d.hasRole = true;
@@ -474,10 +587,10 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::label(std::string text) { mut().label = std::move(text); return *this; }
-    Element& Element::a11yValue(std::string text) { mut().a11yValue = std::move(text); return *this; }
+    Element& Element::label(std::string text) & { mut().label = std::move(text); return *this; }
+    Element& Element::a11yValue(std::string text) & { mut().a11yValue = std::move(text); return *this; }
 
-    Element& Element::a11yRange(double v, double lo, double hi, double step)
+    Element& Element::a11yRange(double v, double lo, double hi, double step) &
     {
         auto& d = mut();
         d.hasRange = true;
@@ -488,13 +601,13 @@ namespace funkgui::ui
         return *this;
     }
 
-    Element& Element::objectFit(ObjectFit f) { mut().fit = f; return *this; }
-    Element& Element::imageId(uint32_t id) { mut().imageId = id; return *this; }
-    Element& Element::textContent(std::string s) { mut().text = std::move(s); return *this; }
-    Element& Element::paint(PaintFn f) { mut().paint = std::move(f); return *this; }
-    Element& Element::measure(MeasureFunc f) { mut().measure = std::move(f); return *this; }
+    Element& Element::objectFit(ObjectFit f) & { mut().fit = f; return *this; }
+    Element& Element::imageId(uint32_t id) & { mut().imageId = id; return *this; }
+    Element& Element::textContent(std::string s) & { mut().text = std::move(s); return *this; }
+    Element& Element::paint(PaintFn f) & { mut().paint = std::move(f); return *this; }
+    Element& Element::measure(MeasureFunc f) & { mut().measure = std::move(f); return *this; }
 
-    Element& Element::intrinsicSize(float w, float h)
+    Element& Element::intrinsicSize(float w, float h) &
     {
         auto& d = mut();
         d.hasIntrinsic = true;
