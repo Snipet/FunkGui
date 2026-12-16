@@ -113,6 +113,15 @@ namespace
         }
     };
 
+    // nest() below recurses once per level, each frame holding the chain's temporaries: that is the test's own
+    // recursion, not the library's (whose passes ui::kMaxDepth bounds). Windows' main thread has a 1 MB stack, where
+    // 1,000 such frames overflowed (a segfault on the Desktop workflow's windows-x64): 200 levels there.
+#if defined(_WIN32)
+    constexpr int kNestDepth = 200;
+#else
+    constexpr int kNestDepth = 1000;
+#endif
+
     U::Element nest(int d)
     {
         if (d == 0)
@@ -220,7 +229,7 @@ int main(int argc, char** argv)
         size_t n = 0;
         for (int r = 0; r < 3; ++r)
         {
-            Element e = nest(1000);
+            Element e = nest(kNestDepth);
             n += e.childCount();
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 3;
