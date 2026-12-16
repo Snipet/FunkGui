@@ -28,6 +28,16 @@ if(TARGET funkgui_tools)
   add_dependencies(funkgui_tools funkgui_examples)    # `--target all funkgui_tools funkgui_tests` builds them
 endif()
 
+# ---- JUCE: the plug-in example ----------------------------------------------------------------------------------------
+# A JUCE build (`agent-gui`) has no FunkGui::desktop, so it builds juce_plugin/ (a plug-in whose editor is a ui::View,
+# with FunkGui::gpu) and none of the desktop examples below. A build without JUCE never reads this block's targets.
+if(FUNKGUI_WITH_JUCE)
+  if(TARGET FunkGui::gpu)
+    add_subdirectory(juce_plugin)
+  endif()
+  return()
+endif()
+
 # The licences of what every example holds, once, in licences/ beside them: the bundled face's, bgfx's, bx's, bimg's
 # and bgfx.cmake's, and SDL's when FunkGui fetched it (as tools/GalleryDesktop does).
 get_property(_fg_example_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
