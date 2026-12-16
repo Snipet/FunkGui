@@ -330,5 +330,29 @@ int main(int argc, char** argv)
         P.eq("outline.reset", c.visual.outlineWidth == 0.0f && !c.has(Prop::outlineWidth), 1);
     }
 
+    // ---- FIX-UI-A: textStyle() and usedLineHeight() are finite and sane whatever was set ------------------------------
+    {
+        const float inf = INFINITY, nan = NAN;
+        int k = 0;
+        for (float v : { nan, inf, -inf, 0.0f, -4.0f })
+        {
+            Style s;
+            s.textSize(v).tracking(nan).fontWeight(inf);
+            const funkgui::TextStyle ts = s.textStyle();
+            P.eq("text_sane.size_default." + std::to_string(k++),
+                 ts.px == Style::kDefaultFontSize && ts.tracking == 0.0f && ts.weight == 0.0f, 1);
+        }
+        P.near("text_sane.size_clamped_hi", Style().textSize(1e9f).textStyle().px, Style::kMaxFontSize, 0.0);
+        P.near("text_sane.size_clamped_lo", Style().textSize(0.01f).textStyle().px, Style::kMinFontSize, 0.0);
+        P.near("text_sane.weight_clamped", Style().fontWeight(5.0f).textStyle().weight, 1.0, 0.0);
+        P.near("text_sane.size_kept", Style().textSize(18).textStyle().px, 18.0, 0.0);
+        P.near("text_sane.lh_inf_px", Style().lineHeightPx(inf).usedLineHeight(16.0f), 16.0, 0.0);
+        P.near("text_sane.lh_inf_mult", Style().lineHeight(inf).usedLineHeight(16.0f), 16.0, 0.0);
+        P.near("text_sane.lh_nan_size", Style().textSize(nan).lineHeight(2.0f).usedLineHeight(5.0f), 26.0, 1e-5);
+        P.near("text_sane.lh_normal_nan", Style().usedLineHeight(nan), 0.0, 0.0);
+        P.near("text_sane.lh_negative", Style().lineHeightPx(-3).usedLineHeight(16.0f), 0.0, 0.0);
+        P.near("text_sane.lh_huge", Style().lineHeightPx(1e30f).usedLineHeight(16.0f), Style::kMaxLineHeight, 0.0);
+    }
+
     return P.finish();
 }

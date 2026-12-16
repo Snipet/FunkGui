@@ -311,21 +311,48 @@ namespace funkgui::ui
         return r;
     }
 
+    namespace
+    {
+        // v if finite, else `fallback`; then clamped to lo..hi.
+        float finiteIn(float v, float fallback, float lo, float hi) noexcept
+        {
+            if (!std::isfinite(v))
+                v = fallback;
+            return v < lo ? lo : (v > hi ? hi : v);
+        }
+
+        float usedFontSize(float v) noexcept
+        {
+            if (!std::isfinite(v) || v <= 0.0f)
+                return Style::kDefaultFontSize;
+            return finiteIn(v, Style::kDefaultFontSize, Style::kMinFontSize, Style::kMaxFontSize);
+        }
+    }
+
     TextStyle Style::textStyle() const noexcept
     {
+        const float size = usedFontSize(text.fontSize);
         TextStyle t;
-        t.px = text.fontSize;
-        t.tracking = text.letterSpacing;
-        t.weight = text.fontWeight;
+        t.px = size;
+        t.tracking = finiteIn(text.letterSpacing, 0.0f, -kMaxFontSize, kMaxFontSize);
+        t.weight = finiteIn(text.fontWeight, 0.0f, -1.0f, 1.0f);
         t.tabular = text.tabularNums;
         t.font = text.fontId;
         if (t.font != 0)
         {
             const float em = text::metrics(t).em;      // at px = fontSize
-            if (em > 0.0f)
-                t.px = text.fontSize * text.fontSize / em;
+            if (em > 0.0f && std::isfinite(em))
+                t.px = finiteIn(size * size / em, size, kMinFontSize, kMaxFontSize);
         }
         return t;
+    }
+
+    float Style::usedLineHeight(float normalPx) const noexcept
+    {
+        float v = text.lineHeight.resolve(usedFontSize(text.fontSize), normalPx);
+        if (!std::isfinite(v))
+            v = std::isfinite(normalPx) ? normalPx : 0.0f;
+        return finiteIn(v, 0.0f, 0.0f, kMaxLineHeight);
     }
 
     bool Style::transitions(Prop p) noexcept

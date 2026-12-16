@@ -44,7 +44,7 @@ namespace funkgui::ui
         float clampf(float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
 
         // A chain on a temporary (div().cls(…)) yields Element&: take() moves it on instead of copying the subtree.
-        Element take(Element& e) { return std::move(e); }
+        template <class E> Element take(E&& e) { return std::move(e); }   // binds a chain on a temporary before and after the rvalue-qualified setters
     }
 
     // ---- text and buttons ---------------------------------------------------------------------------------------

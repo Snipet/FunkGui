@@ -1,7 +1,13 @@
 #pragma once
 
 // Private: what an Element holds (include/funkgui/ui/Element.h), read by the View (src/ui/View*.cpp). Pooled per
-// thread: a destroyed Element's storage is cleared (capacity kept) and reused by the next one made on that thread.
+// thread: a destroyed Element's storage is cleared and reused by the next one made on that thread.
+//
+// The pool's bounds (FIX-UI-A): reset() keeps a buffer's capacity (a string's, a vector's) only up to kMaxKeptBuffer
+// bytes and frees a larger one, so a text element that once held 50 MB does not keep it; the pool keeps at most
+// kMaxPooled entries and at most kMaxPoolBytes bytes per thread (retainedBytes(): the struct, its buffers' capacities
+// and its handler/enter blocks), and deletes what would exceed either. A rebuild of a tree of the same shape still
+// allocates nothing while its elements fit: about kMaxPoolBytes / sizeof(ElementData) of them (tens of thousands).
 
 #include <funkgui/ui/Element.h>
 
@@ -126,13 +132,34 @@ namespace funkgui::ui::detail
         float       animPeriod = 0.0f;
         double      animOrigin = 0.0;
 
-        void reset() noexcept;                      // back to a fresh div, capacity kept
-        void copyFrom(const ElementData& o);        // deep
+        void reset() noexcept;                      // back to a fresh div; buffers up to kMaxKeptBuffer bytes kept
+        void copyFrom(const ElementData& o);        // everything but the children (copyTree copies those)
         Handlers& h();
     };
 
+    inline constexpr size_t kMaxKeptBuffer = 4096;          // bytes of capacity a pooled buffer may keep
+    inline constexpr size_t kMaxPooled = 1u << 16;          // entries per thread
+    inline constexpr size_t kMaxPoolBytes = 32u << 20;      // retained bytes per thread (32 MiB)
+
+    size_t retainedBytes(const ElementData& d) noexcept;     // what a pooled entry keeps (an estimate, deterministic)
+
     ElementData* acquire();                         // from the pool (or new)
-    void release(ElementData*) noexcept;            // cleared and back to the pool
+    // Cleared and back to the pool (or deleted), with its whole subtree, iteratively: no recursion per level, and an
+    // Element released while another release runs (one a destroyed handler captured) joins the same loop.
+    void release(ElementData*) noexcept;
+    // dst becomes a deep copy of src (children included), iteratively.
+    void copyTree(ElementData& dst, const ElementData& src);
+
+    // The Element's storage pointer, for the iterative release and copy.
+    struct ElementAccess
+    {
+        static ElementData* take(Element& e) noexcept
+        {
+            ElementData* d = e.d_;
+            e.d_ = nullptr;
+            return d;
+        }
+    };
 
     const char* kindName(ElementKind k) noexcept;
     uint64_t kindHash(ElementKind k) noexcept;

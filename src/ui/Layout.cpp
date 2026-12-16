@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 
 namespace funkgui::ui
@@ -67,6 +68,78 @@ namespace funkgui::ui
         inline float maxOf(const Length& l, float base) noexcept { return l.resolve(base, kInf); }
 
         inline bool sameKey(float a, float b) noexcept { return a == b || (a != a && b != b); }
+
+        // ---- sanitising (FIX-UI-A): no input can make the engine loop, overflow or return a non-finite number ------
+        constexpr float kMaxPx = kMaxLayoutPx;
+        constexpr float kMaxFactor = 1.0e7f;           // flex-grow / flex-shrink
+        constexpr float kMinAspect = 1.0e-6f, kMaxAspect = 1.0e6f;
+
+        // A finite v clamped to ±kMaxPx; `fallback` for NaN and ±inf.
+        inline float finitePx(float v, float fallback = 0.0f) noexcept
+        {
+            if (!std::isfinite(v))
+                return fallback;
+            return v > kMaxPx ? kMaxPx : (v < -kMaxPx ? -kMaxPx : v);
+        }
+        // A size: finite and in 0..kMaxPx (NaN: 0).
+        inline float sizePx(float v) noexcept
+        {
+            if (!(v > 0.0f))
+                return 0.0f;
+            return v > kMaxPx ? kMaxPx : v;
+        }
+        // A size that may be unknown (NaN stays NaN): finite values and +inf clamped to 0..kMaxPx.
+        inline float clampKnown(float v) noexcept { return v == v ? sizePx(v) : v; }
+
+        // A non-auto length with a non-finite value becomes `invalid` (the property's initial value); a finite value is
+        // clamped to ±kMaxPx (a percentage too: ±1e7 % is as absurd).
+        inline void fixLength(Length& l, Length invalid) noexcept
+        {
+            if (l.isAuto())
+                return;
+            if (!std::isfinite(l.value))
+                l = invalid;
+            else
+                l.value = finitePx(l.value);
+        }
+        inline float fixFactor(float v) noexcept
+        {
+            if (!std::isfinite(v) || v < 0.0f)
+                return 0.0f;
+            return v > kMaxFactor ? kMaxFactor : v;
+        }
+
+        void sanitise(LayoutProps& s) noexcept
+        {
+            s.flexGrow = fixFactor(s.flexGrow);
+            s.flexShrink = fixFactor(s.flexShrink);
+            if (!std::isfinite(s.aspectRatio) || s.aspectRatio <= 0.0f)
+                s.aspectRatio = 0.0f;
+            else
+                s.aspectRatio = s.aspectRatio < kMinAspect ? kMinAspect : (s.aspectRatio > kMaxAspect ? kMaxAspect : s.aspectRatio);
+            const Length a = auto_(), zero{};
+            for (Length* l : { &s.flexBasis, &s.width, &s.height, &s.minWidth, &s.minHeight, &s.maxWidth, &s.maxHeight,
+                               &s.inset.top, &s.inset.right, &s.inset.bottom, &s.inset.left })
+                fixLength(*l, a);
+            for (Length* l : { &s.rowGap, &s.columnGap, &s.margin.top, &s.margin.right, &s.margin.bottom, &s.margin.left,
+                               &s.padding.top, &s.padding.right, &s.padding.bottom, &s.padding.left })
+                fixLength(*l, zero);
+            for (float* f : { &s.border.top, &s.border.right, &s.border.bottom, &s.border.left })
+                *f = finitePx(*f);
+        }
+
+        void clampEdges(Edges<float>& e, bool size) noexcept
+        {
+            for (float* f : { &e.top, &e.right, &e.bottom, &e.left })
+                *f = size ? sizePx(*f) : finitePx(*f);
+        }
+        void clampRect(Rect& r) noexcept
+        {
+            r.x = finitePx(r.x);
+            r.y = finitePx(r.y);
+            r.w = sizePx(r.w);
+            r.h = sizePx(r.h);
+        }
     }
 
     // One layout question to a node. Sizes are border boxes.
@@ -114,7 +187,11 @@ namespace funkgui::ui
     LayoutTree::LayoutTree(LayoutTree&&) noexcept = default;
     LayoutTree& LayoutTree::operator=(LayoutTree&&) noexcept = default;
 
-    void LayoutTree::clear() noexcept { nodes_.clear(); }
+    void LayoutTree::clear() noexcept
+    {
+        nodes_.clear();
+        dropped_ = 0;
+    }
 
     void LayoutTree::reserve(size_t n) { nodes_.reserve(n); }
 
@@ -126,7 +203,15 @@ namespace funkgui::ui
         nodes_.emplace_back();
         Node& n = nodes_.back();
         n.style = layout;
+        sanitise(n.style);
         n.parent = parent;
+        n.depth = parent != kNoNode ? nodes_[parent].depth + 1 : 0;
+        n.dropped = n.depth >= static_cast<uint32_t>(kMaxDepth);
+        if (n.dropped)
+        {
+            n.style.display = Display::none;        // beyond kMaxDepth: never laid out (Layout.h)
+            ++dropped_;
+        }
         if (parent != kNoNode)
         {
             Node& p = nodes_[parent];
@@ -140,7 +225,14 @@ namespace funkgui::ui
         return id;
     }
 
-    void LayoutTree::setStyle(NodeId n, const LayoutProps& layout) noexcept { nodes_[n].style = layout; }
+    void LayoutTree::setStyle(NodeId n, const LayoutProps& layout) noexcept
+    {
+        Node& node = nodes_[n];
+        node.style = layout;
+        sanitise(node.style);
+        if (node.dropped)
+            node.style.display = Display::none;
+    }
 
     void LayoutTree::setMeasure(NodeId n, MeasureFn fn, void* ctx) noexcept
     {
@@ -172,7 +264,9 @@ namespace funkgui::ui
                 return e.out;
         }
         ++measureCalls_;
-        const Size out = node.measure(node.ctx, w, wm, h, hm);
+        Size out = node.measure(node.ctx, w, wm, h, hm);
+        out.w = sizePx(out.w);                      // a measure function's NaN, inf or negative answer: 0 / kMaxPx
+        out.h = sizePx(out.h);
         MeasureEntry& e = node.measures[node.measureNext];
         e.w = w; e.h = h; e.wm = wm; e.hm = hm; e.out = out;
         node.measureNext = static_cast<uint8_t>((node.measureNext + 1) % kMeasureCacheSize);
@@ -405,7 +499,9 @@ namespace funkgui::ui
         bool leaf = true;
         for (NodeId c = node.firstChild; c != kNoNode; c = nodes_[c].next)
             leaf = false;
-        const Size out = leaf ? layoutLeaf(n, r) : layoutFlex(n, r);
+        Size out = leaf ? layoutLeaf(n, r) : layoutFlex(n, r);
+        out.w = sizePx(out.w);
+        out.h = sizePx(out.h);
 
         Node& nd = nodes_[n];
         CacheEntry& e = nd.cache[nd.cacheNext];
@@ -463,6 +559,8 @@ namespace funkgui::ui
             }
             h = maxf(clampSize(h, minH, maxH), b.pbY());
         }
+        w = sizePx(w);
+        h = sizePx(h);
         if (r.perform)
         {
             LayoutBox& bx = nodes_[n].box;
@@ -474,12 +572,24 @@ namespace funkgui::ui
         return { w, h };
     }
 
+    // Pre-order over the subtree by the parent/sibling links: no recursion, no storage.
     void LayoutTree::hideSubtree(NodeId n) noexcept
     {
-        LayoutBox& b = nodes_[n].box;
-        b = LayoutBox{};
-        for (NodeId c = nodes_[n].firstChild; c != kNoNode; c = nodes_[c].next)
-            hideSubtree(c);
+        NodeId c = n;
+        for (;;)
+        {
+            nodes_[c].box = LayoutBox{};
+            if (nodes_[c].firstChild != kNoNode)
+            {
+                c = nodes_[c].firstChild;
+                continue;
+            }
+            while (c != n && nodes_[c].next == kNoNode)
+                c = nodes_[c].parent;
+            if (c == n)
+                return;
+            c = nodes_[c].next;
+        }
     }
 
     // ---- a flex container --------------------------------------------------------------------------------------------
@@ -516,11 +626,13 @@ namespace funkgui::ui
                 W = minf(maxf(r.availW, intrinsicWidth(n, false)), intrinsicWidth(n, true));
             W = maxf(clampSize(W, minW, maxW), pbX);
         }
+        W = sizePx(W);
         if (!known(H) && aspect > 0.0f)
         {
             H = maxf(clampSize(W / aspect, minH, maxH), pbY);
             hDef = true;
         }
+        H = clampKnown(H);
 
         const bool row = isRow(s.flexDirection);
         const bool reverse = isReverse(s.flexDirection);
@@ -721,8 +833,8 @@ namespace funkgui::ui
                 }
                 content = maxf(content, used);
             }
-            H = maxf(clampSize(content + pbY, minH, maxH), pbY);
-            innerH = H - pbY;
+            H = sizePx(maxf(clampSize(content + pbY, minH, maxH), pbY));
+            innerH = maxf(0.0f, H - pbY);
         }
         const float innerMain = row ? innerW : innerH;
 
@@ -753,8 +865,21 @@ namespace funkgui::ui
                 return innerMain - used;
             };
             const float initialFree = freeSpace();
-            for (;;)
+            // CSS's loop freezes at least one item per round; with finite numbers (add() sanitises them) it ends in
+            // at most (items + 1) rounds. The bound and the non-finite check make that hold whatever happens.
+            const uint32_t maxRounds = (b1 - b0) + 2;
+            for (uint32_t round = 0;; ++round)
             {
+                if (round >= maxRounds || !std::isfinite(initialFree))
+                {
+                    for (uint32_t i = b0; i < b1; ++i)
+                        if (!items_[i].frozen)
+                        {
+                            items_[i].target = std::isfinite(items_[i].target) ? items_[i].target : items_[i].hypMain;
+                            items_[i].frozen = true;
+                        }
+                    break;
+                }
                 bool anyOpen = false;
                 for (uint32_t i = b0; i < b1; ++i)
                     anyOpen = anyOpen || !items_[i].frozen;
@@ -801,11 +926,15 @@ namespace funkgui::ui
                     Item& it = items_[i];
                     if (it.frozen)
                         continue;
+                    if (!std::isfinite(it.target))
+                        it.target = it.hypMain;
                     const float clamped = clampSize(it.target, it.minMain, it.maxMain);
                     it.violation = clamped - it.target;
                     it.target = clamped;
                     total += it.violation;
                 }
+                if (!std::isfinite(total))
+                    total = 0.0f;                    // freezes every open item: their targets are finite
                 for (uint32_t i = b0; i < b1; ++i)
                 {
                     Item& it = items_[i];
@@ -866,8 +995,8 @@ namespace funkgui::ui
             float sum = 0.0f;
             for (uint32_t l = lineBase; l < lineEnd; ++l)
                 sum += lines_[l].cross + (l > lineBase ? gapCross : 0.0f);
-            H = maxf(clampSize(sum + pbY, minH, maxH), pbY);
-            innerH = H - pbY;
+            H = sizePx(maxf(clampSize(sum + pbY, minH, maxH), pbY));
+            innerH = maxf(0.0f, H - pbY);
             innerCross = innerH;
         }
 
@@ -1125,6 +1254,8 @@ namespace funkgui::ui
             }
             h = maxf(clampSize(h, minH, maxH), b.pbY());
         }
+        w = sizePx(w);
+        h = sizePx(h);
 
         // auto margins between two insets share the free space
         if (known(left) && known(right) && (am[1] || am[3]))
@@ -1190,6 +1321,12 @@ namespace funkgui::ui
 
     void LayoutTree::compute(float availW, float availH, float pixelScale)
     {
+        availW = sizePx(availW);                    // NaN, negative: 0; +inf and beyond kMaxLayoutPx: kMaxLayoutPx
+        availH = sizePx(availH);
+        if (!std::isfinite(pixelScale) || pixelScale <= 0.0f)
+            pixelScale = 0.0f;
+        else if (pixelScale > kMaxPixelScale)
+            pixelScale = kMaxPixelScale;
         ++generation_;
         if (generation_ == 0)
             ++generation_;
@@ -1285,6 +1422,20 @@ namespace funkgui::ui
             if (nodes_[c].style.display != Display::none)
                 finish(c, ax, ay, scale, sx, sy);
         computeScroll(n);
+        // Nothing beyond ±kMaxLayoutPx, nothing non-finite leaves the engine (the children were clamped already;
+        // computeScroll read their clamped boxes).
+        LayoutBox& o = nodes_[n].box;
+        clampRect(o.rect);
+        clampRect(o.absRect);
+        clampRect(o.paddingRect);
+        clampRect(o.contentRect);
+        clampEdges(o.margin, false);
+        clampEdges(o.border, true);
+        clampEdges(o.padding, true);
+        o.scrollSize.w = sizePx(o.scrollSize.w);
+        o.scrollSize.h = sizePx(o.scrollSize.h);
+        nodes_[n].visW = finitePx(nodes_[n].visW);
+        nodes_[n].visH = finitePx(nodes_[n].visH);
     }
 
     void LayoutTree::computeScroll(NodeId n)

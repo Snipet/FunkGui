@@ -1,7 +1,7 @@
 #pragma once
 
 // funkgui::ui's element tree (v0.29.0): Element, a builder value that a ui::View's build() returns, and the functions
-// that make one: div(), text(), image(), canvas(), spacer().
+// that make one: div(), text(), image(), svg(), canvas(), spacer().
 //
 //   div().flex().gap(8).p(12).bg(rgb(0x1e293b)).rounded(6)
 //       .child(text("Name").textColor(rgb(0x94a3b8)))
@@ -30,10 +30,17 @@
 // - Names (types, ids, classes) are compared by a 64-bit hash of their text.
 //
 // Lifetime: an Element is cheap to move (one pointer; the storage is pooled per thread and reused across rebuilds).
-// Copying one copies the whole subtree, handlers included (deliberate, rarely wanted: prefer moving). The handlers
-// (std::function) and the canvas() callback live in the retained tree until the next rebuild: a handler may capture
-// `this` of its View, and may trigger a rebuild (any handler that runs does): the View rebuilds once the dispatch of
-// the event is over, never while a handler of the old tree runs.
+// Every builder method (and every Styled setter) has two ref-qualified overloads: on a named Element it returns
+// Element&, on a temporary Element&& (FUNKGUI_UI_FLUENT, ui/Style.h). So idiomatic chains move and never copy:
+// `parent.child(div().p(4).child(…))`, `return div()…;`, `auto e = div()…;` all move the subtree. Copying an Element
+// (copy construction or assignment from a named one, children() of an lvalue range or of an initializer_list) copies
+// the whole subtree, handlers included: deliberate, rarely wanted, counted by Element::deepCopies(). The one trap left:
+// `return row.child(…);` on a named `row` returns Element& and so copies; write `row.child(…); return row;` or
+// `return std::move(row).child(…);`. Copying and destroying a tree are iterative (no recursion per level), so any depth
+// is safe there; a View lays out and paints only ui::kMaxDepth levels (ui/Layout.h). The handlers (std::function) and
+// the canvas() callback live in the retained tree until the next rebuild: a handler may capture `this` of its View,
+// and may trigger a rebuild (any handler that runs does): the View rebuilds once the dispatch of the event is over,
+// never while a handler of the old tree runs.
 //
 // Handlers take the event by const reference (ui/Events.h), or nothing: onClick([this] { … }) and
 // onClick([this](const ClickEvent& e) { … }) both work.
@@ -118,6 +125,7 @@ namespace funkgui::ui
     namespace detail
     {
         struct ElementData;
+        struct ElementAccess;
 
         template <class E, class F>
         std::function<void(const E&)> handler(F&& f)
@@ -133,6 +141,11 @@ namespace funkgui::ui
         }
     }
 
+    // Internal: FUNKGUI_UI_FLUENT (ui/Style.h) for a member template over one callable type F.
+#define FUNKGUI_UI_FLUENT_F(R, name, params, args)                                                                    \
+    template <class F> R&& name params && { return static_cast<R&&>(this->name args); }                               \
+    template <class F> R& name params &
+
     class Element : public Styled<Element>
     {
     public:
@@ -140,33 +153,48 @@ namespace funkgui::ui
         ~Element();
         Element(Element&& o) noexcept : d_(o.d_) { o.d_ = nullptr; }
         Element& operator=(Element&& o) noexcept;
-        Element(const Element&);                     // a deep copy
+        Element(const Element&);                     // a deep copy (counted by deepCopies())
         Element& operator=(const Element&);
+
+        // Deep copies made on this thread so far: each copy construction or copy assignment from a non-empty Element
+        // counts once, whatever the size of the subtree it copies (moves never count). For tests and profiling: an
+        // idiomatic build() makes none.
+        static uint64_t deepCopies() noexcept;
 
         // The inline style (Styled's setters write it).
         Style& styleRef();
         const Style& style() const;
 
         // ---- identity and selectors ------------------------------------------------------------------------------
-        Element& id(std::string_view name);
-        Element& key(int64_t k);
-        Element& key(std::string_view k);
-        Element& cls(std::string_view classes);     // space-separated; adds to the classes already given
-        Element& type(std::string_view name);       // the type name selectors match (div, text, … or a component's)
-        Element& disabled(bool on = true);          // :disabled; not focusable, no click, keys or drags
-        Element& checked(bool on = true);           // :checked; also makes its a11y item checkable
-        Element& selected(bool on = true);          // :selected
+        FUNKGUI_UI_FLUENT(Element, id, (std::string_view name), (name));
+        FUNKGUI_UI_FLUENT(Element, key, (int64_t k), (k));
+        FUNKGUI_UI_FLUENT(Element, key, (std::string_view k), (k));
+        FUNKGUI_UI_FLUENT(Element, cls, (std::string_view classes), (classes));     // space-separated; adds to the classes already given
+        FUNKGUI_UI_FLUENT(Element, type, (std::string_view name), (name));       // the type name selectors match (div, text, … or a component's)
+        FUNKGUI_UI_FLUENT(Element, disabled, (bool on = true), (on));          // :disabled; not focusable, no click, keys or drags
+        FUNKGUI_UI_FLUENT(Element, checked, (bool on = true), (on));           // :checked; also makes its a11y item checkable
+        FUNKGUI_UI_FLUENT(Element, selected, (bool on = true), (on));          // :selected
 
         // ---- children --------------------------------------------------------------------------------------------
-        Element& child(Element e);
-        Element& child(std::string_view textContent);   // shorthand for child(text(textContent))
-        Element& childIf(bool cond, Element e) { return cond ? child(std::move(e)) : *this; }
-        Element& children(std::initializer_list<Element> list);   // copies (an initializer_list is const)
+        FUNKGUI_UI_FLUENT(Element, child, (Element e), (std::move(e)));
+        FUNKGUI_UI_FLUENT(Element, child, (std::string_view textContent), (textContent));   // shorthand for child(text(textContent))
+        FUNKGUI_UI_FLUENT(Element, childIf, (bool cond, Element e), (cond, std::move(e)))
+        {
+            return cond ? child(std::move(e)) : *this;
+        }
+        FUNKGUI_UI_FLUENT(Element, children, (std::initializer_list<Element> list), (list));   // copies (an initializer_list is const)
         // Any range of Elements: moves them out of an rvalue range (or a range that yields values), copies otherwise.
         template <class R>
             requires(!std::is_same_v<std::remove_cvref_t<R>, Element>
                      && requires(R& r) { std::begin(r); std::end(r); })
-        Element& children(R&& range)
+        Element&& children(R&& range) &&
+        {
+            return std::move(children(std::forward<R>(range)));
+        }
+        template <class R>
+            requires(!std::is_same_v<std::remove_cvref_t<R>, Element>
+                     && requires(R& r) { std::begin(r); std::end(r); })
+        Element& children(R&& range) &
         {
             using Ref = decltype(*std::begin(range));
             for (auto&& e : range)
@@ -180,7 +208,12 @@ namespace funkgui::ui
         }
         // Runs f(*this) when cond holds: conditional chains without breaking the expression.
         template <class F>
-        Element& when(bool cond, F&& f)
+        Element&& when(bool cond, F&& f) &&
+        {
+            return std::move(when(cond, std::forward<F>(f)));
+        }
+        template <class F>
+        Element& when(bool cond, F&& f) &
         {
             if (cond)
                 f(*this);
@@ -190,92 +223,98 @@ namespace funkgui::ui
         // ---- state refinements (GPUI's hover(|s| …)): f runs at once on an empty Style; what it sets is kept and
         // applied over the inline style while the state holds, in this order: hover, focus, focusVisible, active,
         // checked, selected, disabled (a later one wins).
-        template <class F> Element& hover(F&& f)         { return refineWith(State::hover, std::forward<F>(f)); }
-        template <class F> Element& active(F&& f)        { return refineWith(State::active, std::forward<F>(f)); }
-        template <class F> Element& focus(F&& f)         { return refineWith(State::focus, std::forward<F>(f)); }
-        template <class F> Element& focusVisible(F&& f)  { return refineWith(State::focusVisible, std::forward<F>(f)); }
-        template <class F> Element& disabledStyle(F&& f) { return refineWith(State::disabled, std::forward<F>(f)); }
-        template <class F> Element& checkedStyle(F&& f)  { return refineWith(State::checked, std::forward<F>(f)); }
-        template <class F> Element& selectedStyle(F&& f) { return refineWith(State::selected, std::forward<F>(f)); }
-        Element& refine(State s, const Style& over);    // the same with a Style made elsewhere (refinements add up)
+        FUNKGUI_UI_FLUENT_F(Element, hover, (F&& f), (std::forward<F>(f))) { return refineWith(State::hover, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, active, (F&& f), (std::forward<F>(f))) { return refineWith(State::active, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, focus, (F&& f), (std::forward<F>(f))) { return refineWith(State::focus, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, focusVisible, (F&& f), (std::forward<F>(f))) { return refineWith(State::focusVisible, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, disabledStyle, (F&& f), (std::forward<F>(f))) { return refineWith(State::disabled, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, checkedStyle, (F&& f), (std::forward<F>(f))) { return refineWith(State::checked, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, selectedStyle, (F&& f), (std::forward<F>(f))) { return refineWith(State::selected, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT(Element, refine, (State s, const Style& over), (s, over));    // the same with a Style made elsewhere (refinements add up)
 
         // ---- events (ui/Events.h) --------------------------------------------------------------------------------
-        template <class F> Element& onClick(F&& f) { return bind<ClickEvent>(Slot::click, std::forward<F>(f)); }
-        template <class F> Element& onDoubleClick(F&& f) { return bind<MouseEvent>(Slot::doubleClick, std::forward<F>(f)); }
-        template <class F> Element& onContextMenu(F&& f) { return bind<MouseEvent>(Slot::contextMenu, std::forward<F>(f)); }
-        template <class F> Element& onMouseDown(F&& f) { return bind<MouseEvent>(Slot::mouseDown, std::forward<F>(f)); }
-        template <class F> Element& onMouseUp(F&& f) { return bind<MouseEvent>(Slot::mouseUp, std::forward<F>(f)); }
-        template <class F> Element& onMouseMove(F&& f) { return bind<MouseEvent>(Slot::mouseMove, std::forward<F>(f)); }
-        template <class F> Element& onMouseEnter(F&& f) { return bind<MouseEvent>(Slot::mouseEnter, std::forward<F>(f)); }
-        template <class F> Element& onMouseLeave(F&& f) { return bind<MouseEvent>(Slot::mouseLeave, std::forward<F>(f)); }
-        template <class F> Element& onWheel(F&& f) { return bind<MouseWheelEvent>(Slot::wheel, std::forward<F>(f)); }
-        template <class F> Element& onKeyDown(F&& f) { return bind<KeyboardEvent>(Slot::keyDown, std::forward<F>(f)); }
-        template <class F> Element& onKeyUp(F&& f) { return bind<KeyboardEvent>(Slot::keyUp, std::forward<F>(f)); }
-        template <class F> Element& onTextComposition(F&& f) { return bind<CompositionEvent>(Slot::composition, std::forward<F>(f)); }
-        template <class F> Element& onTextInput(F&& f) { return bind<TextInputEvent>(Slot::textInput, std::forward<F>(f)); }
-        template <class F> Element& onFocus(F&& f) { return bind<FocusEvent>(Slot::focus, std::forward<F>(f)); }
-        template <class F> Element& onBlur(F&& f) { return bind<FocusEvent>(Slot::blur, std::forward<F>(f)); }
-        template <class F> Element& onDragStart(F&& f) { return bind<DragEvent>(Slot::dragStart, std::forward<F>(f)); }
-        template <class F> Element& onDrag(F&& f) { return bind<DragEvent>(Slot::drag, std::forward<F>(f)); }
-        template <class F> Element& onDragEnd(F&& f) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
-        template <class F> Element& onFilesDropped(F&& f) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
-        template <class F> Element& onScroll(F&& f) { return bind<ScrollEvent>(Slot::scroll, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onClick, (F&& f), (std::forward<F>(f))) { return bind<ClickEvent>(Slot::click, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onDoubleClick, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::doubleClick, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onContextMenu, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::contextMenu, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onMouseDown, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::mouseDown, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onMouseUp, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::mouseUp, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onMouseMove, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::mouseMove, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onMouseEnter, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::mouseEnter, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onMouseLeave, (F&& f), (std::forward<F>(f))) { return bind<MouseEvent>(Slot::mouseLeave, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onWheel, (F&& f), (std::forward<F>(f))) { return bind<MouseWheelEvent>(Slot::wheel, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onKeyDown, (F&& f), (std::forward<F>(f))) { return bind<KeyboardEvent>(Slot::keyDown, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onKeyUp, (F&& f), (std::forward<F>(f))) { return bind<KeyboardEvent>(Slot::keyUp, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onTextComposition, (F&& f), (std::forward<F>(f))) { return bind<CompositionEvent>(Slot::composition, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onTextInput, (F&& f), (std::forward<F>(f))) { return bind<TextInputEvent>(Slot::textInput, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onFocus, (F&& f), (std::forward<F>(f))) { return bind<FocusEvent>(Slot::focus, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onBlur, (F&& f), (std::forward<F>(f))) { return bind<FocusEvent>(Slot::blur, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onDragStart, (F&& f), (std::forward<F>(f))) { return bind<DragEvent>(Slot::dragStart, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onDrag, (F&& f), (std::forward<F>(f))) { return bind<DragEvent>(Slot::drag, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onDragEnd, (F&& f), (std::forward<F>(f))) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onFilesDropped, (F&& f), (std::forward<F>(f))) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
+        FUNKGUI_UI_FLUENT_F(Element, onScroll, (F&& f), (std::forward<F>(f))) { return bind<ScrollEvent>(Slot::scroll, std::forward<F>(f)); }
         // An assistive technology's setValue, increment, decrement or showMenu on this element's item (press and
         // toggle click it; focus focuses it).
-        Element& onA11yAction(A11yActionFn f);
+        FUNKGUI_UI_FLUENT(Element, onA11yAction, (A11yActionFn f), (std::move(f)));
 
         // ---- focus -----------------------------------------------------------------------------------------------
         // focusable(): in the Tab order (tabIndex 0). tabIndex(n): n > 0 comes first, ascending, then 0 in document
         // order; n < 0 is focusable by a click or focus() but skipped by Tab (HTML's rules). A disabled element is
         // never focusable. A press focuses the nearest focusable element under it, or clears the focus.
-        Element& focusable(bool on = true);
-        Element& tabIndex(int n);
+        FUNKGUI_UI_FLUENT(Element, focusable, (bool on = true), (on));
+        FUNKGUI_UI_FLUENT(Element, tabIndex, (int n), (n));
         // textInput(): while this element has the focus the View asks the host for text input (Panel::wantsTextInput:
         // an input method, an on-screen keyboard); otherwise it answers false. caretRect(): where the caret is,
         // relative to the element's border box, for an input method's candidate window (Panel::textInputRect); the
         // element's border box when not given. Also makes the element focusable.
-        Element& textInput(bool on = true);
-        Element& caretRect(const Rect& local);
+        FUNKGUI_UI_FLUENT(Element, textInput, (bool on = true), (on));
+        FUNKGUI_UI_FLUENT(Element, caretRect, (const Rect& local), (local));
 
         // ---- accessibility ----------------------------------------------------------------------------------------
         // An element with a role is listed by View::accessibility() (title = label, or the text of its descendants);
         // a text() with no ancestor that has a role is listed as staticText.
-        Element& role(A11yRole r);
-        Element& label(std::string text);
-        Element& a11yValue(std::string text);
-        Element& a11yRange(double v, double lo, double hi, double step = 0.0);   // A11yItem's value interface
+        FUNKGUI_UI_FLUENT(Element, role, (A11yRole r), (r));
+        FUNKGUI_UI_FLUENT(Element, label, (std::string text), (std::move(text)));
+        FUNKGUI_UI_FLUENT(Element, a11yValue, (std::string text), (std::move(text)));
+        FUNKGUI_UI_FLUENT(Element, a11yRange, (double v, double lo, double hi, double step = 0.0), (v, lo, hi, step));   // A11yItem's value interface
 
         // ---- UI-COMPONENTS: tooltips, enter transitions, animation ----------------------------------------------------
         // tooltip(): while the pointer rests on the element (or a descendant without a tooltip of its own) for the
         // `tooltipDelay` token's seconds (0.5 by default) the View shows the text in a `tooltip` element on its overlay
         // layer, below the element (above it when there is no room), kept inside the view; a press, a key, the wheel or
         // the pointer leaving hides it. Styled by the sheets' `tooltip` rules (ui/Components.h).
-        Element& tooltip(std::string text);
+        FUNKGUI_UI_FLUENT(Element, tooltip, (std::string text), (std::move(text)));
         // appear(): an enter transition (ui/Transition.h). When the element is new in the tree, it starts at its style
         // refined by `from` (f runs at once on an empty Style; its paint properties count: opacity, translate, colours)
         // and transitions to its style over `seconds`.
         template <class F>
             requires std::is_invocable_v<F&, Style&>
-        Element& appear(float seconds, F&& f, Easing e = Easing::easeOut)
+        Element&& appear(float seconds, F&& f, Easing e = Easing::easeOut) &&
+        {
+            return std::move(appear(seconds, std::forward<F>(f), e));
+        }
+        template <class F>
+            requires std::is_invocable_v<F&, Style&>
+        Element& appear(float seconds, F&& f, Easing e = Easing::easeOut) &
         {
             Style st;
             f(st);
             return appear(seconds, st, e);
         }
-        Element& appear(float seconds, const Style& from, Easing e = Easing::easeOut);
+        FUNKGUI_UI_FLUENT(Element, appear, (float seconds, const Style& from, Easing e = Easing::easeOut), (seconds, from, e));
         // animate(): the element's paint changes with time alone (a canvas() callback reading PaintInfo::time, a
         // blinking caret, a spinner). period 0: it repaints every tick and keeps wantsFullRate() true while displayed;
         // period > 0: it repaints whenever floor((View::time() - origin) / period) changes, without full rate (a caret
         // blinking at a host's idle rate).
-        Element& animate(float period = 0.0f, double origin = 0.0);
+        FUNKGUI_UI_FLUENT(Element, animate, (float period = 0.0f, double origin = 0.0), (period, origin));
 
         // ---- content ---------------------------------------------------------------------------------------------
-        Element& objectFit(ObjectFit f);            // image()
-        Element& imageId(uint32_t id);              // image(): the picture (canvas/Images.h)
-        Element& textContent(std::string s);        // text(): its text
-        Element& paint(PaintFn f);                  // canvas(): the callback
-        Element& measure(MeasureFunc f);            // canvas() (and any leaf): its content size
-        Element& intrinsicSize(float w, float h);   // canvas(): a fixed content size (instead of measure())
+        FUNKGUI_UI_FLUENT(Element, objectFit, (ObjectFit f), (f));            // image()
+        FUNKGUI_UI_FLUENT(Element, imageId, (uint32_t id), (id));              // image(): the picture (canvas/Images.h)
+        FUNKGUI_UI_FLUENT(Element, textContent, (std::string s), (std::move(s)));        // text(): its text
+        FUNKGUI_UI_FLUENT(Element, paint, (PaintFn f), (std::move(f)));                  // canvas(): the callback
+        FUNKGUI_UI_FLUENT(Element, measure, (MeasureFunc f), (std::move(f)));            // canvas() (and any leaf): its content size
+        FUNKGUI_UI_FLUENT(Element, intrinsicSize, (float w, float h), (w, h));   // canvas(): a fixed content size (instead of measure())
 
         // ---- reading back (tests, components) ---------------------------------------------------------------------
         ElementKind kind() const;
@@ -319,6 +358,7 @@ namespace funkgui::ui
         Element& on(Slot, std::function<void(const DropEvent&)>);
         Element& on(Slot, std::function<void(const ScrollEvent&)>);
 
+        friend struct detail::ElementAccess;
         detail::ElementData* d_ = nullptr;
     };
 
@@ -338,8 +378,12 @@ namespace funkgui::ui
     // An SVG drawn sharp at its laid-out size and the frame's dpi (SvgPicture::idFor, called when the View lays out
     // and when the dpi changes; never in draw()), contained in the content box (xMidYMid meet). Its content size is
     // the document's in CSS px. A document that uses currentColor is tinted with the element's computed text colour.
-    // The element keeps a pointer: the SvgPicture must outlive every build that uses it.
+    // The element keeps a pointer: the SvgPicture must outlive every build that uses it. The reference is non-const on
+    // purpose: the View rasterises through it (SvgPicture::idFor and setTint update the picture's raster), so a const
+    // overload would hide a mutation; a const helper that builds svg() elements takes the picture by non-const
+    // reference (or a pointer member it does not own).
     Element svg(media::SvgPicture& picture);
     Element canvas(PaintFn paint);
     Element spacer();                                // flex: 1 1 0%
+
 }
