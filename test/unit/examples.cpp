@@ -12,13 +12,14 @@
 // of points, a pointer drag, the wheel, keys (Tab, characters, Space, Return, Escape, F5) and a dropped file
 // (<name>.input.*: the frame drawn afterwards still has no missing glyph or image and is not blank). The images
 // example also takes a dropped picture and refuses a missing one (images.drop.*), and its assets are found in
-// examples/images/assets beside this source (its own path, __FILE__).
+// examples/images/assets beside this source (its own path, __FILE__); the fonts example's faces likewise in fonts/.
 // Each example's frame at rest, theme 0, dpi 1, is written to examples-<name>.png in the sandbox: the pictures in
 // examples/pictures/.
 
 #define FUNKGUI_EXAMPLES_NO_MAIN
 #include "../../examples/canvas/canvas.cpp"
 #include "../../examples/custom_shader/custom_shader.cpp"
+#include "../../examples/fonts/fonts.cpp"
 #include "../../examples/gradients/gradients.cpp"
 #include "../../examples/hello_window/hello_window.cpp"
 #include "../../examples/images/images.cpp"
@@ -60,6 +61,7 @@ namespace
     std::vector<Example> examples()
     {
         const std::filesystem::path images = examplesDir() / "images" / "assets";
+        const std::filesystem::path fonts = examplesDir().parent_path() / "fonts";     // the repository's fonts/
         return {
             { "hello_window", [] { return std::make_unique<HelloPanel>(); }, false },
             { "canvas", [] { return std::make_unique<CanvasTour>(); }, true },
@@ -68,6 +70,12 @@ namespace
             { "windows", [] { return std::make_unique<WindowsPanel>(); }, false },
             { "plugin_widgets", [] { return std::make_unique<WidgetsPanel>(); }, false },
             { "custom_shader", [] { return std::make_unique<ShaderPanel>(); }, true },
+            { "fonts",
+              [fonts] {
+                  return std::make_unique<FontsPanel>(fonts / "Inter" / "Inter-Regular-Latin.ttf",
+                                                      fonts / "upstream" / "JetBrainsMono-Regular.ttf");
+              },
+              true },
         };
     }
 
