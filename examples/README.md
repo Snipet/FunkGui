@@ -44,6 +44,19 @@ its clicks (its hover fading in and out), a cell that switches the theme, and th
 
 ![hello_window](pictures/hello_window.png)
 
+### app
+
+The flagship: **Notes**, a complete note-taking application in seven files (`app/README.md` walks through it), the
+kind of program people build with Electron. A toolbar, a sidebar of tags that slides away, a list that stays fast with
+10,000 notes, an editor with tags and an attached picture, dialogs, a context menu, keyboard shortcuts, search as you
+type, save and open through the system's dialogs, files and pictures dropped on the window, a note opened in a second
+window that edits the same model, an export on a worker thread with its progress, autosave, both themes, and a layout
+that changes below 720 px. Look for the split itself: `Model.h` (plain data and observers), `Theme.h` (the style sheet
+and tokens), `NotesView.cpp` (small functions returning `Element`s), `NotesCommands.cpp` (what the events do), and
+`main.cpp` (`desktop::App`, windows, `App::post` from the worker, `Window::onCloseRequested`).
+
+![app](pictures/app.png)
+
 ### canvas
 
 A tour of `funkgui::Canvas`, the recorder every frame is drawn with: rounded rectangles (borders, a radius per corner,
@@ -180,7 +193,7 @@ the Standalone is `FunkGui Gain` in `build-agent-gui/examples/juce_plugin/funkgu
 1. Write `examples/<name>/<name>.cpp` in the shape of the others: the comment, the Panel, then `main()` inside
    `#ifndef FUNKGUI_EXAMPLES_NO_MAIN` (the Panel must not need a window, so FunkGui's tests can run it headless).
 2. Add one line to `examples/CMakeLists.txt`: `funkgui_add_example(<name>)`, with `ASSETS <folder>` for files it
-   reads and `SHADERS <main.sc>` for shaders it compiles.
+   reads, `SHADERS <main.sc>` for shaders it compiles and `SOURCES <files>` for an example in several files (`app`).
 3. Add it to `test/unit/examples.cpp` (an `#include` and one row of `examples()`), and its picture
    (`examples-<name>.png` in that test's sandbox) to `pictures/` and to this file.
 
