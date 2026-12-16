@@ -92,7 +92,11 @@ int main(int argc, char** argv)
         P.eq("svg.parsed", static_cast<bool>(icon), 1);
         P.eq("svg.intrinsic_size", uitest::same(v.bounds("s"), { 0, 0, 24, 12 }), 1);
         const funkgui::PrimList& l0 = host.draw();
-        P.eq("svg.drawn", l0.images.size() == 1 && l0.images[0].id == icon.id() && icon.id() != 0, 1);
+        // FIX-UI-B (REVIEW-A #6): an svg() element draws its own variant of the picture (SvgPicture::idFor with a
+        // tint), not the picture's single raster id()
+        const uint32_t v0 = l0.images.size() == 1 ? l0.images[0].id : 0u;
+        const funkgui::Col red{ 255, 0, 0, 255 };
+        P.eq("svg.drawn", v0 != 0 && v0 == icon.idFor(24.0f, 12.0f, 2.0f, &red), 1);
         host.tick(1);                                // the View learns the frame's dpi (2: the guess) and keeps it
         const int rasters = icon.rasterCount();
         host.tick(5);
@@ -102,11 +106,54 @@ int main(int argc, char** argv)
         host.tick(1);
         const funkgui::PrimList& l1 = host.draw();
         P.eq("svg.contained", l1.images.size() == 1 && uitest::same(l1.images[0].dst, { 0, 25, 100, 50 }), 1);
-        P.ge("svg.raster_for_box", static_cast<double>(icon.pixelWidth()), 200.0);
-        const int px = funkgui::images::width(icon.id());
+        const uint32_t v1 = l1.images.size() == 1 ? l1.images[0].id : 0u;   // (the variant, FIX-UI-B)
+        P.ge("svg.raster_for_box", static_cast<double>(funkgui::images::width(v1)), 200.0);
+        const int px = funkgui::images::width(v1);
         P.ge("svg.registered", static_cast<double>(px), 200.0);
-        auto pic = funkgui::images::picture(icon.id());
+        auto pic = funkgui::images::picture(v1);
         P.eq("svg.tinted_red", pic != nullptr && pic->pixels.size() > 4 && pic->pixels[0] > 200 && pic->pixels[1] < 30, 1);
+    }
+
+    // ---- FIX-UI-B (REVIEW-A #6): one SvgPicture in two elements, two tints, two sizes -------------------------------
+    {
+        funkgui::media::SvgPicture icon = funkgui::media::SvgPicture::parse(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+            "<rect width='16' height='16' fill='currentColor'/></svg>");
+        const funkgui::Col red{ 255, 0, 0, 255 }, blue{ 0, 0, 255, 255 };
+        FnView v([&](BuildContext&)
+                 {
+                     return div().sizeFull()
+                         .child(div().id("a").h(20).textColor(red).hover([](Style& s) { s.bg(funkgui::Col{ 1, 1, 1, 255 }); })
+                                    .child(svg(icon).id("ia").w(16).h(16)))
+                         .child(div().id("b").h(40).textColor(blue).child(svg(icon).id("ib").w(32).h(32)));
+                 },
+                 ViewOptions{ 100, 100, 0, 0, true, 1.0f });
+        HeadlessHost host(v, 0, 1.0f);
+        host.draw();
+        host.tick(1);                                // the frame's dpi (1) learnt: the variants for it
+        const funkgui::PrimList& l0 = host.draw();
+        const int rasters = icon.rasterCount();
+        for (int i = 0; i < 10; ++i)
+        {
+            host.move(5, 5);
+            host.move(5, 50);
+        }
+        const funkgui::PrimList& l = host.draw();
+        P.eq("svgvar.two_rasters_after_hovers", icon.rasterCount(), rasters);
+        P.eq("svgvar.variants", icon.variantCount(), 4);   // two elements at dpi 2 (the guess), then at dpi 1
+        P.eq("svgvar.two_images", l.images.size() == 2 && l.images[0].id != l.images[1].id && l0.images.size() == 2, 1);
+        const auto texel = [](uint32_t id, int ch)
+        {
+            auto p = funkgui::images::picture(id);
+            return p != nullptr && p->pixels.size() > 4 ? static_cast<int>(p->pixels[static_cast<size_t>(ch)]) : -1;
+        };
+        if (l.images.size() == 2)
+        {
+            P.eq("svgvar.first_red", texel(l.images[0].id, 0) > 200 && texel(l.images[0].id, 2) < 30, 1);
+            P.eq("svgvar.second_blue", texel(l.images[1].id, 2) > 200 && texel(l.images[1].id, 0) < 30, 1);
+            P.eq("svgvar.sizes", funkgui::images::width(l.images[0].id) * 100 + funkgui::images::width(l.images[1].id),
+                 16 * 100 + 32);
+        }
     }
 
     return P.finish();

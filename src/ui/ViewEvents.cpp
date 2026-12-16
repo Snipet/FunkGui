@@ -132,7 +132,7 @@ namespace funkgui::ui
         const auto hit = [&](auto& self_, uint32_t n) -> uint32_t
         {
             const Node& d = nodes[n];
-            if (!d.displayed)
+            if (!d.displayed || !d.sub.contains(x, y))   // FIX-UI-B (#14): culled like paint; empty when not finite
                 return kNone;
             if (d.clipped && !d.clip.contains(p))
                 return kNone;
@@ -216,15 +216,19 @@ namespace funkgui::ui
         {
             const float room = track.h - thumb.h;
             const float pos = y - track.y - barGrab;
+            if (!std::isfinite(pos))
+                return;
             d.ret->scrollY = room > 0.0f ? std::clamp(pos / room, 0.0f, 1.0f) * m.y : 0.0f;
         }
         else
         {
             const float room = track.w - thumb.w;
             const float pos = x - track.x - barGrab;
+            if (!std::isfinite(pos))
+                return;
             d.ret->scrollX = room > 0.0f ? std::clamp(pos / room, 0.0f, 1.0f) * m.x : 0.0f;
         }
-        place();
+        afterScroll(n);
     }
 
     // ---- hover and focus ------------------------------------------------------------------------------------------
@@ -234,14 +238,20 @@ namespace funkgui::ui
         const uint64_t ident = target == kNone ? 0 : nodes[target].ident;
         if (ident == hoverIdent)
             return;
-        // the old chain, deepest first
-        std::vector<uint32_t> oldChain, newChain;
+        // the old chain, deepest first (member scratch: no allocation once warm)
+        std::vector<uint32_t>& oldChain = chainOld;
+        std::vector<uint32_t>& newChain = chainNew;
+        oldChain.clear();
+        newChain.clear();
         for (uint32_t k = nodeByIdent(hoverIdent); k != kNone; k = nodes[k].parent)
             oldChain.push_back(k);
         for (uint32_t k = target; k != kNone; k = nodes[k].parent)
             newChain.push_back(k);
         hoverIdent = ident;
-        dirtyStyle = true;
+        for (uint32_t k : oldChain)                  // FIX-UI-B (#14): restyle the two chains only
+            styleQueue.push_back(k);
+        for (uint32_t k : newChain)
+            styleQueue.push_back(k);
         paintDirty = true;
         {
             // the tooltip: the nearest element with one, from the hovered one up
@@ -301,14 +311,18 @@ namespace funkgui::ui
             if (ident != 0 && keyboard != focusVisible)
             {
                 focusVisible = keyboard;
-                dirtyStyle = true;
+                styleQueue.push_back(n);
+                paintDirty = true;
             }
             return;
         }
         const uint32_t old = nodeByIdent(focusIdent);
         focusIdent = ident;
         focusVisible = ident != 0 && keyboard;
-        dirtyStyle = true;
+        if (old != kNone)
+            styleQueue.push_back(old);
+        if (n != kNone)
+            styleQueue.push_back(n);
         paintDirty = true;
         if (old != kNone && hasSlot(nodes[old], Slot::blur))
         {
@@ -330,7 +344,8 @@ namespace funkgui::ui
 
     bool View::Impl::moveFocus(bool backwards)
     {
-        std::vector<uint32_t> stops;
+        std::vector<uint32_t>& stops = focusStops;
+        stops.clear();
         const int trap = topOverlay([](const OverlayOptions& o) { return o.trapFocus; });
         for (uint32_t i = 0; i < nodes.size(); ++i)
         {
@@ -358,14 +373,15 @@ namespace funkgui::ui
             const size_t at = static_cast<size_t>(it - stops.begin());
             next = backwards ? (at + stops.size() - 1) % stops.size() : (at + 1) % stops.size();
         }
-        setFocus(stops[next], true);
-        if (!nodes[stops[next]].el->idName.empty())
-            commands.push_back(Command{ CommandKind::scrollIntoView, nodes[stops[next]].el->idHash, 0.0f, 0.0f, 0 });
-        else
+        const uint32_t to = stops[next];
+        const uint64_t toIdent = nodes[to].ident;
+        setFocus(to, true);
+        if (nodeByIdent(toIdent) == to)              // (still the tree: a focus handler cannot rebuild here)
         {
-            // no id to name it by: scroll its ancestors here
-            Rect r = nodes[stops[next]].border;
-            for (uint32_t a = nodes[stops[next]].parent; a != kNone; a = nodes[a].parent)
+            // scroll its ancestors so it shows
+            Rect r = nodes[to].border;
+            uint32_t top = kNone;
+            for (uint32_t a = nodes[to].parent; a != kNone; a = nodes[a].parent)
             {
                 Node& s = nodes[a];
                 if (!s.clips())
@@ -385,8 +401,10 @@ namespace funkgui::ui
                 clampScroll(s);
                 r.x -= s.ret->scrollX;
                 r.y -= s.ret->scrollY;
+                top = a;
             }
-            place();
+            if (top != kNone)
+                afterScroll(top);
         }
         return true;
     }
@@ -396,10 +414,11 @@ namespace funkgui::ui
     bool View::Impl::scrollBy(uint32_t from, float dx, float dy, bool smooth, bool wheel)
     {
         bool moved = false;
+        uint32_t movedNode[2] = { kNone, kNone };
         for (int axis = 0; axis < 2; ++axis)
         {
             const float delta = axis == 0 ? dy : dx;
-            if (delta == 0.0f)
+            if (delta == 0.0f || !std::isfinite(delta))   // FIX-UI-B (#8)
                 continue;
             for (uint32_t n = from; n != kNone; n = nodes[n].parent)
             {
@@ -416,16 +435,24 @@ namespace funkgui::ui
                     const float row = d.computed.usedLineHeight(fontMetrics(d.computed.textStyle()).lineHeight);
                     px = -scroll::wheelPx(delta, smooth, row);
                 }
+                if (!std::isfinite(px) || !std::isfinite(limit))
+                    break;
                 if ((px > 0.0f && off < limit) || (px < 0.0f && off > 0.0f))
                 {
                     off = std::clamp(off + px, 0.0f, limit);
                     moved = true;
+                    movedNode[axis] = n;
                     break;
                 }
             }
         }
         if (moved)
-            place();
+        {
+            // FIX-UI-B (#14): shifts of the scrolled subtree only (no text wrapped again, no order sorted again)
+            for (uint32_t m : movedNode)
+                if (m != kNone)
+                    afterScroll(m);
+        }
         return moved;
     }
 
@@ -433,13 +460,14 @@ namespace funkgui::ui
 
     void View::Impl::endPress()
     {
+        if (pressed)
+            queueChain(nodeByIdent(activeIdent));
         pressed = false;
         dragging = false;
         dragTaken = false;
         activeIdent = 0;
         dragIdent = 0;
         barIdent = 0;
-        dirtyStyle = true;
         paintDirty = true;
     }
 
@@ -482,6 +510,7 @@ namespace funkgui::ui
         im.beginDispatch();
         im.pointer = { e.x, e.y };
         im.pointerInside = true;
+        im.hoverStale = false;
         const uint32_t target = im.hitTest(e.x, e.y, false, nullptr, nullptr);
         im.setHover(target, &e);
         bool v = false;
@@ -521,6 +550,7 @@ namespace funkgui::ui
         im.beginDispatch();
         im.keyboardLast = false;
         im.pointer = { e.x, e.y };
+        im.pointerInside = true;
         if (im.pressed)
             im.endPress();
         const uint32_t target = im.hitTest(e.x, e.y, false, nullptr, nullptr);
@@ -562,7 +592,7 @@ namespace funkgui::ui
                 im.dragIdent = im.nodes[n].ident;
                 break;
             }
-        im.dirtyStyle = true;
+        im.queueChain(target);
         im.paintDirty = true;
 
         uint32_t focusTo = kNone;
@@ -727,15 +757,15 @@ namespace funkgui::ui
         {
             MouseWheelEvent w;
             w.view = { e.x, e.y };
-            w.dx = e.dx;
-            w.dy = e.dy;
+            w.dx = std::isfinite(e.dx) ? e.dx : 0.0f;   // FIX-UI-B (#8)
+            w.dy = std::isfinite(e.dy) ? e.dy : 0.0f;
             w.smooth = e.smooth;
             w.mods = e.mods;
             im.bubble(target, w, Slot::wheel);
             consumed = w.propagationStopped() || w.defaultPrevented();
             if (!w.defaultPrevented())
             {
-                float dx = e.dx, dy = e.dy;
+                float dx = w.dx, dy = w.dy;
                 if (e.mods.shift && dx == 0.0f)
                 {
                     dx = dy;

@@ -27,16 +27,20 @@
 // Tokens: typed named values (colours, numbers, Lengths) that a rule's function reads when a View resolves styles.
 // A View merges, lowest first: its theme's colours (ground, ink100, ink70, ink52, ink32, ink16, accent, accentDim,
 // signal, as funkgui::Theme names them, and `focus` = accent), then the tokens of defaults(), global() and its own
-// sheet. Changing a token (or swapping a whole set) bumps revision(), and the View restyles: the rules themselves
-// stay as they are. A function rule runs once per View and token change (not per element): its result depends on the
-// tokens only. The static setters of a function rule apply first, then the function.
+// sheet. Changing a token (or swapping a whole set, through setTokens() or an assignment to tokens()) bumps
+// revision(), and the View rebuilds (its build() may read the tokens); setting a token to the value it has changes
+// nothing. A function rule runs once per View and token change (not per element): its result depends on the tokens
+// only. The static setters of a function rule apply first, then the function.
 //
-// revision() changes whenever a rule is added or edited (through the Rule& a call returned), a token is set, or the
-// sheet is cleared; values come from one process-wide counter, so two sheets never share one. A View compares the
-// revisions of the sheets it reads at each tick and restyles when one moved.
+// revision() changes whenever a rule is added, edited (through the Rule& a call returned) or removed (a group's
+// clear()), a token changes, or the sheet is cleared; values come from one process-wide counter, so two sheets never
+// share one. A View compares the sheets it reads at each tick: a rule change restyles it (no rebuild), a token change
+// rebuilds it.
 //
 // Matching cost: rules are indexed by the rightmost compound of each selector (its id, else its first class, else its
-// type, else universal), so an element is tested only against rules that can match it.
+// type, else universal), so an element is tested only against rules that can match it; a selector is matched right
+// to left, each run of child-combined compounds at the nearest ancestor where it matches (exact, and linear in the
+// depth times the compounds: no backtracking).
 //
 // Threads: a sheet is the message thread's (the thread its Views run on); global() and defaults() are created on
 // first use and never destroyed.
@@ -93,7 +97,7 @@ namespace funkgui::ui
 
     private:
         const detail::TokenEntry* find(std::string_view name) const;
-        detail::TokenEntry& slot(std::string_view name);
+        detail::TokenEntry& slot(std::string_view name, bool& made);
 
         std::vector<detail::TokenEntry> entries_;
         uint64_t revision_;
@@ -114,11 +118,37 @@ namespace funkgui::ui
 
     private:
         friend class StyleSheet;
+        friend class RuleGroup;
+        friend struct detail::SheetState;
         detail::SheetState* owner_;
         Style       style_{};
         RuleFn      fn_;
         std::string text_;
         bool        valid_ = false;
+        uint64_t    group_ = 0;                      // the group's name hash (0: none)
+        bool        removed_ = false;                // its group was cleared: inert, kept so references stay valid
+    };
+
+    class StyleSheet;
+
+    // A named set of a sheet's rules that can be cleared as a unit (StyleSheet::group). A handle: cheap to copy, valid
+    // while its sheet lives; two handles of one name are the same group.
+    class RuleGroup
+    {
+    public:
+        Rule&  rule(std::string_view selectors);     // as StyleSheet::rule, the rule belonging to the group
+        Rule&  rule(std::string_view selectors, RuleFn fn);
+        // Removes every rule of the group (and their selector errors); the sheet's revision moves when there was one.
+        // A removed rule stays allocated as an inert object (a Rule& kept from it stays valid and does nothing) until
+        // the sheet's clear().
+        void   clear();
+        size_t size() const;                         // rules in the group now
+
+    private:
+        friend class StyleSheet;
+        RuleGroup(StyleSheet& s, uint64_t hash) noexcept : sheet_(&s), hash_(hash) {}
+        StyleSheet* sheet_;
+        uint64_t    hash_;
     };
 
     class StyleSheet
@@ -133,8 +163,16 @@ namespace funkgui::ui
 
         // A rule for a selector list; chain Styled's setters on the result. The reference stays valid for the sheet's
         // life (until clear()).
+        // Refused while a ui::View's build() runs on this thread (it would add a rule each build): the call returns a
+        // scratch rule that belongs to no sheet, and the View counts it (ViewStats::refusedRules). Add rules before
+        // attaching, in onAttach() or update(), or keep them in a group().
         Rule& rule(std::string_view selectors);
         Rule& rule(std::string_view selectors, RuleFn fn);
+
+        // FIX-UI-B: the group of rules named `name` (made on first use). `auto g = StyleSheet::global().group("mine");
+        // g.clear(); g.rule(".x").p(4);` registers a component's or a plug-in instance's rules idempotently. A group's
+        // rules take part in the cascade exactly as the sheet's others, in the order they were added.
+        RuleGroup group(std::string_view name);
 
         // Tokens (see the top).
         StyleSheet& set(std::string_view name, Col c);
@@ -157,6 +195,8 @@ namespace funkgui::ui
         detail::SheetState& state() const noexcept { return *state_; }   // internal: ui::View reads the index
 
     private:
+        friend class RuleGroup;
+        Rule& addRule(std::string_view selectors, RuleFn fn, uint64_t group);
         std::unique_ptr<detail::SheetState> state_;
     };
 }

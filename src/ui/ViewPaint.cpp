@@ -63,6 +63,42 @@ namespace funkgui::ui
 
     // ---- text ---------------------------------------------------------------------------------------------------
 
+    namespace
+    {
+        // FIX-UI-B (whiteSpace pre): t[start, start + len) with each tab replaced by the spaces that reach the next tab
+        // stop (stops every kTabSpaces space advances from the line's start, CSS's tab-size 8), '\r' dropped. Measuring
+        // and painting both use this, so they agree.
+        constexpr int kTabSpaces = 8;
+
+        void expandPre(const std::string& t, size_t start, size_t len, const TextStyle& ts, float space,
+                       std::string& out)
+        {
+            out.clear();
+            const size_t end = std::min(t.size(), start + len);
+            for (size_t i = start; i < end; ++i)
+            {
+                const char ch = t[i];
+                if (ch == '\r')
+                    continue;
+                if (ch != '\t')
+                {
+                    out.push_back(ch);
+                    continue;
+                }
+                const float stop = space * static_cast<float>(kTabSpaces);
+                const float x = out.empty() ? 0.0f : text::width(textAtlas(), out.c_str(), ts);
+                if (!(stop > 0.0f) || !(space > 0.0f) || !std::isfinite(x))
+                {
+                    out.push_back(' ');
+                    continue;
+                }
+                const float next = (std::floor(x / stop) + 1.0f) * stop;
+                const int n = std::max(1, static_cast<int>(std::lround((next - x) / space)));
+                out.append(static_cast<size_t>(std::min(n, kTabSpaces)), ' ');
+            }
+        }
+    }
+
     void View::Impl::prepareText(Node& n)
     {
         const Style& s = n.computed;
@@ -73,6 +109,35 @@ namespace funkgui::ui
         n.gapW = fm.space + 2.0f * ts.tracking;
         n.wordFirst = static_cast<uint32_t>(words.size());
         const std::string& t = n.el->text;
+        if (s.text.whiteSpace == WhiteSpace::pre)
+        {
+            // one word per line, its spaces and tabs kept; a line feed is the only break
+            float maxLine = 0.0f;
+            size_t i = 0;
+            bool firstLine = true;
+            while (i < t.size())
+            {
+                size_t j = t.find('\n', i);
+                if (j == std::string::npos)
+                    j = t.size();
+                expandPre(t, i, j - i, ts, fm.space, scratch);
+                Word wd;
+                wd.start = static_cast<uint32_t>(i);
+                wd.len = static_cast<uint32_t>(j - i);
+                wd.w = scratch.empty() ? 0.0f : text::width(atlas, scratch.c_str(), ts);
+                if (!std::isfinite(wd.w))
+                    wd.w = 0.0f;
+                wd.breakBefore = !firstLine;
+                firstLine = false;
+                maxLine = std::max(maxLine, wd.w);
+                words.push_back(wd);
+                i = j + 1;                           // a trailing line feed makes no empty last line (CSS)
+            }
+            n.wordCount = static_cast<uint32_t>(words.size()) - n.wordFirst;
+            n.textMinW = maxLine;
+            n.textMaxW = maxLine;
+            return;
+        }
         const bool nowrap = s.text.whiteSpace == WhiteSpace::nowrap;
         bool pendingBreak = false;
         size_t i = 0;
@@ -124,7 +189,7 @@ namespace funkgui::ui
     {
         maxW = 0.0f;
         count = 0;
-        const bool nowrap = n.computed.text.whiteSpace == WhiteSpace::nowrap;
+        const bool nowrap = n.computed.text.whiteSpace != WhiteSpace::normal;   // nowrap, pre
         Line cur;
         bool open = false;
         const auto close = [&]()
@@ -181,10 +246,13 @@ namespace funkgui::ui
             return;
         const Style& s = n.computed;
         const TextStyle ts = s.textStyle();
+        if (!std::isfinite(ts.px) || !(ts.px > 0.0f) || !std::isfinite(n.lineH))
+            return;                                  // FIX-UI-B (#9)
         const FontMetrics fm = fontMetrics(ts);
         const Col col = faded(s.text.color, n.opacity);
         if (col.a == 0)
             return;
+        const bool pre = s.text.whiteSpace == WhiteSpace::pre;
         const FontAtlasSdf& atlas = textAtlas();
         const bool ellipsis = s.text.textOverflow == TextOverflow::ellipsis;
         const Align align = s.text.textAlign;
@@ -194,13 +262,21 @@ namespace funkgui::ui
         {
             const Line& ln = lines[n.lineFirst + li];
             scratch.clear();
-            for (uint32_t k = 0; k < ln.words; ++k)
+            if (pre)
             {
-                const Word& wd = words[ln.firstWord + k];
-                if (k > 0)
-                    scratch.push_back(' ');
-                scratch.append(t, wd.start, wd.len);
+                const Word& wd = words[ln.firstWord];
+                expandPre(t, wd.start, wd.len, ts, fm.space, scratch);
+                if (scratch.empty())
+                    continue;
             }
+            else
+                for (uint32_t k = 0; k < ln.words; ++k)
+                {
+                    const Word& wd = words[ln.firstWord + k];
+                    if (k > 0)
+                        scratch.push_back(' ');
+                    scratch.append(t, wd.start, wd.len);
+                }
             const char* str = scratch.c_str();
             float lineW = ln.w;
             if (ellipsis && ln.w > content.w + 0.01f)
@@ -214,6 +290,8 @@ namespace funkgui::ui
             const float top = content.y + static_cast<float>(li) * n.lineH + (n.lineH - em) * 0.5f;
             const float baseline = c.snapY(top + fm.ascent);
             const float yTop = baseline - fm.ascent;
+            if (!std::isfinite(yTop) || !std::isfinite(content.x) || !std::isfinite(content.w))
+                return;
             float x = content.x;
             if (align == Align::centre)
                 x = content.x + content.w * 0.5f;
@@ -226,15 +304,29 @@ namespace funkgui::ui
 
     // ---- boxes --------------------------------------------------------------------------------------------------
 
-    void View::Impl::paintBox(Canvas& c, const Node& n, const Rect& r)
+    namespace
+    {
+        float fin(float v) noexcept { return std::isfinite(v) ? v : 0.0f; }
+        bool finShadow(const BoxShadow& s) noexcept
+        {
+            return std::isfinite(s.x) && std::isfinite(s.y) && std::isfinite(s.blur) && std::isfinite(s.spread);
+        }
+    }
+
+    // FIX-UI-B (#9): every number handed to the Canvas is finite: a non-finite radius or border width counts as 0, a
+    // shadow or outline with one is left out.
+    void View::Impl::paintBox(Canvas& c, const Node& n, const Rect& r, bool withOutline)
     {
         const VisualProps& v = n.computed.visual;
-        const Edges<float>& bw = n.computed.layout.border;
-        const Corners<float>& rad = v.borderRadius;
-        const float op = n.opacity;
+        const Edges<float> bw{ fin(n.computed.layout.border.top), fin(n.computed.layout.border.right),
+                               fin(n.computed.layout.border.bottom), fin(n.computed.layout.border.left) };
+        const Corners<float> rad{ fin(v.borderRadius.topLeft), fin(v.borderRadius.topRight),
+                                  fin(v.borderRadius.bottomRight), fin(v.borderRadius.bottomLeft) };
+        const float op = std::isfinite(n.opacity) ? n.opacity : 0.0f;
 
-        for (int i = 0; i < v.shadowCount; ++i)
-            paintShadow(c, r, v.shadows[i], rad, op);
+        for (int i = 0; i < v.shadowCount && i < VisualProps::kMaxShadows; ++i)
+            if (finShadow(v.shadows[i]))
+                paintShadow(c, r, v.shadows[i], rad, op);
 
         const bool uniform = bw.top == bw.right && bw.top == bw.bottom && bw.top == bw.left
                           && v.borderColor.top.r == v.borderColor.right.r && v.borderColor.top.g == v.borderColor.right.g
@@ -272,7 +364,18 @@ namespace funkgui::ui
             if (bw.right > 0.0f && cr.a > 0 && midH > 0.0f)
                 c.rrect(r.right() - bw.right, midY, bw.right, midH, 0.0f, cr);
         }
-        if (v.outlineWidth > 0.0f && v.outlineColor.a > 0)
+        if (withOutline)
+            paintOutline(c, n, r);
+    }
+
+    void View::Impl::paintOutline(Canvas& c, const Node& n, const Rect& r)
+    {
+        const VisualProps& v = n.computed.visual;
+        const Corners<float> rad{ fin(v.borderRadius.topLeft), fin(v.borderRadius.topRight),
+                                  fin(v.borderRadius.bottomRight), fin(v.borderRadius.bottomLeft) };
+        const float op = std::isfinite(n.opacity) ? n.opacity : 0.0f;
+        if (v.outlineWidth > 0.0f && std::isfinite(v.outlineWidth) && std::isfinite(v.outlineOffset)
+            && v.outlineColor.a > 0)
         {
             const float g = v.outlineOffset + v.outlineWidth;
             const Rect o = r.expanded(g);
@@ -286,7 +389,7 @@ namespace funkgui::ui
 
     void View::Impl::paintImage(Canvas& c, const Node& n, const Rect& content)
     {
-        const uint32_t id = n.el->anim != nullptr ? n.el->anim->id() : n.el->imageId;
+        const uint32_t id = n.mediaId;               // FIX-UI-B (#5): read at placement, never from the picture here
         const float iw = static_cast<float>(images::width(id)), ih = static_cast<float>(images::height(id));
         if (!(iw > 0.0f) || !(ih > 0.0f) || content.isEmpty())
             return;
@@ -317,34 +420,45 @@ namespace funkgui::ui
             return;
         const Rect vis{ x0, y0, x1 - x0, y1 - y0 };
         const Rect uv{ (vis.x - dst.x) / dst.w, (vis.y - dst.y) / dst.h, vis.w / dst.w, vis.h / dst.h };
-        c.image(id, vis, n.computed.visual.borderRadius.topLeft, n.opacity, uv);
+        if (!finiteRect(vis) || !finiteRect(uv))
+            return;
+        c.image(id, vis, fin(n.computed.visual.borderRadius.topLeft), n.opacity, uv);
     }
 
     void View::Impl::paintSvg(Canvas& c, const Node& n, const Rect& content)
     {
-        media::SvgPicture* p = n.el->svg;
-        if (p == nullptr || p->id() == 0 || content.isEmpty())
+        if (n.mediaId == 0 || content.isEmpty())
             return;
-        c.image(p->id(), p->fit(content), 0.0f, n.opacity);
+        const Rect r{ content.x + n.mediaFit.x, content.y + n.mediaFit.y, n.mediaFit.w, n.mediaFit.h };
+        if (finiteRect(r))
+            c.image(n.mediaId, r, 0.0f, n.opacity);
     }
 
     void View::Impl::tickMedia(float dt)
     {
-        bool playing = false;
-        std::vector<const media::AnimatedPicture*> seen;
-        for (const Node& n : nodes)
+        bool playing = false, moved = false;
+        mediaSeen.clear();
+        for (uint32_t i : mediaNodes)                // FIX-UI-B (#14): the media nodes only, no allocation
         {
+            const Node& n = nodes[i];
             media::AnimatedPicture* a = n.el->anim;
             if (a == nullptr || !n.displayed || !*a)
                 continue;
-            if (std::find(seen.begin(), seen.end(), a) != seen.end())
+            if (std::find(mediaSeen.begin(), mediaSeen.end(), a) != mediaSeen.end())
                 continue;
-            seen.push_back(a);
+            mediaSeen.push_back(a);
             if (a->advance(dt))
+            {
                 paintDirty = true;
+                moved = true;
+            }
             if (a->playing() && !a->finished() && a->frameCount() > 1)
                 playing = true;
         }
+        if (moved)
+            for (uint32_t i : mediaNodes)
+                if (nodes[i].el->anim != nullptr)
+                    syncMediaNode(i);
         animating = playing;
     }
 
@@ -366,15 +480,32 @@ namespace funkgui::ui
 
     // ---- the tree ------------------------------------------------------------------------------------------------
 
+    // FIX-UI-B (#14): a subtree whose bounds (sub) miss the clip it is seen through, or the view, records nothing (the
+    // Canvas would drop it all: the frame is the same).
     void View::Impl::paint(Canvas& c, const Theme& th, uint32_t i, int clipDepth)
     {
         const Node& n = nodes[i];
         if (!n.displayed)
             return;
+        Ink view{ -1.0f, -1.0f, static_cast<float>(w) + 1.0f, static_cast<float>(h) + 1.0f };
+        if (n.clipped)
+        {
+            const Ink cl = Ink::of(n.clip, 1.0f);
+            view = { std::max(view.x0, cl.x0), std::max(view.y0, cl.y0), std::min(view.x1, cl.x1),
+                     std::min(view.y1, cl.y1) };
+        }
+        if (!n.sub.meets(view))
+        {
+            ++stats.culled;
+            return;
+        }
+        ++stats.painted;
         const Rect r = screenBorder(i);
+        if (!finiteRect(r))
+            return;
         if (n.visible())
         {
-            paintBox(c, n, r);
+            paintBox(c, n, r, i != focusOutlineNode);
             const Rect content = screenContent(i);
             switch (n.el->kind)
             {
@@ -404,7 +535,8 @@ namespace funkgui::ui
                         info.checked = n.el->checked;
                         info.selected = n.el->selected;
                         info.time = time;
-                        n.el->paint(c, content, info);
+                        if (finiteRect(content))
+                            n.el->paint(c, content, info);
                     }
                     break;
                 case ElementKind::div:
@@ -428,17 +560,59 @@ namespace funkgui::ui
             paintScrollbars(c, th, i);
     }
 
+    // FIX-UI-B: the focused element's outline is painted after its layer (the tree, or its overlay), outside the
+    // clips of its ancestors but inside the nearest one grown by the outline's reach, so a ring at a clip's edge shows
+    // whole and one scrolled far out of view does not.
+    void View::Impl::paintFocusOutline(Canvas& c, uint16_t layer)
+    {
+        if (focusOutlineNode == kNone || nodes[focusOutlineNode].layer != layer)
+            return;
+        const Node& n = nodes[focusOutlineNode];
+        if (!n.visible())
+            return;
+        const VisualProps& v = n.computed.visual;
+        const Rect r = screenBorder(focusOutlineNode);
+        if (!finiteRect(r))
+            return;
+        bool pushed = false;
+        if (n.clipped)
+        {
+            const float g = std::fabs(fin(v.outlineOffset)) + fin(v.outlineWidth) + 1.0f;
+            const Rect cl = n.clip.expanded(g);
+            const float x0 = c.snapX(std::max(0.0f, cl.x)), y0 = c.snapY(std::max(0.0f, cl.y));
+            const float x1 = c.snapX(std::min(static_cast<float>(w), cl.right()));
+            const float y1 = c.snapY(std::min(static_cast<float>(h), cl.bottom()));
+            if (!(x1 > x0) || !(y1 > y0))
+                return;
+            c.pushClip({ x0, y0, x1 - x0, y1 - y0 });
+            pushed = true;
+        }
+        paintOutline(c, n, r);
+        if (pushed)
+            c.popClip();
+    }
+
     void View::draw(Canvas& c, const Theme& th)
     {
         auto& im = *impl_;
         ++im.stats.draws;
         im.paintDirty = false;
         im.drawnDpi = c.dpi();
+        im.stats.painted = 0;
+        im.stats.culled = 0;
         if (im.nodes.empty())
             return;
+        ++im.dispatchDepth;                          // FIX-UI-B (#1): a canvas() callback cannot rebuild under draw()
+        const uint32_t f = im.nodeByIdent(im.focusIdent);
+        im.focusOutlineNode = f != kNone && im.nodes[f].computed.visual.outlineWidth > 0.0f ? f : kNone;
         im.paint(c, th, 0, c.clipDepth());
+        im.paintFocusOutline(c, 0);
         for (const OverlayRec& o : im.overlays)      // the overlay layer, in call order
             if (o.node < im.nodes.size())
+            {
                 im.paint(c, th, o.node, c.clipDepth());
+                im.paintFocusOutline(c, im.nodes[o.node].layer);
+            }
+        --im.dispatchDepth;
     }
 }

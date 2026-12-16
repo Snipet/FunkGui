@@ -10,6 +10,7 @@
 #include <funkgui/ui/Layout.h>
 #include <funkgui/ui/View.h>
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -20,6 +21,54 @@
 namespace funkgui::ui
 {
     inline constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+    // FIX-UI-B (#15): elements nested deeper than this are not flattened (nor laid out, painted or hit-tested); the
+    // same value as ui::kMaxDepth (FIX-UI-A's Layout.h), local until the two branches meet.
+    inline constexpr int kViewMaxDepth = 256;
+
+    // How far a canvas() callback is assumed to draw outside its element's border box (culling; View.h).
+    inline constexpr float kCanvasInk = 32.0f;
+
+    // A screen-space rectangle as edges; empty when x0 > x1 (FIX-UI-B: paint and hit culling).
+    struct Ink
+    {
+        float x0 = 1.0f, y0 = 1.0f, x1 = 0.0f, y1 = 0.0f;
+        bool empty() const noexcept { return !(x0 <= x1 && y0 <= y1); }
+        void add(const Ink& o) noexcept
+        {
+            if (o.empty())
+                return;
+            if (empty())
+            {
+                *this = o;
+                return;
+            }
+            x0 = x0 < o.x0 ? x0 : o.x0;
+            y0 = y0 < o.y0 ? y0 : o.y0;
+            x1 = x1 > o.x1 ? x1 : o.x1;
+            y1 = y1 > o.y1 ? y1 : o.y1;
+        }
+        bool meets(const Ink& o) const noexcept
+        {
+            return !empty() && !o.empty() && x0 <= o.x1 && o.x0 <= x1 && y0 <= o.y1 && o.y0 <= y1;
+        }
+        bool contains(float x, float y) const noexcept { return x >= x0 && x <= x1 && y >= y0 && y <= y1; }
+        static Ink of(const Rect& r, float grow = 0.0f) noexcept
+        {
+            Ink k{ r.x - grow, r.y - grow, r.x + r.w + grow, r.y + r.h + grow };
+            if (!(std::isfinite(k.x0) && std::isfinite(k.y0) && std::isfinite(k.x1) && std::isfinite(k.y1)))
+                return Ink{};
+            return k;
+        }
+    };
+
+    // The one clamp of src/ui (FIX-UI-B; REVIEW-A #8, REVIEW-C #9): NaN lands on lo, never passes through.
+    inline float clampSafe(float v, float lo, float hi) noexcept { return v > lo ? (v < hi ? v : hi) : lo; }
+
+    inline bool finiteRect(const Rect& r) noexcept
+    {
+        return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.w) && std::isfinite(r.h);
+    }
 
     inline constexpr uint32_t stateBit(State s) noexcept { return 1u << static_cast<unsigned>(s); }
 
@@ -73,6 +122,7 @@ namespace funkgui::ui
         const void* type = nullptr;
         void*       p = nullptr;
         void (*destroy)(void*) = nullptr;
+        uint32_t    used = 0;                        // FIX-UI-B (#4): the generation that last asked for it
     };
 
     struct Word
@@ -93,6 +143,7 @@ namespace funkgui::ui
         const detail::ElementData* el = nullptr;
         View::Impl* owner = nullptr;
         uint32_t parent = kNone, firstChild = kNone, next = kNone, childCount = 0, index = 0;
+        uint32_t end = 0;                            // FIX-UI-B: its subtree is nodes [this, end) (preorder)
         uint64_t ident = 0;
         uint64_t idHash = 0;
         uint32_t states = 0;
@@ -116,6 +167,12 @@ namespace funkgui::ui
         uint32_t lineFirst = 0, lineCount = 0;
         float    textMaxW = 0.0f, textMinW = 0.0f, lineH = 0.0f, gapW = 0.0f;
         bool     paragraphs = false;                 // the text has a line feed that breaks
+        // FIX-UI-B: media read at placement (tick, layout), so draw() never touches a user-owned picture
+        uint32_t mediaId = 0;
+        Rect     mediaFit{};                         // the svg's drawn rectangle, relative to the content box
+        // FIX-UI-B (#14): culling. ink: what its own box paints (shadows, outline, text overflow), screen px; sub: ink
+        // and its descendants' (for an effective clip: ink and its padding box)
+        Ink      ink{}, sub{}, inkExt{};
 
         bool canScrollX() const noexcept { return computed.layout.overflowX == Overflow::scroll; }
         bool canScrollY() const noexcept { return computed.layout.overflowY == Overflow::scroll; }
@@ -123,6 +180,8 @@ namespace funkgui::ui
         {
             return computed.layout.overflowX != Overflow::visible || computed.layout.overflowY != Overflow::visible;
         }
+        // Its clip is applied to its children (Canvas nests kMaxClips clips; deeper ones are ignored).
+        bool clipsChildren() const noexcept { return clips() && clipDepth + 1 <= Canvas::kMaxClips; }
         // Visible: its own box and content paint (visibility is inherited).
         bool visible() const noexcept { return displayed && computed.visual.visibility == Visibility::visible; }
     };
@@ -198,7 +257,7 @@ namespace funkgui::ui
         CommandKind kind;
         uint64_t    idHash = 0;
         float       x = 0.0f, y = 0.0f;
-        int         tries = 0;
+        uint32_t    gen = 0;                         // FIX-UI-B (#3): kept unresolved until a build after this one
     };
 
     struct View::Impl
@@ -274,11 +333,25 @@ namespace funkgui::ui
         bool     paintDirty = true, frameRequested = false;
         int      dispatchDepth = 0;
         bool     inBuild = false, inTick = false, handlerRan = false;
-        uint64_t sheetRev[3] = { 0, 0, 0 };
+        uint64_t sheetRev[3] = { 0, 0, 0 };        // rules revisions seen
+        uint64_t tokenRev[3] = { 0, 0, 0 };        // FIX-UI-B: token revisions seen
         Tokens   merged;
         uint64_t mergedFrom = 0;                     // a hash of the revisions merged
-        std::vector<Command> commands;
+        std::vector<Command> commands, commandScratch, commandKeep;
+        bool     runningCommands = false;
         ViewStats stats;
+        // FIX-UI-B
+        bool     refreshing = false;                 // refresh() runs (it is not re-entrant)
+        bool     laidOut = false;                    // a layout happened: onLayout() at the end of the round
+        bool     hoverStale = false;                 // the content moved under the pointer: hit-test again
+        std::vector<uint32_t> styleQueue;            // nodes whose states changed: restyleSome()
+        std::vector<uint8_t>  styleFlags;
+        std::vector<uint32_t> geomScratch, sortScratch, svgScratch;
+        std::vector<uint32_t> chainOld, chainNew, focusStops;
+        std::vector<uint32_t> mediaNodes;            // image (animated) and svg nodes
+        std::vector<const void*> mediaSeen;
+        Style    rootBase{};
+        uint32_t focusOutlineNode = kNone;           // draw(): the focused node, whose outline paints after its layer                         // what the root inherits from
 
         // a11y
         uint32_t a11yRev = 1;
@@ -305,7 +378,17 @@ namespace funkgui::ui
         void     flatten();
         void     restyle(bool afterBuild);
         void     relayout();
-        void     place();                            // boxes, scroll clamps, shifts, clips, paint order, text lines
+        void     placeBoxes();                       // after a layout: boxes, text lines, paint order, then the rest
+        void     placeShifts(uint32_t first, uint32_t end);   // shifts, clamps, opacity, clips, bounds, ink, overlays
+        void     afterScroll(uint32_t n);            // placeShifts for a scrolled container and the overlays
+        void     sortChildren(uint32_t n);           // n's children in paint order
+        void     computeInk(uint32_t i);
+        void     growUp(uint32_t i);                 // ancestors' sub grown by i's
+        void     syncMedia();                        // every media node's id (svg rasters for its box and tint)
+        void     syncMediaNode(uint32_t i);
+        bool     styleNode(uint32_t i, bool afterBuild);   // the cascade for one node; true when its layout changed
+        void     restyleSome();                      // the queued nodes, and what depends on them
+        void     queueChain(uint32_t from);          // from and its ancestors into styleQueue
         void     refresh();                          // end of an event or tick: rebuild / restyle as needed
         void     runCommands();
         void     updateA11y();
@@ -350,7 +433,9 @@ namespace funkgui::ui
         void     wrapText(const Node& n, float width, std::vector<Line>* out, float& maxW, uint32_t& count) const;
         void     layoutText(Node& n);
         void     paint(Canvas& c, const Theme& th, uint32_t n, int clipDepth);
-        void     paintBox(Canvas& c, const Node& n, const Rect& r);
+        void     paintBox(Canvas& c, const Node& n, const Rect& r, bool withOutline);
+        void     paintOutline(Canvas& c, const Node& n, const Rect& r);
+        void     paintFocusOutline(Canvas& c, uint16_t layer);
         void     paintText(Canvas& c, const Node& n, const Rect& content);
         void     paintImage(Canvas& c, const Node& n, const Rect& content);
         void     paintScrollbars(Canvas& c, const Theme& th, uint32_t n);

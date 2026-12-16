@@ -506,7 +506,7 @@ namespace funkgui::ui
                 st.scrollX = caretX - avail + 2.0f;
             if (caretX - st.scrollX < 0.0f)
                 st.scrollX = caretX;
-            st.scrollX = std::clamp(st.scrollX, 0.0f, std::max(0.0f, textW + 2.0f - avail));
+            st.scrollX = clampSafe(st.scrollX, 0.0f, std::max(0.0f, textW + 2.0f - avail));
         }
         else
             st.scrollX = 0.0f;

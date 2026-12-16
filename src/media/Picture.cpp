@@ -295,8 +295,10 @@ namespace funkgui::media
 
     SvgPicture::SvgPicture(SvgPicture&& o) noexcept
         : doc_(std::move(o.doc_)), id_(std::exchange(o.id_, 0u)), pw_(std::exchange(o.pw_, 0)),
-          ph_(std::exchange(o.ph_, 0)), rasters_(o.rasters_), hasTint_(o.hasTint_), tint_(o.tint_), mode_(o.mode_)
+          ph_(std::exchange(o.ph_, 0)), rasters_(o.rasters_), hasTint_(o.hasTint_), tint_(o.tint_), mode_(o.mode_),
+          variants_(std::move(o.variants_)), clock_(o.clock_), pass_(o.pass_)
     {
+        o.variants_.clear();
     }
 
     SvgPicture& SvgPicture::operator=(SvgPicture&& o) noexcept
@@ -312,6 +314,10 @@ namespace funkgui::media
             hasTint_ = o.hasTint_;
             tint_ = o.tint_;
             mode_ = o.mode_;
+            variants_ = std::move(o.variants_);
+            o.variants_.clear();
+            clock_ = o.clock_;
+            pass_ = o.pass_;
         }
         return *this;
     }
@@ -322,6 +328,9 @@ namespace funkgui::media
             images::remove(id_);
         id_ = 0;
         pw_ = ph_ = 0;
+        for (const Variant& v : variants_)
+            images::remove(v.id);
+        variants_.clear();
     }
 
     SvgPicture SvgPicture::fromFile(const char* utf8Path, std::string* why)
@@ -366,21 +375,85 @@ namespace funkgui::media
         return std::clamp(side, 1, images::kMaxSide);
     }
 
+    namespace
+    {
+        // The raster size idFor() makes for a box (Svg.h's ladder rule); false when the ladder answers nothing.
+        bool rasterSize(const SvgDocument& doc, float logicalW, float logicalH, float dpi, int& pw, int& ph)
+        {
+            const double W = doc.width(), H = doc.height();
+            const double s = std::min(static_cast<double>(logicalW) * dpi / W, static_cast<double>(logicalH) * dpi / H);
+            const int Lq = SvgPicture::quantisedSide(static_cast<float>(std::max(W, H) * s));
+            if (Lq < 1)
+                return false;
+            pw = Lq;
+            ph = Lq;
+            if (W >= H)
+                ph = std::clamp(static_cast<int>(std::lround(Lq * H / W)), 1, images::kMaxSide);
+            else
+                pw = std::clamp(static_cast<int>(std::lround(Lq * W / H)), 1, images::kMaxSide);
+            return true;
+        }
+
+        bool sameCol(const Col& a, const Col& b) noexcept { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
+    }
+
+    uint32_t SvgPicture::idFor(float logicalW, float logicalH, float dpi, const Col* tint, Tint mode)
+    {
+        if (!doc_ || !std::isfinite(logicalW) || !std::isfinite(logicalH) || !std::isfinite(dpi) || !(logicalW > 0.0f)
+            || !(logicalH > 0.0f) || !(dpi > 0.0f))
+            return 0;
+        int pw = 0, ph = 0;
+        if (!rasterSize(doc_, logicalW, logicalH, dpi, pw, ph))
+            return 0;
+        const bool has = tint != nullptr;
+        ++clock_;
+        for (Variant& v : variants_)
+            if (v.pw == pw && v.ph == ph && v.hasTint == has && (!has || (v.mode == mode && sameCol(v.tint, *tint))))
+            {
+                v.used = clock_;
+                v.pass = pass_;
+                return v.id;
+            }
+        // trim to make room: the least recently used variants not pinned by this pass
+        while (variants_.size() >= static_cast<size_t>(kMaxVariants))
+        {
+            size_t victim = variants_.size();
+            for (size_t i = 0; i < variants_.size(); ++i)
+                if (variants_[i].pass != pass_ && (victim == variants_.size() || variants_[i].used < variants_[victim].used))
+                    victim = i;
+            if (victim == variants_.size())
+                break;                                   // all pinned: grow past the bound for now
+            images::remove(variants_[victim].id);
+            variants_.erase(variants_.begin() + static_cast<std::ptrdiff_t>(victim));
+        }
+        Bitmap b;
+        if (!doc_.rasterise(pw, ph, b, tint, mode))
+            return 0;
+        const uint32_t id = allocateId();
+        if (!images::set(id, b.w, b.h, b.rgba.data()))
+            return 0;
+        Variant v;
+        v.id = id;
+        v.pw = pw;
+        v.ph = ph;
+        v.hasTint = has;
+        v.tint = has ? *tint : Col{};
+        v.mode = mode;
+        v.used = clock_;
+        v.pass = pass_;
+        variants_.push_back(v);
+        ++rasters_;
+        return id;
+    }
+
     uint32_t SvgPicture::idFor(float logicalW, float logicalH, float dpi)
     {
         if (!doc_ || !std::isfinite(logicalW) || !std::isfinite(logicalH) || !std::isfinite(dpi) || !(logicalW > 0.0f)
             || !(logicalH > 0.0f) || !(dpi > 0.0f))
             return 0;
-        const double W = doc_.width(), H = doc_.height();
-        const double s = std::min(static_cast<double>(logicalW) * dpi / W, static_cast<double>(logicalH) * dpi / H);
-        const int Lq = quantisedSide(static_cast<float>(std::max(W, H) * s));
-        if (Lq < 1)
+        int pw = 0, ph = 0;
+        if (!rasterSize(doc_, logicalW, logicalH, dpi, pw, ph))
             return id_;
-        int pw = Lq, ph = Lq;
-        if (W >= H)
-            ph = std::clamp(static_cast<int>(std::lround(Lq * H / W)), 1, images::kMaxSide);
-        else
-            pw = std::clamp(static_cast<int>(std::lround(Lq * W / H)), 1, images::kMaxSide);
         if (id_ != 0 && pw == pw_ && ph == ph_)
             return id_;
         Bitmap b;
