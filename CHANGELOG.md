@@ -3,6 +3,179 @@
 Every entry states its **golden impact** (`none`, `atlas`, or `geometry: <widgets>`) so consumers can plan
 re-blessing (FCompressor docs/design/02-funkgui-and-ui.md §1.10). Tags are annotated `v0.MINOR.PATCH` on `main`.
 
+## v0.29.0 — 2026-12-16 · MINOR: a UI layer for applications (elements, flexbox, style sheets, components, text fields, transitions), several windows, loadable fonts, image/GIF/SVG decoding, gradients and shadows, fifteen examples
+
+FunkGui becomes a general-purpose native UI library for desktop applications as well as the plug-ins' toolkit: the
+README is rewritten around that. Every addition is new code beside the old (new headers, new side lists, members
+appended with defaults), so a plug-in's editor is what it was.
+
+Golden impact: **none** (no golden file changed and none was added; nothing an existing Panel records, draws, dumps,
+fingerprints or rasterises from finite input differs, and no shader file that existed changed: `vs_ui.sc`,
+`vs_ui_inst.sc` and `fs_ui.sc` are byte-identical). Every new test uses spec rows only. In every configuration:
+`fg.ui.element`, `fg.ui.events`, `fg.ui.layout`, `fg.ui.layout_robust`, `fg.ui.media`, `fg.ui.paint`, `fg.ui.style`,
+`fg.ui.stylesheet`, `fg.ui.text`, `fg.ui.view`, `fg.ui.components`, `fg.ui.components.fonts`,
+`fg.ui.components.sheet`, `fg.ui.transition`, `fg.ui.textarea`, `fg.ui.codeeditor`, `fg.ui.builder_copies`,
+`fg.ui.fix.selector`, `fg.ui.fix.view`, `fg.ui.fixc.api`, `fg.ui.fixc.review`, `fg.media.decode`, `fg.media.picture`,
+`fg.media.robust`, `fg.media.svg`, `fg.media.budget`, `fg.canvas.gradient`, `fg.canvas.gradient_guard`,
+`fg.canvas.guard`, `fg.canvas.shadow`, `fg.canvas.textrun`, `fg.text.fonts`, `fg.text.hostile`, `fg.text.ellipsis`,
+`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options` and `fg.examples`; with `FUNKGUI_WITH_DESKTOP`
+`fg.desktop.app`, `fg.desktop.gradient`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
+`fg.ui.desktop` and `fg.examples.run.<name>`; with JUCE and bgfx `fg.ui.editorhost` and `fg.editorhost.keys`; under
+Emscripten the page `fg.web.view` (label `live`). `fg.desktop.menu`'s 40 golden rows are still candidates from v0.28.0
+(`tools/verify.sh` lists them as MISSING; the test passes). `fg.shader.hash` does not pin `fs_gradient` yet: its rows
+would be golden rows, the owner's to add.
+
+**Changes for a consumer** (a plug-in on `EditorHost`):
+- Nothing an existing Panel records or draws from finite input changes, and no existing function changed its
+  signature. Two behaviours did: a Canvas call that would record a non-finite number (or overflows near `FLT_MAX`, or
+  text at px 0) now records nothing and is counted in `PrimList::rejected`; and `EditorHost` now sends key releases
+  and F1 to F12 and Insert (below), so a key's release is consumed when its press was.
+- **Appended enumerators:** `Key` gained `f1`…`f12` and `insert`, `Cursor` gained `text`, `resizeNwSe`, `resizeNeSw`,
+  `resizeAll`, `wait` and `progress` (the old values keep their numbers). A consumer's own `switch` over `Key` or
+  `Cursor` without a `default:` now warns (`-Wswitch`), which `-Werror` makes an error.
+- **Appended members with defaults:** `KeyEvent::repeat`; `TextStyle::font` (0, the bundled face, as before);
+  `Panel::keyUp`, `wantsTextInput` (true, as every host behaved), `textInputRect` and `textComposition`;
+  `HostServices::dpi()` (default 1; every FunkGui host implements it) and `setWindowTitle()` (default nothing;
+  `EditorHost` leaves it so); `PrimList::rejected`, `gradients`, `textRuns`. A Panel or host of the consumer's own
+  with a member function of one of those names should check that it means the same.
+- **Picture ids:** `media::Picture` and its kin take registry ids from `0x80000000` up; a product's own
+  `images::set()` ids must stay below.
+- **More code in every target that links `FunkGui::core`:** the new library sources join each target: `src/ui/*`,
+  `src/media/*`, `src/text/Fonts.cpp` and `TrueType.cpp`, `src/canvas/CanvasPaint.cpp` and `CanvasText.cpp`, and with
+  bgfx `src/gpu/GradientGpu.cpp` and `TextGpu.cpp`. They compile the vendored stb_image,
+  stb_truetype and nanosvg with internal linkage only (a target with its own copy of any of them does not collide).
+- **Licences:** stb_image and stb_truetype are MIT or public domain, nanosvg zlib (`third_party/README.md`).
+  `funkgui_add_font()` now bundles `stb-LICENSE.txt` and `nanosvg-LICENSE.txt` with the others, and works without
+  bgfx too (before, it did nothing there); only a harness-only build has nothing to bundle.
+
+What is new:
+- **`funkgui::ui`** (`ui/Ui.h`; core, plain C++): `Length` and colour helpers (`rgb`, `rgba`, `hsl`, …); `Style`
+  (layout, visual and text groups, a set mask, `refine`, `inheritFrom`, `changes`, `lerp`) and `Styled<D>`, the fluent
+  GPUI/Tailwind-style setters, each an `&`/`&&` pair so chains move; `LayoutTree`, CSS Flexible Box Level 1 in
+  border-box with Chromium as its oracle (not implemented: baseline alignment, `order`, `visibility: collapse`,
+  right-to-left and writing modes, `safe`/`unsafe`, min/max through aspect-ratio); `Element` (`div`, `text`, `image`,
+  `svg`, `canvas`, `spacer`; block-like by default, a row with `flex()`), ids, keys, classes and type names, state
+  refinements, bubbling events with `stopPropagation`/`preventDefault`, pointer capture and drags, focus traversal and
+  `:focus-visible`, text input and input-method composition, `onScroll`, `onTick`, `a11yValueFn`, accessibility items;
+  `WhiteSpace::pre`; `StyleSheet` (selectors over type, `#id`, `.class`, pseudo-classes, `:nth-child()`, descendant
+  and child combinators, lists; specificity and order; the layers built-in < `defaults()` < `global()` < the View's <
+  inline < refinements; tokens for theming; `group(name)`; no CSS text parser); and `View`, a `Panel` that builds only
+  when something changed, says `needsDraw()` false when idle, retains state by id or key (`cx.state<T>`), scrolls
+  with overlay scrollbars, stacks as CSS's simple stacking, multiplies opacity down the subtree (no offscreen group),
+  clips rectangles (eight deep), culls what is outside the clip, wraps, aligns and ellipsises text, nests elements at
+  most `ui::kMaxDepth` (128) deep, and puts elements on an overlay layer (`cx.overlay`: anchored placement, light
+  dismiss, focus trap, overlays inside overlays). `ViewOptions` takes designated initialisers or a fluent form
+  (`size`, `minSize`, `fixed`, `grid`, `defaultFont`); `View::onLayout()`, `setDefaultFont()`, `tokens()`. A View runs
+  under `HeadlessHost`, `DesktopHost` and `App`, `WebHost` and `EditorHost`.
+- **Components** (`ui/Components.h`), controlled (a value and a callback): `label`, `button` (with an icon),
+  `iconButton`, `checkbox`, `toggle`, `radio`, `radioGroup` (an int or an enum), `slider` (whole wheel notches:
+  `MouseWheelEvent::notches`), `progress`, `progressIndeterminate`, `textInput` (UTF-8, selection, clipboard, undo,
+  composition, password), `select`, `contextMenu`, `tabs` (one panel, or every panel kept mounted), `separator`,
+  `badge`, `virtualList` (exact to 10^7 rows and beyond), `Element::tooltip`, `popover`, `modal` and `dialog`; styled
+  by rules in `StyleSheet::defaults()` on their types and part classes, coloured by tokens derived from the theme
+  (`ui::componentTokens`).
+- **Text fields:** `textArea` (`ui/TextArea.h`), the multi-line prose field: any loaded face, UTF-8 caret stops over
+  combining marks, `pre-wrap` soft wrapping, visual-line navigation, mouse selection with auto-scroll, clipboard,
+  undo and redo as deltas within a byte bound, inline composition, `maxLength`, placeholder, read-only, rows or
+  auto-grow, state per `documentKey`. `codeEditor` (`ui/CodeEditor.h`), the `TextEditor` widget in a View:
+  highlighting with a palette from the tokens (`codeEditorPalette`), line numbers, find, a minimap; ASCII only.
+- **Transitions** (`ui/Transition.h`): `transition(seconds, easing, delay)` on an element, a refinement or a rule
+  animates paint properties (colours, gradients, radii, opacity, shadows, outline, text colour, `translate`); layout
+  properties switch at once; `appear()` enter transitions (no exit transitions); `animate()` for `canvas()`;
+  `cx.tween`, `cx.spring` (the exact solution), `cx.time()`; CSS's easing curves. All driven by `tick(dt)`.
+- **Loadable fonts** (`text/Fonts.h`, `TextStyle::font`, `text::metrics`, `text::positions`): TrueType, OpenType (CFF)
+  and collections through vendored stb_truetype 1.28; proportional advances, the face's kerning, any codepoint its
+  `cmap` maps, fallback faces, `loadSystemUi()`, `prewarm()`, `generation()`; a dynamic SDF atlas beside the bundled
+  one; loaded-face text recorded as text runs (`PrimList::textRuns`, dump lines `text` and `tg`) and drawn with the
+  existing UI program and the dynamic atlas (200 labels over 200 boxes: 2 draw calls); hosts record again after an
+  atlas rebuild. In `ui`, `font(id)`, the `font` token and `ViewOptions::font` set the face, and a loaded face's
+  `textSize` is its em. Not there: shaping, bidirectional text, colour glyphs, CFF2. `fonts/Inter/`: a 54 kB Latin
+  subset of Inter 4.0 (OFL 1.1) for the examples and tests, never embedded.
+- **`funkgui::media`** (`media/Media.h`; core): PNG, JPEG (baseline, progressive), GIF (animated, composited), BMP and
+  PNM through vendored stb_image, SVG through vendored nanosvg (rasterised at the size drawn); `Picture`,
+  `AnimatedPicture` (every frame registered up front; delays of 10 ms or less play as 100 ms), `SvgDocument`,
+  `SvgPicture::idFor` (a quarter-octave ladder of raster sizes; up to eight size and tint variants). No WebP.
+- **Gradients and shadows** (`canvas/Gradient.h`, `Canvas::gradient`, `Canvas::shadow`): linear, radial, conic and
+  diamond gradients, pad/repeat/reflect, up to eight stops with CSS's fix-up, premultiplied mixing in gamma space; a
+  side list (`PrimList::gradients`, a `gradient` dump line, fingerprinted), drawn by `SoftRaster`, `BgfxSink` (a new
+  `fs_gradient.sc`, one draw call per gradient) and `WebGlSink`. CSS's outer box-shadow as one soft rrect (sigma =
+  blur / 2; within 0.1 of a Gaussian's alpha at a rounded corner); no inset shadows.
+- **`desktop::App` and `Window`** (`desktop/App.h`): any number of windows on one bgfx (closing the first promotes the
+  next); `post()` from any thread; `after`/`every` timers; `quit`; `keepRunning`; close vetoes; title, size,
+  position, minimise, maximise, restore, fullscreen, always on top, show, hide, raise, capture; `WindowOptions` (size
+  limits, position or display, borderless, always on top, fullscreen, maximised, hidden, `runHidden`, opacity, icon,
+  parent, modal, zoom), every member with an initialiser (also `AppOptions` and `DesktopHost::Options`);
+  `App::basePath()`, `App::preferencesPath()`. File drops, text input and input methods, `keyUp`, key repeat, F1 to
+  F12 and Insert, six more cursors. `DesktopHost` keeps its API and shares App's implementation; several may be open
+  at once. `funkgui_gallery_desktop --windows N`.
+- **Hosts:** `HostServices::dpi()` (the next frame's device px per logical px) and `setWindowTitle()`; `EditorHost`
+  calls `Panel::keyUp` (one release per key it handed the Panel, in press order) and delivers F1 to F12 and Insert.
+- **`funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>)`**: a consumer's custom fragment shader
+  compiled at build time by the build's shaderc into `<symbol>.bin.h`.
+- **`examples/`**: fifteen programs: `hello_window`, `app` (Notes, a complete application in seven files), `canvas`,
+  `gradients`, `images`, `windows`, `plugin_widgets`, `custom_shader`, `styling`, `flexbox`, `stylesheet`, `fonts`,
+  `controls`, `animation`, and `juce_plugin` (a JUCE plug-in whose editor is a `ui::View`; built in a JUCE build with
+  bgfx and `FUNKGUI_BUILD_EXAMPLES=ON`), with `examples/common/ExampleApp.h` (`--frames`, `--shot`, `--theme`,
+  `--hidden`, `--size`), `funkgui_add_example()` (`ASSETS`, `SHADERS`, `SOURCES`), the umbrella target
+  `funkgui_examples` (built by `funkgui_tools`), the option `FUNKGUI_BUILD_EXAMPLES` (ON at top level with
+  `FUNKGUI_WITH_DESKTOP`), pictures in `examples/pictures/`, and `funkgui_examples_package` (`examples/Package.cmake`,
+  `StagePackage.cmake`): every desktop example with its assets, every licence and a `README.txt` in one folder.
+- **CI:** the `Desktop` workflow runs every example on the three platforms and keeps `funkgui-examples-<platform>`
+  (the package) and `funkgui-examples-pictures-<platform>`; a branch's compiler cache follows its pushes (saved after
+  20 misses or more), a `caches` job keeps each platform's newest per branch, `main` is built every five days so
+  caches do not age out, and the desktop tests' step builds every `fg_desktop_*` target by name.
+- **`third_party/`**: stb_image 2.34, stb_truetype 1.28 and nanosvg at pinned upstream commits, each with its licence
+  and sha256 (`third_party/README.md`).
+- **Tools:** `tools/ui/layout-oracle.cjs` and `layout-cases.cjs` (Chromium's boxes for `fg.ui.layout`),
+  `tools/media/make_fixtures.py`, `tools/fonts/` (the font tests' fixtures, `cut_inter.py`, `measure_budgets.py`).
+
+Fixes and hardening, by area (each found by this release's reviews before it shipped):
+- **Recorder:** non-finite input is refused whole and counted (`PrimList::rejected`, a `rejected N` dump line when
+  not 0); `pushClip` of a non-finite rectangle pushes an empty clip; the gradient dump parser refuses what
+  `Canvas::gradient` never records. `BgfxSink` counts what it could not draw (`lastSkipped`, `totalSkipped`), and
+  `WebGlSink` starts without the gradient program when it fails to compile (`gradientError`, `gradientsNotDrawn`).
+- **Layout and builder:** any number in, a finite box out (non-finite and huge values clamped to `ui::kMaxLayoutPx`,
+  the freeze loop bounded); element destruction and copy no longer recurse; the element pool is bounded.
+- **View:** every user callback runs under the dispatch guard (no re-entrant refresh); `cx.state<T>` lives until the
+  first build that neither shows its element nor asks for it; `draw()` reads no user-owned picture; a throwing
+  `build()` no longer wedges the View; commands for an element the next build creates wait for it; `rule()` inside
+  `build()` is refused and counted; hover is hit-tested again after a rebuild or a scroll; focus outlines paint
+  outside ancestor clips; `disabled` is inherited. A hover change at 10,000 rows: 21–23 ms → 0.34–0.56 ms; `draw()`
+  3.7–4.1 ms → 0.28–0.34 ms (a busy machine, g++ -O2).
+- **Fonts:** budgets measured on 202 system fonts (kerning subtables, CFF charstring steps, TrueType points,
+  components and edges) and every allocation sized from a file bounded first, so no face can abort the process, hang a
+  load or stall other threads (the locking rule in `Fonts.h`: nothing that depends on a face's bytes alone runs under
+  the registry's mutex); a full atlas settles instead of rebuilding every frame; caches bounded; `fitEllipsis` is one
+  forward pass (20,000 characters: 667 ms → 0.2 ms with the bundled face).
+- **Media:** a GIF's work is planned before decoding (`planAnimation`, `kMaxAnimationWork`), an SVG's cost estimated at
+  parse (`kMaxSvgWork`), decoding allocates at most `kMaxDecodeBytes` (512 MB); the SVG sanitiser no longer reads
+  uninitialised memory.
+- **Desktop host:** a Panel may close its own window, another or the App from any callback; the event watch reads no
+  main-thread state on other threads; a pinned clock never waits; `~App` calls nothing of a borrowed Panel and
+  `run()` closes every window first; a resize the host asks for is waited for (`SDL_SyncWindow`), which ends
+  `fg.desktop.host`'s occasional `zoom.more_pixels` failure on X11 (450 of 450 runs under load).
+- **Components:** springs use the exact solution; nested overlays are placed in dependency order and light dismiss
+  counts a press in a child as inside its parents; `textInput` paints only what is in view and caps its undo;
+  `radioGroup`, `tabs` and `select` clamp an out-of-range index; a waiting transition no longer asks for full rate;
+  the code editor's caret blinks through `onTick`, not in `draw()`.
+
+**Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
+24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;
+`desktop` 126 tests, 0 blocking, on `4a6b2bb` (the one MISSING group is `fg.desktop.menu`'s); `web` 104/104 as wasm32
+on FIX-UI-C's tree (merged as `acd2f11`); the browser pages in headless Chromium (SwiftShader); `agent-gui` 118 of 119
+on DESKTOP-2's tree. The one JUCE failure, `fg.presets.store` (ten rows that expect a read-only folder to be
+refused), fails the same way on the untouched v0.28.0 tree in this container: it runs as root. A JUCE build compiles
+what it compiled (every compile command of v0.28.0's `agent` and `agent-gui` unchanged on `3c34b41`; the additions are
+the new tests and the new library sources above). **macOS and Windows are proved only by GitHub's `Desktop` workflow**
+(run 49815931457 on `20804bb`: green on `macos-15`, `windows-latest` and `ubuntu-24.04`, every example run, the
+package kept). **Not run:** anything on a person's machine; a DAW; FCompressor, HardwareReverb and TestingPlayground
+against this release.
+
+Not in this release, each listed in the README: per-pixel window transparency, fullscreen and maximise for a
+fixed-size Panel, popup windows that leave their window, the system menu bar, accessibility on the desktop, native
+Wayland, input methods under `EditorHost`, text shaping, exit transitions, inset shadows, group opacity, rounded clips,
+CSS text, WebP.
+
 ## v0.28.0 — 2026-11-24 · MINOR: FunkGui on the desktop without JUCE (SDL3)
 
 Golden impact: **none** (no golden file changed; nothing an existing Panel records, draws, dumps or hashes differs,
