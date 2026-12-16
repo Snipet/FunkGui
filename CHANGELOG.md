@@ -102,14 +102,18 @@ What is new:
   side list (`PrimList::gradients`, a `gradient` dump line, fingerprinted), drawn by `SoftRaster`, `BgfxSink` (a new
   `fs_gradient.sc`) and `WebGlSink`. CSS's outer box-shadow as one soft rrect (sigma = blur / 2; within 0.1 of a
   Gaussian's alpha at a rounded corner); no inset shadows.
-- **Gradient runs**: consecutive `Canvas::gradient` draws with nothing between them are one instanced draw call per
-  256 on `BgfxSink` and `WebGlSink` (`vs_gradient_batch.sc` / `fs_gradient_batch.sc`: one 80-byte instance each and a
-  row of 21 RGBA32F texels in a table made per submit; 60 in a row are 1 call, 600 are 3). Order is never changed, so
-  a gradient with anything drawn over it is still a call of its own. One call per gradient stays as the reference and
-  the fallback (no instancing, no RGBA32F texture, or a refused program): `setGradientBatching(automatic | off |
-  always)` on both sinks, `FUNKGUI_GRADIENT_BATCH=0|always`, `lastGradientCalls()`. Against one call each on the same
-  device: 0 channels differ in headless Chromium, 24 of 7.68 million differ by 1 on lavapipe (a quad crossing the
-  frame's top edge). `fs_gradient.sc` and the UI shaders are byte-identical; the new shaders have no golden rows.
+- **Gradient runs (opt-in)**: `BgfxSink` and `WebGlSink` can draw consecutive `Canvas::gradient` draws with nothing
+  between them as one instanced call per 256 (`vs_gradient_batch.sc` / `fs_gradient_batch.sc`: one 80-byte instance
+  each and a row of 21 RGBA32F texels in a table made per submit; 60 in a row are 1 call, 600 are 3). Order is never
+  changed. It is off by default, one call per gradient exactly as before: batching saves draw calls but costs a table
+  read per pixel, and on the software renderers measured (lavapipe, SwiftShader) that cost won once gradients covered
+  real area; no real GPU has been measured. Turn it on with `setGradientBatching(automatic | always)` on either sink,
+  or `FUNKGUI_GRADIENT_BATCH=1|auto|always`. `automatic` batches runs of at least 4 natively and 8 on WebGL, where the
+  device has instancing and a sampled RGBA32F texture; a frame whose records do not fit the instance buffer draws one
+  call each. `lastGradientCalls()` reports the calls. Against one call each on the same device, 0 channels differ in
+  headless Chromium and 24 of 7.68 million differ by 1 on lavapipe (a quad crossing the frame's top edge).
+  `fs_gradient.sc` and the UI shaders are byte-identical; the new shaders have no golden rows. `ShaderLibrary` now
+  reserves the `u_grad*` uniform names (a custom sampler of that name broke its texture binding).
 - **`desktop::App` and `Window`** (`desktop/App.h`): any number of windows on one bgfx (closing the first promotes the
   next); `post()` from any thread; `after`/`every` timers; `quit`; `keepRunning`; close vetoes; title, size,
   position, minimise, maximise, restore, fullscreen, always on top, show, hide, raise, capture; `WindowOptions` (size
