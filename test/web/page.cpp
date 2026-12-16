@@ -64,6 +64,11 @@
 // draws the gradients' scene byte for byte as the same scene without its gradients, counting each in
 // gradientsNotDrawn().
 //
+// v0.29.0, gradient runs (web/WebGlSink.h): last, a new sink draws the gradients' scene and runs of 60 and 600
+// consecutive gradient draws per case, batched and unbatched (GradientBatching::off): the same pixels within 1 but for
+// at most 0.5 per mille of seam samples, one draw call for the 60, three for the 600; a sink built with the batched
+// program refused draws one call per gradient, byte for byte the reference.
+//
 // The bounds are measured, not derived. SoftRaster evaluates in float on the CPU and rounds a frame once at the end; a
 // GPU rounds to 8 bits after every primitive, interpolates the varyings itself, filters the atlas with fixed-point
 // weights and has its own sqrt, inversesqrt and pow. Measured with Chrome 154 on an Apple M5 (2026-10-01), all frames:
@@ -1058,6 +1063,132 @@ namespace
               "counts the " + std::to_string(counted) + " gradients it did not draw");
     }
 
+    // v0.29.0: gradient runs (web/WebGlSink.h). The gradients' scene of every case and runs of 60 and 600 gradient
+    // draws, each drawn by the same sink batched and unbatched (GradientBatching::off, the reference): every channel
+    // within 1 but for at most kSeamPerMille per mille (a sample on a hard stop or seam may change side: the same
+    // arithmetic in another program); 60 consecutive gradients are one draw call, 600 are one per 256. A sink built
+    // with the batched program refused draws every gradient one call each, byte for byte as the reference.
+    struct Difference
+    {
+        int most = 255;
+        std::size_t overOne = 0, samples = 0;
+    };
+
+    Difference difference(const Image& a, const Image& b)
+    {
+        Difference d;
+        if (a.w == 0 || a.w != b.w || a.h != b.h || a.rgba.size() != b.rgba.size())
+            return d;
+        d.most = 0;
+        for (std::size_t i = 0; i < a.rgba.size(); ++i)
+        {
+            const int v = std::abs(static_cast<int>(a.rgba[i]) - static_cast<int>(b.rgba[i]));
+            d.most = std::max(d.most, v);
+            d.overOne += v > 1 ? 1u : 0u;
+            ++d.samples;
+        }
+        return d;
+    }
+
+    void consecutiveGradients(Canvas& c, int n)
+    {
+        using funkgui::Gradient;
+        const Col colours[] = { { 230, 30, 40, 255 }, { 30, 60, 230, 255 }, { 250, 220, 20, 255 },
+                                { 30, 200, 120, 0 }, { 255, 255, 255, 128 } };
+        const int perRow = n <= 60 ? 10 : 30;
+        const float w = static_cast<float>(kLogicalW) / static_cast<float>(perRow);
+        for (int i = 0; i < n; ++i)
+        {
+            Gradient g;
+            g.kind = static_cast<Gradient::Kind>(1 + i % 4);
+            g.spread = static_cast<Gradient::Spread>((i / 4) % 3);
+            g.count = static_cast<uint8_t>(2 + i % 7);
+            g.angle = static_cast<float>((i * 37) % 360);
+            for (int k = 0; k < g.count; ++k)
+                g.stops[k] = Gradient::Stop{ (g.spread == Gradient::Spread::pad ? 1.0f : 0.45f) * static_cast<float>(k)
+                                                 / static_cast<float>(g.count - 1),
+                                             colours[(i + k) % 5] };
+            const float x = static_cast<float>(i % perRow) * w, y = static_cast<float>(i / perRow) * w * 0.8f;
+            c.gradient(funkgui::Rect{ x + 1.0f, y + 1.0f, w - 2.0f, w * 0.8f - 2.0f }, g, 3.0f);
+        }
+    }
+
+    void gradientRuns()
+    {
+        constexpr double kSeamPerMille = 0.5;
+        page.sink.reset();
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink& sink = *page.sink;
+        if (!check(sink.ok() && sink.gradientBatchReady(), "a new sink built its batched gradient program"))
+            return;
+        const auto frame = [&](const Case& k, int n) {
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            if (n == 0)
+                gradientScene(*page.canvas, th);
+            else
+                consecutiveGradients(*page.canvas, n);
+            return page.canvas->end();
+        };
+        for (const Case& k : kCases)
+            for (const int n : { 0, 60, 600 })
+            {
+                const PrimList list = frame(k, n);
+                const int physW = static_cast<int>(std::lround(kLogicalW * k.dpi));
+                const int physH = static_cast<int>(std::lround(kLogicalH * k.dpi));
+                sink.setGradientBatching(WebGlSink::GradientBatching::off);
+                sink.submit(list, physW, physH);
+                const Image reference = sink.readPixels();
+                const uint32_t referenceCalls = sink.lastGradientCalls();
+                sink.setGradientBatching(WebGlSink::GradientBatching::automatic);
+                sink.submit(list, physW, physH);
+                const Image batched = sink.readPixels();
+                const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
+                const Difference d = difference(batched, reference);
+                const char* what = n == 0 ? "the gradients' scene" : n == 60 ? "60 consecutive" : "600 consecutive";
+                const std::string name = std::string(what) + ", " + k.name;
+                say("frame    gradient runs, %s: %zu gradient draws, %u calls batched (%u of the batched program), "
+                    "%u unbatched; largest difference %d, %zu of %zu samples over 1",
+                    name.c_str(), list.gradients.size(), static_cast<unsigned>(calls),
+                    static_cast<unsigned>(batchedCalls), static_cast<unsigned>(referenceCalls), d.most, d.overOne,
+                    d.samples);
+                check(d.samples > 0 && static_cast<double>(d.overOne) * 1000.0
+                                           <= kSeamPerMille * static_cast<double>(d.samples),
+                      name + ": batched and unbatched draw the same pixels (within 1 but for seam samples)");
+                if (n == 60)
+                    check(calls == 1 && batchedCalls == 1 && referenceCalls == 60,
+                          name + ": one draw call batched, 60 unbatched");
+                if (n == 600)
+                    check(calls == 3 && batchedCalls == 3 && referenceCalls == 600,
+                          name + ": three draw calls batched (256 a table), 600 unbatched");
+                if (n == 0)
+                    check(batchedCalls >= 1 && calls < referenceCalls,
+                          name + ": its runs are batched, fewer calls than unbatched");
+            }
+        // The batched program refused: one call per gradient, the reference's pixels.
+        const PrimList list = frame(kCases[0], 60);
+        sink.setGradientBatching(WebGlSink::GradientBatching::off);
+        sink.submit(list, kLogicalW, kLogicalH);
+        const Image reference = sink.readPixels();
+        page.sink.reset();
+        WebGlSink::refuseGradientBatchForTesting(true);
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink::refuseGradientBatchForTesting(false);
+        WebGlSink& refused = *page.sink;
+        refused.submit(list, kLogicalW, kLogicalH);
+        check(refused.ok() && !refused.gradientBatchReady() && refused.lastGradientCalls() == 60
+                  && refused.lastGradientBatchedCalls() == 0 && sameImage(refused.readPixels(), reference),
+              "a sink without its batched gradient program draws one call per gradient, byte for byte the reference");
+    }
+
     // A sink that cannot have a context: it must say so and refuse, never throw.
     void refuses(const char* selector, const char* what)
     {
@@ -1088,6 +1219,7 @@ namespace
             check(!page.before.empty() && sameImage(again, page.before[0]),
                   "the second sink draws the first case byte for byte");
             gradientRefused();                       // v0.29.0 (FIX-GPU)
+            gradientRuns();                          // v0.29.0: gradient runs in one call
         }
         verdict();
     }

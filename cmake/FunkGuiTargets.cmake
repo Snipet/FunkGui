@@ -411,7 +411,10 @@ set(_fg_text_inputs ${PROJECT_SOURCE_DIR}/shaders/vs_ui.sc ${PROJECT_SOURCE_DIR}
                     ${PROJECT_SOURCE_DIR}/shaders/varying.def.sc
                     ${PROJECT_SOURCE_DIR}/shaders/vs_custom.sc ${PROJECT_SOURCE_DIR}/shaders/fs_image.sc
                     ${PROJECT_SOURCE_DIR}/shaders/varying_custom.def.sc    # v0.20.0: the image program too
-                    ${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc)          # v0.29.0: and the gradient program
+                    ${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc           # v0.29.0: and the gradient program
+                    ${PROJECT_SOURCE_DIR}/shaders/vs_gradient_batch.sc     # v0.29.0: and its batched twin
+                    ${PROJECT_SOURCE_DIR}/shaders/fs_gradient_batch.sc
+                    ${PROJECT_SOURCE_DIR}/shaders/varying_gradient_batch.def.sc)
 file(MAKE_DIRECTORY ${FUNKGUI_GENERATED_DIR}/funkgui/shaders)
 add_custom_command(OUTPUT ${_fg_text_header}
   COMMAND ${CMAKE_COMMAND} -DFUNKGUI_SHADER_DIR=${PROJECT_SOURCE_DIR}/shaders -DFUNKGUI_SHADER_OUT=${_fg_text_header}
@@ -636,7 +639,8 @@ if(FUNKGUI_WITH_BGFX)
   # 0.25.0 added a second test program, fs_texture_test (test/shaders/fs_texture_test.main.sc: custom shaders'
   # samplers, fg.shader.texture and fg.shader.sampler), built the same way.
   # v0.29.0 added fs_gradient (Canvas::gradient's fragment shader, linked with vs_custom: canvas/PrimList.h
-  # GradientDraw).
+  # GradientDraw), and the batched gradient program, vs_gradient_batch with fs_gradient_batch (a run of gradient draws
+  # in one instanced call: src/gpu/GradientGpu.h), compiled with shaders/varying_gradient_batch.def.sc.
   # v0.26.0 added vs_ui_inst (the UI program's instanced vertex shader, linked with fs_ui: gpu/BgfxContext.h), compiled
   # with shaders/varying_inst.def.sc, which declares vs_ui's varyings and the instance data i_data0..i_data4.
   set(_fg_shader_list vs_ui=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_ui.sc=varying.def
@@ -644,7 +648,9 @@ if(FUNKGUI_WITH_BGFX)
                       vs_ui_inst=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_ui_inst.sc=varying_inst.def
                       vs_custom=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_custom.sc=varying_custom.def
                       fs_image=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_image.sc=varying_custom.def
-                      fs_gradient=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc=varying_custom.def)
+                      fs_gradient=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc=varying_custom.def
+                      vs_gradient_batch=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_gradient_batch.sc=varying_gradient_batch.def
+                      fs_gradient_batch=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_gradient_batch.sc=varying_gradient_batch.def)
   if(FUNKGUI_BUILD_TESTS)
     foreach(_fg_test_name IN ITEMS fs_custom_test fs_texture_test)
       set(_fg_test_sc ${FunkGui_BINARY_DIR}/funkgui-test-shaders/${_fg_test_name}.sc)
