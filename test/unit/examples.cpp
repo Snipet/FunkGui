@@ -24,6 +24,9 @@
 #include "../../examples/images/images.cpp"
 #include "../../examples/plugin_widgets/plugin_widgets.cpp"
 #include "../../examples/windows/windows.cpp"
+#include "../../examples/styling/styling.cpp"
+#include "../../examples/flexbox/flexbox.cpp"
+#include "../../examples/stylesheet/stylesheet.cpp"
 
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/canvas/SoftRaster.h>
@@ -68,6 +71,9 @@ namespace
             { "windows", [] { return std::make_unique<WindowsPanel>(); }, false },
             { "plugin_widgets", [] { return std::make_unique<WidgetsPanel>(); }, false },
             { "custom_shader", [] { return std::make_unique<ShaderPanel>(); }, true },
+            { "styling", [] { return std::make_unique<StylingView>(); }, false },
+            { "flexbox", [] { return std::make_unique<FlexboxView>(); }, false },
+            { "stylesheet", [] { return std::make_unique<StylesheetView>(); }, false },
         };
     }
 
