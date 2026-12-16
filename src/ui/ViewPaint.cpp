@@ -519,7 +519,9 @@ namespace funkgui::ui
                     paintSvg(c, n, content);
                     break;
                 case ElementKind::canvas:
-                    if (n.el->paint)
+                    // FIX-UI-D (#1): not while a rebuild the application asked for from outside is pending (its model
+                    // may have dropped what the callback captures); draw() then leaves needsDraw() true
+                    if (n.el->paint && !staleTree)
                     {
                         PaintInfo info;
                         info.theme = &th;
@@ -614,5 +616,7 @@ namespace funkgui::ui
                 im.paintFocusOutline(c, im.nodes[o.node].layer);
             }
         --im.dispatchDepth;
+        if (im.staleTree)
+            im.paintDirty = true;                    // FIX-UI-D: drawn again (whole) after the rebuild
     }
 }

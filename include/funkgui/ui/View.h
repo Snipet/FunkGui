@@ -27,10 +27,20 @@
 //   lays out again only if a layout property changed; a scroll moves the scrolled subtree only. An idle View answers
 //   needsDraw() false so hosts skip the frame; wantsFullRate() is true only while requestFrame() asked for the next
 //   frame (animations) or an animated image plays.
-// - tick(dt) checks the theme and the sheets, runs a pending rebuild (so nothing reads a picture the application
-//   dropped before invalidate()), advances media and transitions, calls update(dt), then rebuilds if asked to. draw()
-//   only reads the retained tree: it never builds, lays out, changes state or reads a media object (the ids it draws
-//   were taken at the last tick or layout).
+// - tick(dt) checks the theme and the sheets, advances time, transitions and tweens, runs a pending rebuild that
+//   invalidate() asked for from outside the View's own callbacks (FIX-UI-D: before any onTick handler, so none runs on
+//   a tree whose model went), calls the onTick handlers and update(dt), then rebuilds if asked to, then advances media
+//   (so nothing reads a picture the application dropped before invalidate()). draw() only reads the retained tree: it
+//   never builds, lays out, changes state or reads a media object (the ids it draws were taken at the last tick or
+//   layout).
+// - Callbacks and the model (FIX-UI-D, REVIEW-F #1): drop a model object, then invalidate(); from then on no callback
+//   stored on an element of the old tree runs. An invalidate() from outside the View's own dispatch (a timer, a reply,
+//   another window's handler, App::post) marks the tree stale until the rebuild: the next tick() rebuilds before its
+//   onTick handlers, every input event, command and a11y action rebuilds before it dispatches, accessibility() answers
+//   each element's last a11yValueFn value (its a11yValue when none was taken) without calling it, a draw() leaves the
+//   canvas() callbacks out and keeps needsDraw() true, and wantsFullRate() is true so the host ticks soon. Handlers of
+//   one dispatch (one event's bubbling, one tick's onTick pass) all run on the tree that dispatch started with: a
+//   handler must not free what a later handler of the same dispatch reads (invalidate() is enough for the next one).
 // - No handler is ever freed while it runs (FIX-UI-B): every user callback the View calls (element handlers, a
 //   command's or the focus trap's focus/blur, onDismiss, onScroll, a11y actions, canvas() and measure callbacks, rule
 //   functions, onLayout) runs with the View marked busy, and a flush(), resize() or rebuild it asks for is done after
@@ -53,8 +63,10 @@
 //   children may be), and a clip (overflow hidden or scroll) hides what lies outside it. Hit boxes are border boxes
 //   (rounded corners are not cut out).
 // - Hover is the hovered element and its ancestors (CSS's :hover); onMouseEnter/Leave fire as the chain changes. When
-//   the content moves under a pointer that is inside the View (a wheel scroll, a rebuild, a layout), the hover is
-//   hit-tested again at once (a trackpad sends no move while it scrolls).
+//   the content moves under a pointer that is inside the View (a wheel scroll, a rebuild, a layout, a restyle that
+//   moves boxes: translate, visibility), the hover is hit-tested again at once (a trackpad sends no move while it
+//   scrolls). FIX-UI-D: after a layout or such a restyle, once per event or tick, so a :hover style that moves its
+//   element from under the pointer settles (on the element now there) instead of alternating.
 // - A left, middle or right press sets :active on the pressed element and its ancestors, focuses the nearest focusable
 //   element from it up (or clears the focus), fires onMouseDown (and onContextMenu for a popup press) and captures the
 //   pointer: moves go to the pressed element (onMouseMove) and, once it moves, to the drag owner (Events.h DragEvent)
@@ -98,7 +110,11 @@
 //   changes and keeps wantsFullRate() true while it plays; svg(SvgPicture&) gets its raster from SvgPicture's
 //   per-variant idFor(w, h, dpi, tint): each element its own variant (its content box at the frame's dpi, tinted
 //   with its text colour when the document uses currentColor), so one SvgPicture in several elements of different
-//   sizes and colours draws each correctly and rasterises each variant once. The View asks after a build, a layout,
+//   sizes and colours draws each correctly and rasterises each variant once. FIX-UI-D: while that colour moves in a
+//   transition (the element's or an ancestor's it inherits), the raster takes the transition's end colour at once (no
+//   raster per in-between colour); the variants a View shows are pinned for as long as it shows them
+//   (SvgPicture::pinVariant), so a picture shown by several Views keeps each View's, and the rest stay within
+//   SvgPicture::kMaxVariants. The View asks after a build, a layout,
 //   a restyle of that element, and when the frame's dpi changes (the dpi the last draw() saw, taken at the next tick;
 //   2 until a frame was drawn), never in draw() and never on a scroll. A picture must outlive the trees that show it:
 //   drop it from your model, invalidate(), and destroy it after the next tick (or flush()).
@@ -132,7 +148,10 @@
 // its parents open. In the Tab order an overlay's elements come right after its anchor's subtree (overlays without an
 // anchor element after the whole tree); a focus trap keeps Tab inside its overlay and the overlays nested in it.
 //
-// Fonts: the root's (and each overlay's) inherited font is the `font` token (a face id of text/Fonts.h) when a sheet
+// Fonts (FIX-UI-D, REVIEW-F #4): when fonts::generation() moved since the last layout (a fallback set, a face
+// unloaded, the atlas rebuilt), the next tick() lays the tree out again, so text measures with the faces as they are.
+// Loading a face does not move it: a tree shows a face loaded later when a build names it.
+// The root's (and each overlay's) inherited font is the `font` token (a face id of text/Fonts.h) when a sheet
 // sets it, else the View's default face (ViewOptions::font, setDefaultFont(); 0, the bundled face, by default):
 // `StyleSheet::global().set("font", float(fonts::find("Inter")))` sets a whole application's face, and
 // `ViewOptions().defaultFont(id)` one View's in a way no token swap undoes.
@@ -314,6 +333,7 @@ namespace funkgui::ui
 
         // ---- requests ----------------------------------------------------------------------------------------------
         void invalidate();                           // rebuild after the current dispatch or tick, else at the next one
+                                                     // (tick or event; FIX-UI-D: before its callbacks, see the top)
         void requestFrame();                         // wantsFullRate() and needsDraw() true until the next tick
         void flush();                                // a pending rebuild now (not inside build() or a dispatch)
 
@@ -333,6 +353,9 @@ namespace funkgui::ui
         Point scrollOffset(std::string_view id) const;    // px scrolled, x and y
         Rect  bounds(std::string_view id) const;          // its border box at the last layout, view px (scrolled);
                                                           // inside build() still the last layout's
+        // FIX-UI-D: its content box (the border box less border and padding, as the layout resolved them; what a
+        // canvas() callback is given), in bounds()' coordinates; an empty rectangle when no element has the id.
+        Rect  contentBounds(std::string_view id) const;
         const Style* computedStyle(std::string_view id) const;
         std::string_view focusedId() const;              // the focused element's id ("" when it has none)
 
@@ -351,6 +374,9 @@ namespace funkgui::ui
         // the model that build() reads needs invalidate() in every case (the View cannot see your model). A build()
         // that shows a focus or scroll offset (isFocused(), scrollOffset()) is rebuilt by the handler the command
         // fires, if the element has one; otherwise invalidate() after the command.
+        // FIX-UI-D (REVIEW-F #5): a focus() or blur() from an onFocus/onBlur handler waits until the focus change that
+        // ran the handler has fired both its events, then runs in order; a chain of them is bounded (8 rounds), and
+        // what is still asked for after it is dropped (ViewStats::droppedCommands).
         void focus(std::string_view id);
         void blur();
         void scrollTo(std::string_view id, float x, float y);   // clamped; a coordinate that is not finite: ignored

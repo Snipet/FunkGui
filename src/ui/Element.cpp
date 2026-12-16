@@ -136,6 +136,7 @@ namespace funkgui::ui
             clearBuffer(label);
             clearBuffer(a11yValue);
             a11yValueFn = nullptr;
+            a11yReadOnly = false;
             hasRange = false;
             v = lo = step = 0.0;
             hi = 1.0;
@@ -185,6 +186,7 @@ namespace funkgui::ui
             label = o.label;
             a11yValue = o.a11yValue;
             a11yValueFn = o.a11yValueFn;
+            a11yReadOnly = o.a11yReadOnly;
             hasRange = o.hasRange;
             v = o.v;
             lo = o.lo;
@@ -600,6 +602,7 @@ namespace funkgui::ui
     Element& Element::label(std::string text) & { mut().label = std::move(text); return *this; }
     Element& Element::a11yValue(std::string text) & { mut().a11yValue = std::move(text); return *this; }
     Element& Element::a11yValueFn(std::function<std::string()> fn) & { mut().a11yValueFn = std::move(fn); return *this; }
+    Element& Element::a11yReadOnly(bool on) & { mut().a11yReadOnly = on; return *this; }
 
     Element& Element::a11yRange(double v, double lo, double hi, double step) &
     {
