@@ -5,6 +5,7 @@
 # FunkGuiCore, FunkGuiGpu, FunkPresets), FunkGui, FunkGuiFonts, FunkGuiShaders, the tool targets, FUNKGUI_VERSION,
 # FUNKGUI_GENERATED_DIR, and the functions funkgui_configure_product, funkgui_compile_shaders, funkgui_add_font and
 # funkgui_add_tool. Added in v0.12.0: FunkGuiShaderText (every configuration) and FunkGui::web (FunkGuiWeb, Emscripten).
+# Added in v0.29.0: the function funkgui_add_fragment_shader (configurations with bgfx).
 #
 # Every source list is a per-directory glob with CONFIGURE_DEPENDS, so later cards add files, never CMake edits
 # (03 §1.1, K3 #2):
@@ -239,11 +240,15 @@ function(funkgui_add_fragment_shader target)
   target_include_directories(${target} PRIVATE ${_dir})
 endfunction()
 
-# funkgui_add_font(<target>): the OFL licence of the bundled face (-> Resources/) and the bgfx, bx, bimg and bgfx.cmake
-# licences taken from ${bgfx_SOURCE_DIR} at configure time (-> Resources/licences/), as MACOSX_PACKAGE_LOCATION sources
-# of each of <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app
-# bundle (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HR
-# CMakeLists.txt:379-400). GPU configurations only: a headless consumer has no GPU code and no bundled font to credit.
+# funkgui_add_font(<target>): the OFL licence of the bundled face (-> Resources/) and FUNKGUI_LICENCE_FILES
+# (-> Resources/licences/): with bgfx, the bgfx, bx, bimg and bgfx.cmake licences taken from ${bgfx_SOURCE_DIR} at
+# configure time; in every configuration with FunkGui::core (v0.29.0), stb-LICENSE.txt (stb_image, stb_truetype) and
+# nanosvg-LICENSE.txt from third_party/, which core compiles in. They are MACOSX_PACKAGE_LOCATION sources of each of
+# <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app bundle
+# (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HR
+# CMakeLists.txt:379-400). v0.29.0: a configuration without bgfx bundles them too (FunkGui::core holds the bundled face
+# and the vendored decoders there as well; before, the call did nothing without bgfx); only a FUNKGUI_HARNESS_ONLY one,
+# which has no core and so nothing to credit, does nothing.
 #
 # Linux (v0.11.0) has no bundle resources to declare and no seal to break, so the files are copied at PRE_LINK: into
 # the VST3 bundle's Contents/Resources (the macOS layout, beside JUCE's moduleinfo.json), and into licences/ beside any
@@ -253,13 +258,12 @@ function(funkgui_add_font target)
   if(NOT TARGET ${target})
     message(FATAL_ERROR "funkgui_add_font: '${target}' is not a target")
   endif()
-  get_property(_gpu GLOBAL PROPERTY FUNKGUI_GPU)
-  if(NOT _gpu)
-    message(STATUS "FunkGui: funkgui_add_font(${target}): FUNKGUI_WITH_BGFX is OFF, no font licences to bundle")
+  get_property(_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
+  if(NOT _licences)
+    message(STATUS "FunkGui: funkgui_add_font(${target}): no FunkGui::core in this configuration, no licences to bundle")
     return()
   endif()
   get_property(_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
-  get_property(_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
   set(_font_licence "${_root}/fonts/JetBrainsMono-LICENSE.txt")
 
   set(_bundles "")
@@ -581,6 +585,23 @@ endif()
 # FUNKGUI_VERSION_STRING.
 target_compile_definitions(FunkGuiCore INTERFACE "FUNKGUI_VERSION_STRING=\"${FUNKGUI_VERSION}\"")
 
+# v0.29.0: the licences of the vendored code FunkGui::core compiles in every configuration (third_party/README.md:
+# stb_image and stb_truetype under stb/LICENSE, nanosvg under nanosvg/LICENSE.txt), staged beside bgfx's as
+# <name>-LICENSE.txt. They are FUNKGUI_LICENCE_FILES in a build without bgfx; the bgfx block below puts its own first.
+set(_fg_core_licences "")
+foreach(_pair stb=stb/LICENSE nanosvg=nanosvg/LICENSE.txt)
+  string(REPLACE "=" ";" _pair "${_pair}")
+  list(GET _pair 0 _name)
+  list(GET _pair 1 _rel)
+  if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/${_rel}")
+    message(FATAL_ERROR "FunkGui: missing licence ${PROJECT_SOURCE_DIR}/third_party/${_rel}")
+  endif()
+  configure_file("${PROJECT_SOURCE_DIR}/third_party/${_rel}" "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt"
+                 COPYONLY)
+  list(APPEND _fg_core_licences "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt")
+endforeach()
+set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_core_licences}")
+
 #=======================================================================================================================
 # FunkGuiGpu (FunkGui::gpu), FunkGuiShaders, licences: only with bgfx (02 §1.2, §1.5, §1.6)
 #=======================================================================================================================
@@ -708,7 +729,8 @@ if(FUNKGUI_WITH_BGFX)
 #define FUNKGUI_SHADERC_PIN_STAMP "bgfx.cmake @FUNKGUI_BGFX_SHA@"
 ]=] @ONLY)
 
-  # Third-party licences, staged from the bgfx sources in use (never copied from HR; K1 #16).
+  # Third-party licences, staged from the bgfx sources in use (never copied from HR; K1 #16). They come first in
+  # FUNKGUI_LICENCE_FILES, then the vendored ones of FunkGui::core (_fg_core_licences, above).
   set(_fg_licences "")
   foreach(_pair bgfx=bgfx/LICENSE bx=bx/LICENSE bimg=bimg/LICENSE bgfx.cmake=LICENSE)
     string(REPLACE "=" ";" _pair "${_pair}")
@@ -720,7 +742,7 @@ if(FUNKGUI_WITH_BGFX)
     configure_file("${_fg_bgfx_src}/${_rel}" "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt" COPYONLY)
     list(APPEND _fg_licences "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt")
   endforeach()
-  set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_licences}")
+  set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_licences};${_fg_core_licences}")
 
   add_library(FunkGuiGpu INTERFACE)
   add_library(FunkGui::gpu ALIAS FunkGuiGpu)

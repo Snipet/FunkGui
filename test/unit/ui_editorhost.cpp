@@ -27,7 +27,8 @@
 //              EditorHost never skips; Diagnostics::skipped stays 0); the View's accessibility items are mirrored as
 //              the editor's A11yBridge children (the counter's title), and the bridge's press action clicks it
 // What is not observed here: pixels (GPU pictures have no read-back on Linux: gpu/GpuPicture.h; the example
-// examples/juce_plugin was captured from the X server instead), Panel::keyUp and the text-input calls
+// examples/juce_plugin was captured from the X server instead), Panel::keyUp (v0.29.0: fg.editorhost.keys drives it
+// with keys it holds and releases itself; here JUCE would ask the real keyboard) and the text-input calls
 // (wantsTextInput, textInputRect, textComposition), which EditorHost does not call (printed as NOTE lines).
 
 #include <funkgui/canvas/Images.h>
@@ -279,7 +280,7 @@ namespace
             P.eq("keys.typed", r.log.typed == "a" ? 1 : 0, 1);
             r.editor->keyPressed(juce::KeyPress(juce::KeyPress::tabKey));
             P.eq("keys.tab_moves_focus", r.view->focusedId() == "count" ? 1 : 0, 1);
-            std::printf("NOTE     keyUp: EditorHost delivers no key release (no keyStateChanged): onKeyUp ran %d "
+            std::printf("NOTE     keyUp: not driven here (fg.editorhost.keys holds and releases keys): onKeyUp ran %d "
                         "times\n", r.log.keyUps);
         }
 

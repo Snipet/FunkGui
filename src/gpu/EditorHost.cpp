@@ -178,6 +178,30 @@ namespace funkgui
             return out;
         }
 
+        // v0.29.0: F1..F12 as Key::f1..f12. JUCE's F-key codes are consecutive on every platform (macOS NSF1FunctionKey
+        // .., Windows VK_F1 .., Linux XK_F1 .., each with JUCE's own flag), so the offset from F1Key is the key.
+        bool isFunctionKey(int code)
+        {
+            return code >= juce::KeyPress::F1Key && code <= juce::KeyPress::F12Key;
+        }
+        Key functionKey(int code)
+        {
+            return static_cast<Key>(static_cast<int>(Key::f1) + (code - juce::KeyPress::F1Key));
+        }
+
+        // v0.29.0 ("Keys" in EditorHost.h): whether a key's release reaches Panel::keyUp. Keys do; typed text does not:
+        // a character is a key only in a chord (cmd or ctrl held), and ctrl with alt is AltGr's text off macOS.
+        bool sendsKeyUp(const KeyEvent& ev)
+        {
+            if (ev.key != Key::character)
+                return true;
+           #if JUCE_MAC
+            return ev.mods.cmd || ev.mods.ctrl;
+           #else
+            return (ev.mods.cmd || ev.mods.ctrl) && !(ev.mods.ctrl && ev.mods.alt);
+           #endif
+        }
+
         // F1: the button of a press, its drags and its release (JUCE's mouseUp carries the buttons as they were just
         // before the release). Left when none is down (a move) and when several are: the left one first, then the
         // right, then the middle.
@@ -304,6 +328,7 @@ namespace funkgui
     EditorHost::~EditorHost()
     {
         parentWatcher_.reset();                      // no placement callback while the surface goes away
+        heldKeys_.clear();                           // v0.29.0: no keyUp reaches a Panel that is going ("Keys")
         services_->letGo();                          // no menu or chooser calls back into a Panel that is going
         stopTimer();
         // A host can close the editor with the mouse still down, in which case mouseUp never arrives; leaving the
@@ -453,6 +478,7 @@ namespace funkgui
         if (peer == nullptr)
         {
             services_->letGo();                      // the editor left its window: its menu and chooser go with it
+            heldKeys_.clear();                       // v0.29.0: and its held keys, with no keyUp ("Keys")
             detachSurface();
             return;
         }
@@ -978,6 +1004,8 @@ namespace funkgui
         else if (code == KP::returnKey)        ev.key = Key::enter;
         else if (code == KP::backspaceKey)     ev.key = Key::backspace;
         else if (code == KP::deleteKey)        ev.key = Key::del;
+        else if (isFunctionKey(code))          ev.key = functionKey(code);          // v0.29.0
+        else if (KP::insertKey > 0 && code == KP::insertKey) ev.key = Key::insert;      // v0.29.0; none on macOS
         else if (code == KP::spaceKey)
         {
             ev.key = Key::space;
@@ -1000,10 +1028,71 @@ namespace funkgui
             ev.key = Key::character;
             ev.ch = ch;
         }
+        // v0.29.0 ("Keys" in EditorHost.h): a key already held is the system's auto-repeat.
+        const auto isThisKey = [code](const HeldKey& h) { return h.code == code; };
+        if (!replaying_)
+            ev.repeat = std::any_of(heldKeys_.begin(), heldKeys_.end(), isThisKey);
         nudgeFullRate();
         const bool used = panel_->key(ev);           // true keeps Logic and Live from swallowing the key (HR :1987)
+        if (!replaying_)
+        {
+            // Looked up again after key(): the list may have changed under it (a focus change clears it).
+            auto it = std::find_if(heldKeys_.begin(), heldKeys_.end(), isThisKey);
+            if (it == heldKeys_.end())
+                it = heldKeys_.insert(heldKeys_.end(), HeldKey{});
+            it->code = code;
+            it->ev = ev;
+            it->ev.repeat = false;                   // the release is no repeat
+            it->sendsUp = sendsKeyUp(ev);
+            it->consumed = it->consumed || used;
+        }
         updateCursor();
         return used;
+    }
+
+    // v0.29.0 ("Keys" in EditorHost.h). JUCE calls this when a key goes down (before keyPressed) and when one comes
+    // up. Both look for released keys: macOS sends no key-up for a key released while cmd is held, and JUCE then
+    // forgets every key down at the next modifier change and calls this with true, which is when such a key's keyUp
+    // comes. Only a release (false) may answer true. The released keys are taken out of the list before any keyUp, so a
+    // handler that presses more keys sees them gone.
+    bool EditorHost::keyStateChanged(bool isKeyDown)
+    {
+        if (heldKeys_.empty())
+            return false;
+        std::vector<HeldKey> released;
+        for (auto it = heldKeys_.begin(); it != heldKeys_.end();)
+        {
+            if (keyCurrentlyDown(it->code))
+                ++it;
+            else
+            {
+                released.push_back(*it);
+                it = heldKeys_.erase(it);
+            }
+        }
+        bool consumed = false;
+        for (const HeldKey& h : released)
+        {
+            if (!h.sendsUp)
+                continue;
+            nudgeFullRate();
+            panel_->keyUp(h.ev);
+            consumed = consumed || h.consumed;
+        }
+        if (!released.empty())
+            updateCursor();
+        return consumed && !isKeyDown;
+    }
+
+    void EditorHost::focusLost(FocusChangeType cause)
+    {
+        heldKeys_.clear();                           // the releases go to whatever has the focus now: no keyUp
+        juce::AudioProcessorEditor::focusLost(cause);
+    }
+
+    bool EditorHost::keyCurrentlyDown(int juceKeyCode) const
+    {
+        return juce::KeyPress::isKeyCurrentlyDown(juceKeyCode);
     }
 
     // UI_KEYS: HeadlessHost::keys's grammar (HR replayKeys :1993-2036 plus home, end, pageup, pagedown and ctrl+),
@@ -1057,7 +1146,9 @@ namespace funkgui
             }
             else
                 continue;                            // unknown tokens are skipped, as HR skipped them
+            replaying_ = true;                       // v0.29.0: a replayed key is never held ("Keys")
             keyPressed(KP(code, juce::ModifierKeys(mods), text));
+            replaying_ = false;
         }
     }
 
