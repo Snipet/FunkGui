@@ -87,8 +87,9 @@ namespace funkgui
         // tick() and never during draw().
         virtual bool  needsDraw() const { return true; }
 
-        // v0.29.0 (the desktop hosts, desktop/App.h and desktop/DesktopHost.h; other hosts never call these). A key
-        // released: keyUp gets the keys that key() gets as keys (named keys, the space bar, chords), never typed text.
+        // v0.29.0. A key released: keyUp gets the keys that key() gets as keys (named keys, the space bar, chords),
+        // never typed text. Called by the desktop hosts (desktop/App.h, desktop/DesktopHost.h) and by EditorHost
+        // (gpu/EditorHost.h, "Keys"); WebHost and HeadlessHost never call it.
         virtual void  keyUp(const KeyEvent&) {}
 
         // Text input and input methods. wantsTextInput(): whether the window takes text now (the host starts and stops

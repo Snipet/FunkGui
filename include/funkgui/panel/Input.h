@@ -45,8 +45,9 @@ namespace funkgui
         Mods  mods{};
     };
 
-    // v0.29.0 appended f1..f12 and insert (the first fifteen keep their numbers). Only App's windows
-    // (desktop/App.h) deliver them; EditorHost, WebHost, HeadlessHost and DesktopHost never do, as before.
+    // v0.29.0 appended f1..f12 and insert (the first fifteen keep their numbers). App's windows (desktop/App.h) and
+    // EditorHost deliver them (a Panel that answers false from key() leaves them to the plug-in's host, as before);
+    // WebHost, HeadlessHost and DesktopHost never do.
     enum class Key : uint8_t { character, tab, up, down, left, right, pageUp, pageDown, home, end,
                                escape, enter, backspace, del, space,
                                f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, insert };
