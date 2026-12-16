@@ -113,3 +113,6 @@ funkgui_add_example(fonts ASSETS ../fonts/Inter)    # Inter and its licence, fro
 add_custom_command(TARGET funkgui_example_fonts POST_BUILD    # and the bundled face's upstream file, its fallback
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/fonts/upstream/JetBrainsMono-Regular.ttf
             $<TARGET_FILE_DIR:funkgui_example_fonts>/assets/fonts/JetBrainsMono-Regular.ttf VERBATIM)
+
+# ---- The package: every example, its assets, the licences and a README.txt, in one folder to download and run -------
+include(${CMAKE_CURRENT_SOURCE_DIR}/Package.cmake)   # funkgui_examples_package (examples/Package.cmake)

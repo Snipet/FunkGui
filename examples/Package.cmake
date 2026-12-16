@@ -1,0 +1,115 @@
+# examples/Package.cmake: every example as a person downloads and runs it, in one folder (v0.29.0). Included at the end
+# of examples/CMakeLists.txt; what it defines is worked out when that directory is done (cmake_language(DEFER)), so an
+# example added anywhere in that file is in the package with no edit here.
+#
+#   funkgui_examples_package   stages <build>/examples-package/funkgui-examples-<platform>/ by examples/StagePackage.cmake:
+#                                funkgui_example_<name>[.exe]   every funkgui_example_* executable that links
+#                                                               FunkGui::desktop (others, such as a plug-in's, are left
+#                                                               out), stripped on Linux (FUNKGUI_EXAMPLES_PACKAGE_STRIP)
+#                                assets/<name>/                 its files, where besideExecutable() looks for them
+#                                licences/                      FunkGui's (GPL-3.0) and those of everything linked in:
+#                                                               bgfx, bx, bimg, bgfx.cmake, SDL, stb, nanosvg, the
+#                                                               bundled JetBrains Mono, and Inter's when an example ships it
+#                                README.txt                     the commit, the platform, how to run, one paragraph an
+#                                                               example (its source's first comment paragraph)
+#                              and any DLL an executable needs ($<TARGET_RUNTIME_DLLS>; none with SDL linked statically).
+#                              Nothing in it names the build tree: the executables find their assets from argv[0]. Not
+#                              built by `all` or `funkgui_tools`; .github/workflows/desktop.yml builds it and keeps it.
+#
+# FUNKGUI_EXAMPLES_PLATFORM names the folder: by default <os>-<arch> as the workflow's matrix names its platforms
+# (macos-arm64, windows-x64, linux-x64).
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(_fg_pkg_os macos)
+elseif(WIN32)
+  set(_fg_pkg_os windows)
+else()
+  string(TOLOWER "${CMAKE_SYSTEM_NAME}" _fg_pkg_os)
+endif()
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _fg_pkg_arch)
+if(_fg_pkg_arch MATCHES "^(x86_64|amd64|x64)$")
+  set(_fg_pkg_arch x64)
+elseif(_fg_pkg_arch MATCHES "^(arm64|aarch64)$")
+  set(_fg_pkg_arch arm64)
+endif()
+set(FUNKGUI_EXAMPLES_PLATFORM "${_fg_pkg_os}-${_fg_pkg_arch}" CACHE STRING
+    "The examples' package is funkgui-examples-<this> (examples/Package.cmake)")
+option(FUNKGUI_EXAMPLES_PACKAGE_STRIP "Strip the packaged examples' symbols (Linux only)" ON)
+
+function(_funkgui_examples_package)
+  get_property(_all DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY BUILDSYSTEM_TARGETS)
+  set(_exes "")
+  foreach(_t IN LISTS _all)
+    if(NOT _t MATCHES "^funkgui_example_")
+      continue()
+    endif()
+    get_target_property(_type ${_t} TYPE)
+    get_target_property(_links ${_t} LINK_LIBRARIES)
+    if(_type STREQUAL "EXECUTABLE" AND ("FunkGui::desktop" IN_LIST _links OR "FunkGuiDesktop" IN_LIST _links))
+      list(APPEND _exes ${_t})
+    endif()
+  endforeach()
+  if(NOT _exes)
+    return()
+  endif()
+
+  # name|executable|DLLs|source per example: the source is the first .cpp, whose first comment paragraph says what it
+  # is (the shape examples/README.md asks of every example)
+  set(_rows "")
+  foreach(_t IN LISTS _exes)
+    string(REGEX REPLACE "^funkgui_example_" "" _name ${_t})
+    get_target_property(_sources ${_t} SOURCES)
+    set(_main "")
+    foreach(_s IN LISTS _sources)
+      if(_s MATCHES "\\.cpp$")
+        get_filename_component(_main "${_s}" ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        break()
+      endif()
+    endforeach()
+    string(APPEND _rows "list(APPEND FG_EXAMPLES [==[${_name}|$<TARGET_FILE:${_t}>|$<JOIN:$<TARGET_RUNTIME_DLLS:${_t}>,*>|${_main}]==])\n")
+  endforeach()
+
+  # licences: source|name in licences/
+  set(_licences "${PROJECT_SOURCE_DIR}/LICENSE|FunkGui-LICENSE.txt")
+  get_property(_fg_lic GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
+  foreach(_l IN LISTS _fg_lic)
+    get_filename_component(_n "${_l}" NAME)
+    list(APPEND _licences "${_l}|${_n}")
+  endforeach()
+  list(APPEND _licences "${PROJECT_SOURCE_DIR}/fonts/JetBrainsMono-LICENSE.txt|JetBrainsMono-LICENSE.txt"
+                        "${PROJECT_SOURCE_DIR}/third_party/stb/LICENSE|stb-LICENSE.txt"
+                        "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt|nanosvg-LICENSE.txt")
+  if(FUNKGUI_SDL_SOURCE_DIR AND EXISTS "${FUNKGUI_SDL_SOURCE_DIR}/LICENSE.txt")
+    list(APPEND _licences "${FUNKGUI_SDL_SOURCE_DIR}/LICENSE.txt|SDL-LICENSE.txt")
+  endif()
+
+  set(_strip "")
+  if(FUNKGUI_EXAMPLES_PACKAGE_STRIP AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_STRIP)
+    set(_strip "${CMAKE_STRIP}")
+  endif()
+  find_package(Git QUIET)
+
+  set(_manifest ${CMAKE_CURRENT_BINARY_DIR}/package-manifest-$<CONFIG>.cmake)
+  file(GENERATE OUTPUT ${_manifest} CONTENT
+"# Generated by examples/Package.cmake for examples/StagePackage.cmake; do not edit.
+set(FG_OUT [==[${CMAKE_BINARY_DIR}/examples-package/funkgui-examples-${FUNKGUI_EXAMPLES_PLATFORM}]==])
+set(FG_PLATFORM [==[${FUNKGUI_EXAMPLES_PLATFORM}]==])
+set(FG_CONFIG [==[$<CONFIG>]==])
+set(FG_EXE_SUFFIX [==[${CMAKE_EXECUTABLE_SUFFIX}]==])
+set(FG_STRIP [==[${_strip}]==])
+set(FG_GIT [==[${GIT_EXECUTABLE}]==])
+set(FG_SOURCE_DIR [==[${PROJECT_SOURCE_DIR}]==])
+set(FG_VERSION [==[${PROJECT_VERSION}]==])
+set(FG_INTER_LICENCE [==[${PROJECT_SOURCE_DIR}/fonts/Inter/LICENSE.txt]==])
+set(FG_LICENCES [==[${_licences}]==])
+set(FG_EXAMPLES \"\")
+${_rows}")
+
+  add_custom_target(funkgui_examples_package
+      COMMAND ${CMAKE_COMMAND} -DFG_MANIFEST=${_manifest} -P ${CMAKE_CURRENT_SOURCE_DIR}/StagePackage.cmake
+      COMMENT "FunkGui: staging funkgui-examples-${FUNKGUI_EXAMPLES_PLATFORM}"
+      VERBATIM)
+  add_dependencies(funkgui_examples_package ${_exes} funkgui_examples_licences)
+endfunction()
+
+cmake_language(DEFER DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} CALL _funkgui_examples_package)

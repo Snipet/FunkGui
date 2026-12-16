@@ -26,6 +26,14 @@ funkgui_example_canvas --hidden --frames 60 --shot canvas.png   # 60 frames on a
 `--shot`, `--theme` and `--hidden` applied. In your own application write `funkgui::desktop::App app;`; nothing else
 changes. To use FunkGui from your own project's CMake, see the main README's "Desktop (without JUCE)".
 
+### Download a build
+
+Every run of the `Desktop` workflow (`.github/workflows/desktop.yml`, the repository's Actions tab) keeps the examples,
+built in Release, as the artifact `funkgui-examples-<platform>` (macos-arm64, windows-x64, linux-x64), for 30 days:
+every executable with its `assets/`, `licences/` and a `README.txt` that says how to run them (a `.tar.gz` inside the
+zip on macOS and Linux, which keeps the executable bit). `cmake --build build-desktop --target funkgui_examples_package`
+stages the same folder from a build of your own, in `build-desktop/examples-package/` (`Package.cmake`).
+
 ## The examples
 
 ### hello_window

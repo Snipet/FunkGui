@@ -440,7 +440,7 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     // examples/CMakeLists.txt copies fonts/Inter/ and the bundled face's upstream file to assets/fonts/.
-    const std::filesystem::path assets = examples::besideExecutable(argc > 0 ? argv[0] : nullptr, "assets/fonts");
+    const std::filesystem::path assets = examples::besideExecutable("assets/fonts");
     FontsPanel panel(assets / "Inter-Regular-Latin.ttf", assets / "JetBrainsMono-Regular.ttf");
     funkgui::desktop::WindowOptions window;
     window.title = "FunkGui: fonts";
