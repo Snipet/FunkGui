@@ -66,4 +66,9 @@ namespace funkgui::text
     // codepoints is xs[k - 1] - tracking when that is > 0 (width()'s rule); a missing codepoint repeats the pen before
     // it. One pass, so measuring every prefix of a line costs one call.
     size_t positions(const FontAtlasSdf&, const char* utf8, const TextStyle&, float* xs, size_t n) noexcept;
+
+    // v0.29.0: positions() with the face's kerning applied or not (kerning == false: every glyph at its advance alone,
+    // for a specimen's "unkerned" row). Font 0 has no kerning: both give the same.
+    size_t positions(const FontAtlasSdf&, const char* utf8, const TextStyle&, float* xs, size_t n,
+                     bool kerning) noexcept;
 }

@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <utility>
 
 // The one translation unit that compiles stb_truetype (third_party/stb, unmodified; third_party/README.md), and the
@@ -153,7 +157,8 @@ namespace funkgui::detail
         stbtt::stbtt_fontinfo info{};
         int numGlyphs = 0, upem = 0, asc = 0, desc = 0, gap = 0, cap = 0, xh = 0, numLong = 0;
         bool cff = false, locaLong = false;
-        Table head, hhea, hmtx, maxp, loca, glyf, cmap, os2, gpos, kern, cffTable;
+        Table head, hhea, hmtx, maxp, loca, glyf, cmap, os2, gpos, kern, cffTable, name;
+        std::string familyName;
 
         // cmap: the chosen subtable, as a reader over it, its format, and whether it is a symbol cmap (U+F0xx).
         Reader map;
@@ -161,9 +166,11 @@ namespace funkgui::detail
         bool symbol = false;
 
         // kerning: each 'kern' lookup's PairPos subtables (offsets in the GPOS table, extensions resolved), in lookup
-        // order; or the 'kern' table's first subtable (format 0, horizontal).
+        // order, flattened: lookup k's are kernSubs[kernEnds[k - 1] .. kernEnds[k]) (at most kMaxKernSubtables in all;
+        // kernOver when the feature named more); or the 'kern' table's first subtable (format 0, horizontal).
         Reader gposR;
-        std::vector<std::vector<uint32_t>> kernLookups;
+        std::vector<uint32_t> kernSubs, kernEnds;
+        bool kernOver = false;
         Reader kernPairs;                           // the pairs array of the 'kern' table, 6 bytes each
         uint32_t kernCount = 0;
 
@@ -171,10 +178,13 @@ namespace funkgui::detail
         int gposKern(uint32_t g1, uint32_t g2) const noexcept;
         int tableKern(uint32_t g1, uint32_t g2) const noexcept;
         bool glyphSafe(uint32_t glyph, int depth, int& components, int64_t& points) const noexcept;
+        int64_t cffOps(uint32_t glyph, int64_t limit) const noexcept;
         bool chooseCmap() noexcept;
-        void prepareKerning() noexcept;
+        void prepareKerning();
+        void readFamily();
         bool prepareCff(std::string& why) noexcept;
-        int shape(uint32_t glyph, stbtt::stbtt_vertex** out) const;
+        int shape(uint32_t glyph, stbtt::stbtt_vertex** out, int64_t* ops = nullptr, int64_t* points = nullptr,
+                  int64_t* components = nullptr) const;
     };
 
     TrueTypeFace::TrueTypeFace() : impl_(std::make_unique<Impl>()) {}
@@ -246,8 +256,11 @@ namespace funkgui::detail
             else if (t == tag("kern")) dst = &m.kern;
             else if (t == tag("CFF ")) dst = &m.cffTable;
             else if (t == tag("CFF2")) dst = &cff2;
+            else if (t == tag("name")) dst = &m.name;
             if (dst == nullptr)
                 continue;
+            if (dst == &m.name && !r.has(tb.off, tb.len))
+                continue;                                    // v0.29.0: only the family name comes from it
             if (!r.has(tb.off, tb.len))
             {
                 why = "a table lies outside the file";
@@ -355,6 +368,7 @@ namespace funkgui::detail
             return false;
         }
         m.prepareKerning();
+        m.readFamily();
         return true;
     }
 
@@ -708,7 +722,27 @@ namespace funkgui::detail
         }
     }
 
-    void TrueTypeFace::Impl::prepareKerning() noexcept
+    namespace
+    {
+        // A set of 16-bit indices or offsets, fixed in size whatever the file says (8 KiB).
+        struct Bits16
+        {
+            uint64_t w[1024] = {};
+            bool insert(uint32_t v) noexcept           // true when v was not in the set
+            {
+                uint64_t& word = w[(v >> 6) & 1023u];
+                const uint64_t bit = uint64_t{ 1 } << (v & 63u);
+                const bool fresh = (word & bit) == 0;
+                word |= bit;
+                return fresh;
+            }
+            bool has(uint32_t v) const noexcept { return (w[(v >> 6) & 1023u] >> (v & 63u)) & 1u; }
+        };
+    }
+
+    // v0.29.0 (the security review): every index the file lists is deduplicated as it is read, through fixed-size sets,
+    // and what is kept is capped (kMaxKernSubtables), so nothing here is sized from the file but that capped list.
+    void TrueTypeFace::Impl::prepareKerning()
     {
         if (gpos.present)
         {
@@ -717,9 +751,19 @@ namespace funkgui::detail
             if (t.u16(0) == 1)
             {
                 const uint64_t scripts = t.u16(4), features = t.u16(6), lookups = t.u16(8);
-                // The features of the default language of script DFLT, else latn, else the first script; all of them
-                // when there is no script list.
-                std::vector<uint32_t> featureIdx;
+                const uint32_t nFeatures = t.u16(features);
+                // The 'kern' features of the default language of script DFLT, else latn, else the first script; all
+                // of them when there is no script list. A feature index is looked at once however often it is listed.
+                const auto featureLookups = std::make_unique<Bits16>();   // the lookups the 'kern' features name
+                Bits16 seenFeature;
+                const auto addFeature = [&](uint32_t fi) {
+                    if (fi >= nFeatures || !seenFeature.insert(fi) || t.u32(features + 2 + 6ull * fi) != tag("kern"))
+                        return;
+                    const uint64_t f = features + t.u16(features + 2 + 6ull * fi + 4);
+                    const uint32_t nl = t.u16(f + 2);
+                    for (uint32_t i = 0; i < nl; ++i)
+                        featureLookups->insert(t.u16(f + 4 + 2ull * i));
+                };
                 if (scripts != 0)
                 {
                     const uint32_t ns = t.u16(scripts);
@@ -738,58 +782,71 @@ namespace funkgui::detail
                     if (langSys != 0)
                     {
                         const uint64_t ls = chosen + langSys;
+                        // At most nFeatures distinct indices; a list longer than the table can only repeat them.
                         const uint32_t nf = t.u16(ls + 4);
                         for (uint32_t i = 0; i < nf; ++i)
-                            featureIdx.push_back(t.u16(ls + 6 + 2ull * i));
+                            addFeature(t.u16(ls + 6 + 2ull * i));
                     }
                 }
                 else
+                    for (uint32_t i = 0; i < nFeatures; ++i)
+                        addFeature(i);
+
+                // In lookup order (ascending index, as before), each lookup once; a lookup whose table is at an offset
+                // already taken (the same bytes listed under two indices) once; within a lookup, a subtable offset
+                // once (a lookup applies its first subtable that matches: a repeat can never apply).
+                const uint32_t nLookups = std::min<uint32_t>(t.u16(lookups), 0xFFFFu);
+                Bits16 seenLookupOffset;
+                uint64_t total = 0;
+                for (uint32_t li = 0; li < nLookups && !kernOver; ++li)
                 {
-                    const uint32_t nf = t.u16(features);
-                    for (uint32_t i = 0; i < nf; ++i)
-                        featureIdx.push_back(i);
-                }
-                std::vector<uint32_t> lookupIdx;
-                const uint32_t nFeatures = t.u16(features);
-                for (const uint32_t fi : featureIdx)
-                {
-                    if (fi >= nFeatures || t.u32(features + 2 + 6ull * fi) != tag("kern"))
+                    if (!featureLookups->has(li))
                         continue;
-                    const uint64_t f = features + t.u16(features + 2 + 6ull * fi + 4);
-                    const uint32_t nl = t.u16(f + 2);
-                    for (uint32_t i = 0; i < nl; ++i)
-                        lookupIdx.push_back(t.u16(f + 4 + 2ull * i));
-                }
-                std::sort(lookupIdx.begin(), lookupIdx.end());
-                lookupIdx.erase(std::unique(lookupIdx.begin(), lookupIdx.end()), lookupIdx.end());
-                const uint32_t nLookups = t.u16(lookups);
-                for (const uint32_t li : lookupIdx)
-                {
-                    if (li >= nLookups)
+                    const uint32_t lo = t.u16(lookups + 2 + 2ull * li);
+                    if (!seenLookupOffset.insert(lo))
                         continue;
-                    const uint64_t l = lookups + t.u16(lookups + 2 + 2ull * li);
+                    const uint64_t l = lookups + lo;
                     const uint32_t type = t.u16(l), nSub = t.u16(l + 4);
                     if (type != 2 && type != 9)
                         continue;
-                    std::vector<uint32_t> subs;
-                    for (uint32_t s = 0; s < nSub; ++s)
+                    const std::size_t first = kernSubs.size();
+                    for (uint32_t sI = 0; sI < nSub; ++sI)
                     {
-                        uint64_t st = l + t.u16(l + 6 + 2ull * s);
+                        uint64_t st = l + t.u16(l + 6 + 2ull * sI);
                         if (type == 9)
                         {
                             if (t.u16(st) != 1 || t.u16(st + 2) != 2)
                                 continue;
                             st += t.u32(st + 4);
                         }
-                        if (t.has(st, 16) && st <= 0xFFFFFFFFu)
-                            subs.push_back(static_cast<uint32_t>(st));
+                        if (!t.has(st, 16) || st > 0xFFFFFFFFu)
+                            continue;
+                        const auto off = static_cast<uint32_t>(st);
+                        if (std::find(kernSubs.begin() + static_cast<std::ptrdiff_t>(first), kernSubs.end(), off)
+                            != kernSubs.end())
+                            continue;
+                        if (++total > static_cast<uint64_t>(kMaxKernSubtables))
+                        {
+                            kernOver = true;
+                            break;
+                        }
+                        if (kernSubs.empty())
+                            kernSubs.reserve(64);
+                        kernSubs.push_back(off);
                     }
-                    if (!subs.empty())
-                        kernLookups.push_back(std::move(subs));
+                    if (kernSubs.size() > first)
+                        kernEnds.push_back(static_cast<uint32_t>(kernSubs.size()));
+                }
+                if (kernOver)
+                {
+                    kernSubs.clear();
+                    kernEnds.clear();
+                    kernSubs.shrink_to_fit();
+                    kernEnds.shrink_to_fit();
                 }
             }
         }
-        if (kernLookups.empty() && kern.present)
+        if (kernEnds.empty() && !kernOver && kern.present)
         {
             const Reader t = all.sub(kern.off, kern.len);
             // stb_truetype's rule: the first subtable, horizontal, format 0.
@@ -804,17 +861,116 @@ namespace funkgui::detail
     int TrueTypeFace::Impl::gposKern(uint32_t g1, uint32_t g2) const noexcept
     {
         int sum = 0;
-        for (const std::vector<uint32_t>& lookupSubs : kernLookups)
-            for (const uint32_t st : lookupSubs)
+        std::size_t at = 0;
+        for (const uint32_t end : kernEnds)
+        {
+            for (; at < end; ++at)
             {
                 int v = 0;
-                if (pairPos(gposR, st, g1, g2, v))
+                if (pairPos(gposR, kernSubs[at], g1, g2, v))
                 {
                     sum += v;                                // a lookup applies once: its first subtable that does
                     break;
                 }
             }
+            at = end;
+        }
         return sum;
+    }
+
+    // ---- the name table: the family name ------------------------------------------------------------------------------
+
+    void TrueTypeFace::Impl::readFamily()
+    {
+        if (!name.present)
+            return;
+        const Reader t = all.sub(name.off, name.len);
+        const uint32_t count = t.u16(2), strings = t.u16(4);
+        // The best record: name ID 16 over 1; Windows Unicode (US English first) over Unicode over Mac Roman.
+        int best = 0;
+        uint64_t at = 0, len = 0;
+        uint32_t kind = 0;                                   // 1 UTF-16BE, 2 Mac Roman
+        for (uint32_t i = 0; i < count && t.has(6 + 12ull * i, 12); ++i)
+        {
+            const uint64_t rec = 6 + 12ull * i;
+            const uint32_t platform = t.u16(rec), encoding = t.u16(rec + 2), language = t.u16(rec + 4);
+            const uint32_t id = t.u16(rec + 6);
+            if (id != 1 && id != 16)
+                continue;
+            int score = 0;
+            if (platform == 3 && (encoding == 1 || encoding == 10))
+                score = language == 0x409 ? 6 : 5;
+            else if (platform == 0)
+                score = 4;
+            else if (platform == 1 && encoding == 0)
+                score = 3;
+            if (score == 0)
+                continue;
+            score += id == 16 ? 10 : 0;
+            const uint64_t off = strings + static_cast<uint64_t>(t.u16(rec + 10)), n = t.u16(rec + 8);
+            if (score <= best || n == 0 || !t.has(off, n))
+                continue;
+            best = score;
+            at = off;
+            len = n;
+            kind = platform == 1 ? 2u : 1u;
+        }
+        if (best == 0)
+            return;
+        std::string out;
+        out.reserve(64);
+        const auto put = [&out](uint32_t cp) {
+            if (cp < 0x20u || cp == 0x7Fu)
+                return true;                                 // control characters dropped
+            char b[4];
+            std::size_t n = 0;
+            if (cp < 0x80u)
+                b[n++] = static_cast<char>(cp);
+            else if (cp < 0x800u)
+            {
+                b[n++] = static_cast<char>(0xC0u | (cp >> 6));
+                b[n++] = static_cast<char>(0x80u | (cp & 63u));
+            }
+            else if (cp < 0x10000u)
+            {
+                b[n++] = static_cast<char>(0xE0u | (cp >> 12));
+                b[n++] = static_cast<char>(0x80u | ((cp >> 6) & 63u));
+                b[n++] = static_cast<char>(0x80u | (cp & 63u));
+            }
+            else
+            {
+                b[n++] = static_cast<char>(0xF0u | (cp >> 18));
+                b[n++] = static_cast<char>(0x80u | ((cp >> 12) & 63u));
+                b[n++] = static_cast<char>(0x80u | ((cp >> 6) & 63u));
+                b[n++] = static_cast<char>(0x80u | (cp & 63u));
+            }
+            if (out.size() + n > 255)
+                return false;
+            out.append(b, n);
+            return true;
+        };
+        if (kind == 2)
+        {
+            for (uint64_t i = 0; i < len; ++i)
+                if (!put(t.u8(at + i) < 0x80u ? t.u8(at + i) : 0xFFFDu))
+                    break;
+        }
+        else
+            for (uint64_t i = 0; i + 1 < len;)
+            {
+                uint32_t u = t.u16(at + i);
+                i += 2;
+                if (u >= 0xD800u && u < 0xDC00u && i + 1 < len && t.u16(at + i) >= 0xDC00u && t.u16(at + i) < 0xE000u)
+                {
+                    u = 0x10000u + ((u - 0xD800u) << 10) + (t.u16(at + i) - 0xDC00u);
+                    i += 2;
+                }
+                else if (u >= 0xD800u && u < 0xE000u)
+                    u = 0xFFFDu;                             // an unpaired surrogate
+                if (!put(u))
+                    break;
+            }
+        familyName = std::move(out);
     }
 
     int TrueTypeFace::Impl::tableKern(uint32_t g1, uint32_t g2) const noexcept
@@ -926,16 +1082,177 @@ namespace funkgui::detail
         return true;
     }
 
-    int TrueTypeFace::Impl::shape(uint32_t glyph, stbtt::stbtt_vertex** out) const
+    // ---- CFF: the work a charstring costs, counted before stb_truetype runs it ---------------------------------------
+
+    // stbtt__run_charstring (third_party/stb/stb_truetype.h) step for step without the outline: the same bytes read by
+    // its own buffer functions, the same operand stack, hint-mask byte counts, subroutine selection and calls, and the
+    // same places where it stops (every STBTT__CSERR and endchar). Returns the number of steps (one per loop iteration:
+    // an operator or an operand) stb_truetype's interpreter takes for one pass over the glyph, or -1 as soon as it
+    // passes limit. stb_truetype runs a glyph twice (counting its vertices, then writing them), and each step costs it
+    // O(1) but for a curve or line operator, which reads at most the 48 operands that were pushed by earlier steps.
+    int64_t TrueTypeFace::Impl::cffOps(uint32_t glyph, int64_t limit) const noexcept
+    {
+        using namespace stbtt;
+        int in_header = 1, maskbits = 0, depth = 0, sp = 0;
+        bool hasSubrs = false;
+        float st[48];
+        stbtt__buf stack[10], subrs = info.subrs;
+        stbtt__buf b = stbtt__cff_index_get(info.charstrings, static_cast<int>(glyph));
+        int64_t ops = 0;
+        while (b.cursor < b.size)
+        {
+            if (++ops > limit)
+                return -1;
+            int i = 0;
+            bool clear = true;
+            const int b0 = stbtt__buf_get8(&b);
+            switch (b0)
+            {
+                case 0x13:
+                case 0x14:
+                    if (in_header)
+                        maskbits += sp / 2;
+                    in_header = 0;
+                    stbtt__buf_skip(&b, (maskbits + 7) / 8);
+                    break;
+                case 0x01:
+                case 0x03:
+                case 0x12:
+                case 0x17:
+                    maskbits += sp / 2;
+                    break;
+                case 0x15:
+                    in_header = 0;
+                    if (sp < 2)
+                        return ops;
+                    break;
+                case 0x04:
+                case 0x16:
+                    in_header = 0;
+                    if (sp < 1)
+                        return ops;
+                    break;
+                case 0x05:
+                    if (sp < 2)
+                        return ops;
+                    break;
+                case 0x06:
+                case 0x07:
+                    if (sp < 1)
+                        return ops;
+                    break;
+                case 0x1E:
+                case 0x1F:
+                case 0x1A:
+                case 0x1B:
+                    if (sp < 4)
+                        return ops;
+                    break;
+                case 0x08:
+                    if (sp < 6)
+                        return ops;
+                    break;
+                case 0x18:
+                    if (sp < 8)
+                        return ops;
+                    for (; i + 5 < sp - 2; i += 6) {}
+                    if (i + 1 >= sp)
+                        return ops;
+                    break;
+                case 0x19:
+                    if (sp < 8)
+                        return ops;
+                    for (; i + 1 < sp - 6; i += 2) {}
+                    if (i + 5 >= sp)
+                        return ops;
+                    break;
+                case 0x0A:
+                case 0x1D:
+                {
+                    if (b0 == 0x0A && !hasSubrs)
+                    {
+                        if (info.fdselect.size)
+                            subrs = stbtt__cid_get_glyph_subrs(&info, static_cast<int>(glyph));
+                        hasSubrs = true;
+                    }
+                    if (sp < 1)
+                        return ops;
+                    const int v = static_cast<int>(st[--sp]);   // operands are within +-32768 (16.16 or int16)
+                    if (depth >= 10)
+                        return ops;
+                    stack[depth++] = b;
+                    b = stbtt__get_subr(b0 == 0x0A ? subrs : info.gsubrs, v);
+                    if (b.size == 0)
+                        return ops;
+                    b.cursor = 0;
+                    clear = false;
+                    break;
+                }
+                case 0x0B:
+                    if (depth <= 0)
+                        return ops;
+                    b = stack[--depth];
+                    clear = false;
+                    break;
+                case 0x0E:
+                    return ops;
+                case 0x0C:
+                {
+                    const int b1 = stbtt__buf_get8(&b);
+                    const int need = b1 == 0x22 ? 7 : b1 == 0x23 ? 13 : b1 == 0x24 ? 9 : b1 == 0x25 ? 11 : -1;
+                    if (need < 0 || sp < need)
+                        return ops;
+                    break;
+                }
+                default:
+                {
+                    if (b0 != 255 && b0 != 28 && b0 < 32)
+                        return ops;
+                    float f;
+                    if (b0 == 255)
+                        f = static_cast<float>(static_cast<stbtt_int32>(stbtt__buf_get32(&b))) / 0x10000;
+                    else
+                    {
+                        stbtt__buf_skip(&b, -1);
+                        f = static_cast<float>(static_cast<stbtt_int16>(stbtt__cff_int(&b)));
+                    }
+                    if (sp >= 48)
+                        return ops;
+                    st[sp++] = f;
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear)
+                sp = 0;
+        }
+        return ops;
+    }
+
+    int TrueTypeFace::Impl::shape(uint32_t glyph, stbtt::stbtt_vertex** out, int64_t* ops, int64_t* points,
+                                  int64_t* components) const
     {
         *out = nullptr;
         if (glyph >= static_cast<uint32_t>(numGlyphs))
             return 0;
-        if (!cff)
+        if (cff)
         {
-            int components = 256;
-            int64_t points = 1 << 18;
-            if (!glyphSafe(glyph, 0, components, points))
+            const int64_t n = cffOps(glyph, kMaxCharstringOps);
+            if (ops != nullptr)
+                *ops = n;
+            if (n < 0)
+                return -1;                                   // over the budget: refused
+        }
+        else
+        {
+            int comps = kMaxComponents;
+            int64_t pts = kMaxPoints;
+            const bool safe = glyphSafe(glyph, 0, comps, pts);
+            if (points != nullptr)
+                *points = kMaxPoints - pts;
+            if (components != nullptr)
+                *components = kMaxComponents - comps;
+            if (!safe)
                 return -1;
         }
         return stbtt::stbtt_GetGlyphShape(&info, static_cast<int>(glyph), out);
@@ -951,6 +1268,8 @@ namespace funkgui::detail
     int  TrueTypeFace::capHeight() const noexcept { return impl_->cap; }
     int  TrueTypeFace::xHeight() const noexcept { return impl_->xh; }
     bool TrueTypeFace::isCff() const noexcept { return impl_->cff; }
+    bool TrueTypeFace::kerningOverBudget() const noexcept { return impl_->kernOver; }
+    const std::string& TrueTypeFace::family() const noexcept { return impl_->familyName; }
 
     uint32_t TrueTypeFace::glyphIndex(uint32_t cp) const noexcept
     {
@@ -977,7 +1296,9 @@ namespace funkgui::detail
         const Impl& m = *impl_;
         if (left >= static_cast<uint32_t>(m.numGlyphs) || right >= static_cast<uint32_t>(m.numGlyphs))
             return 0;
-        return m.kernLookups.empty() ? m.tableKern(left, right) : m.gposKern(left, right);
+        if (m.kernOver)
+            return 0;
+        return m.kernEnds.empty() ? m.tableKern(left, right) : m.gposKern(left, right);
     }
 
     namespace
@@ -1037,6 +1358,105 @@ namespace funkgui::detail
         return std::isfinite(x0) && std::isfinite(x1) && std::isfinite(y0) && std::isfinite(y1);
     }
 
+    namespace
+    {
+        // stbtt_FlattenCurves' first pass (it counts the points it will make) over the outline, stopping as soon as
+        // the count passes limit: stb_truetype's own curve functions in counting mode. -1 past the limit.
+        int64_t flattenedPoints(const stbtt::stbtt_vertex* v, int n, float objspaceFlatness, int64_t limit) noexcept
+        {
+            using namespace stbtt;
+            const float flat2 = objspaceFlatness * objspaceFlatness;
+            int count = 0;
+            float x = 0, y = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                switch (v[i].type)
+                {
+                    case STBTT_vmove:
+                    case STBTT_vline:
+                        x = v[i].x;
+                        y = v[i].y;
+                        ++count;
+                        break;
+                    case STBTT_vcurve:
+                        stbtt__tesselate_curve(nullptr, &count, x, y, v[i].cx, v[i].cy, v[i].x, v[i].y, flat2, 0);
+                        x = v[i].x;
+                        y = v[i].y;
+                        break;
+                    case STBTT_vcubic:
+                        stbtt__tesselate_cubic(nullptr, &count, x, y, v[i].cx, v[i].cy, v[i].cx1, v[i].cy1, v[i].x,
+                                               v[i].y, flat2, 0);
+                        x = v[i].x;
+                        y = v[i].y;
+                        break;
+                    default:
+                        break;
+                }
+                if (count > limit)                           // one curve adds at most 65536 (stb_truetype's depth 16)
+                    return -1;
+            }
+            return count;
+        }
+
+        // The rasteriser's work for flattened contours at scale (stbtt__rasterize's edges: each pair of consecutive
+        // points of a contour, closed, horizontal ones skipped): the number of edges and the sum of |dx| + |dy| + 1
+        // in texels, which bounds the scanline walk (each edge is visited once per row it spans and once per column
+        // it crosses within a row).
+        void edgeWork(const stbtt::stbtt__point* pts, const int* lengths, int contours, float scale, int64_t& edges,
+                      int64_t& span) noexcept
+        {
+            edges = 0;
+            double sum = 0.0;
+            int m = 0;
+            for (int c = 0; c < contours; ++c)
+            {
+                const stbtt::stbtt__point* p = pts + m;
+                const int len = lengths[c];
+                m += len;
+                for (int k = 0, j = len - 1; k < len; j = k++)
+                {
+                    if (p[j].y == p[k].y)
+                        continue;
+                    ++edges;
+                    sum += std::fabs(static_cast<double>(p[k].x - p[j].x) * scale)
+                         + std::fabs(static_cast<double>(p[k].y - p[j].y) * scale) + 1.0;
+                }
+            }
+            span = sum < 9.0e18 ? static_cast<int64_t>(sum) : INT64_MAX;
+        }
+    }
+
+    bool TrueTypeFace::cost(uint32_t glyph, float scale, Cost& out) const
+    {
+        out = {};
+        stbtt::stbtt_vertex* v = nullptr;
+        const int n = impl_->shape(glyph, &v, &out.ops, &out.points, &out.components);
+        struct Free
+        {
+            stbtt::stbtt_vertex* p;
+            ~Free() { std::free(p); }
+        } release{ v };
+        if (n < 0)
+            return false;
+        out.vertices = n;
+        if (n == 0 || !(scale > 0.0f) || !std::isfinite(scale))
+            return true;
+        const float flatness = 0.35f / scale;
+        if (flattenedPoints(v, n, flatness, INT32_MAX / 2) < 0)
+        {
+            out.edges = out.span = INT64_MAX;
+            return true;
+        }
+        int contours = 0;
+        int* lengths = nullptr;
+        stbtt::stbtt__point* pts = stbtt::stbtt_FlattenCurves(v, n, flatness, &lengths, &contours, nullptr);
+        if (pts != nullptr)
+            edgeWork(pts, lengths, contours, scale, out.edges, out.span);
+        std::free(lengths);
+        std::free(pts);
+        return true;
+    }
+
     int TrueTypeFace::coverage(uint32_t glyph, float scale, int pad, std::vector<float>& cov, int& w, int& h,
                                 float& x0, float& y0) const
     {
@@ -1062,15 +1482,42 @@ namespace funkgui::detail
             return -1;
         w = static_cast<int>(fw);
         h = static_cast<int>(fh);
+
+        // stbtt_Rasterize(&bmp, 0.35f, v, n, scale, scale, shift x, shift y, 0, 0, 1, nullptr), its two calls made
+        // here with the budgets checked between them (v0.29.0): the flattened outline's points are counted first
+        // (stb_truetype's own curve functions), then its edges' extent.
+        const float flatness = 0.35f / scale;                // flatness_in_pixels / min(scale_x, scale_y)
+        if (flattenedPoints(v, n, flatness, kMaxEdges) < 0)
+            return -1;
+        int contours = 0;
+        int* lengths = nullptr;
+        stbtt::stbtt__point* pts = stbtt::stbtt_FlattenCurves(v, n, flatness, &lengths, &contours, nullptr);
+        struct FreePoints
+        {
+            stbtt::stbtt__point* p;
+            int** l;
+            ~FreePoints()
+            {
+                std::free(p);
+                std::free(*l);
+            }
+        } releasePoints{ pts, &lengths };
         std::vector<uint8_t> bits(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
-        stbtt::stbtt__bitmap bmp;
-        bmp.w = w;
-        bmp.h = h;
-        bmp.stride = w;
-        bmp.pixels = bits.data();
-        // x' = x scale + shift, y' = -y scale + shift (invert): the bounds' left and top edges land pad texels in.
-        stbtt::stbtt_Rasterize(&bmp, 0.35f, v, n, scale, scale, static_cast<float>(pad) - bx0,
-                               static_cast<float>(pad) - by0, 0, 0, 1, nullptr);
+        if (pts != nullptr)
+        {
+            int64_t edges = 0, span = 0;
+            edgeWork(pts, lengths, contours, scale, edges, span);
+            if (edges > kMaxEdges || span > kMaxEdgeSpan)
+                return -1;
+            stbtt::stbtt__bitmap bmp;
+            bmp.w = w;
+            bmp.h = h;
+            bmp.stride = w;
+            bmp.pixels = bits.data();
+            // x' = x scale + shift, y' = -y scale + shift (invert): the bounds' left and top edges land pad texels in.
+            stbtt::stbtt__rasterize(&bmp, pts, lengths, contours, scale, scale, static_cast<float>(pad) - bx0,
+                                    static_cast<float>(pad) - by0, 0, 0, 1, nullptr);
+        }
         cov.resize(bits.size());
         for (std::size_t i = 0; i < bits.size(); ++i)
             cov[i] = static_cast<float>(bits[i]) * (1.0f / 255.0f);

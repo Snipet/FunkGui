@@ -20,26 +20,54 @@
 // descent (hhea, else OS/2's typographic values), not its em; text::metrics() gives the em in px for a style, so a
 // CSS-style size s is px = s * style.px / metrics(style).em.
 //
-// The registry is process-wide, created on first use and never destroyed, guarded by one mutex: every function here
-// may be called from any thread. Recording text (Canvas::text with font != 0) rasterises each glyph the first time it
-// is drawn, on the recording thread: about 0.05 to 0.3 ms per glyph at the base size (a Latin alphabet in 5 to 20 ms),
-// once per process and atlas generation. prewarm() does it ahead of time.
+// The registry is process-wide, created on first use and never destroyed: every function here may be called from any
+// thread. Recording text (Canvas::text with font != 0) rasterises each glyph the first time it is drawn, on the
+// recording thread: about 0.05 to 0.3 ms per glyph at the base size (a Latin alphabet in 5 to 20 ms), once per process
+// and atlas generation. prewarm() does it ahead of time.
+//
+// The locking rule (v0.29.0): one mutex guards the registry's state (ids, names, fallbacks, the per-face caches and the
+// atlas), and nothing that depends on a font's bytes alone runs while it is held. load() and loadFile() read and check
+// the file and measure 'H', 'x' and the digits before taking it (only to give the face its id); Canvas::text and
+// prewarm() outline and rasterise each new glyph into a distance field outside it, taking it only to look glyphs up
+// and to copy finished fields into the atlas (prewarm in chunks of 4096 codepoints); the measuring functions
+// (text::width, positions, fitEllipsis, metrics) hold it for one walk of their text, which reads cached advances and
+// kerning but never an outline. So a slow face (every glyph within the budgets below) slows only the thread that loads
+// or draws it, and another thread measuring or drawing text in another face waits at most for one such walk or copy.
 //
 // The dynamic glyph atlas: one R8 texture for every loaded face, separate from the bundled atlas. It starts at
 // atlasLimits().initial texels square (1024) and doubles, keeping every placed glyph at its texel position, up to
-// atlasLimits().max (4096). A glyph that does not fit then is drawn as missing (PrimList::missingGlyphs counts it) and
-// the atlas is marked full; the next Canvas::begin() (of any canvas) rebuilds it empty under a new generation, and
-// glyphs are rasterised again as they are drawn. A recorded text run holds the generation its texel coordinates belong
-// to; a sink skips a run of an older generation (it would sample the wrong glyphs), so a frame kept and drawn again
-// after another canvas's begin() rebuilt the atlas loses its loaded-face text until it is recorded again. A frame
-// draws at most as many distinct glyphs as fit the largest atlas (several thousand at 4096).
+// atlasLimits().max (4096). A glyph that does not fit then is drawn as missing (PrimList::missingGlyphs counts it),
+// is not tried again in that atlas generation, and marks the atlas full. The next Canvas::begin() (of any canvas)
+// rebuilds the atlas empty under a new generation, and glyphs are rasterised again as they are drawn, unless the
+// rebuild would not help (v0.29.0, the eviction rule): when the generation itself began with such a rebuild, ran
+// short within 4 Canvas::begin() calls of it, and holds no glyph left undrawn in the last 4 begin() calls, what the
+// frames draw does not fit the atlas: it is kept, its generation stays, each frame draws what fits and counts the rest
+// as missing, until a glyph has gone 4 begin() calls undrawn (the text changed). So a frame that needs more glyphs than
+// fit converges after one rebuild (its repeats record the same runs: PrimList::sameDrawing holds), and a cell larger
+// than atlasLimits().max can hold is a missing glyph, never a full atlas. A recorded text run holds the generation its
+// texel coordinates belong to; a sink skips a run of an older generation (it would sample the wrong glyphs), so a frame
+// kept and drawn again after another canvas's begin() rebuilt the atlas loses its loaded-face text until it is recorded
+// again. A frame draws at most as many distinct glyphs as fit the largest atlas (several thousand at 4096).
 //
 // Font bytes are untrusted: a file that is not a face this can read is refused with a reason, never a crash. The
-// table directory, cmap, metrics, kerning tables, CFF structure and every TrueType glyph (recursively through its
-// composite components, at most 8 deep and 256 components) are read with bounds; allocations are bounded (64 MiB a
-// file, 512 texels a glyph side, 64 MiB an stb_truetype allocation). Not guarded: a crafted CFF glyph whose
-// subroutines call one another many times (stb_truetype limits their depth, not their number) can take a long time to
-// outline, and stb_truetype converts out-of-range composite coordinates to 16 bits unchecked (a wrapped coordinate).
+// table directory, cmap, metrics, kerning tables, name table, CFF structure and every TrueType glyph (recursively
+// through its composite components, at most 8 deep) are read with bounds; allocations are bounded before they are made
+// (64 MiB a file, 512 texels a glyph side, 64 MiB an stb_truetype allocation, a fixed 8 KiB set for each list of
+// indices the file gives), and load() also turns an allocation failure into a refusal where exceptions are enabled.
+// The work is bounded too (v0.29.0, each budget against the largest need measured in 202 faces installed on a Linux
+// machine: DejaVu, Liberation, Noto, FreeFont, Inter (TTF and OTF), Crimson Pro, IPA Gothic, WenQuanYi Zen Hei,
+// Unifont (CFF, 57,000 glyphs), the URW base 35 (CFF) and others):
+// - a CFF glyph's charstring may take 16,384 interpreter steps (operators and operands, subroutine calls included);
+//   the most measured is 569;
+// - a TrueType glyph may have 16,384 points (summed over its components; most measured 1,100) and 128 components
+//   (most measured 21);
+// - its outline, flattened at the base size, may have 16,384 edges (most measured 651) whose |dx| + |dy| + 1 sum to
+//   262,144 texels (most measured 2,021): the rasteriser's work;
+// - a face's GPOS 'kern' feature may name 1,024 PairPos subtables (repeats removed; most measured 42): over it the
+//   face loads without kerning (FontInfo::kerningOff).
+// A glyph over a budget is a missing glyph; the face stays usable. With every budget at its limit, loading a face and
+// measuring and drawing a glyph take tens of milliseconds, not seconds. Not guarded: stb_truetype converts
+// out-of-range composite coordinates to 16 bits unchecked (a wrapped coordinate).
 
 #include <cstddef>
 #include <cstdint>
@@ -66,7 +94,8 @@ namespace funkgui::fonts
     // Best effort: the first of a list of well-known system UI faces that loads, named "system-ui" (Windows: Segoe UI,
     // Arial; macOS: SF Pro, Helvetica Neue, Helvetica, Arial; Linux: DejaVu Sans, Noto Sans, Liberation Sans, Inter,
     // Ubuntu, Cantarell), read with std::FILE from their usual paths; no platform API. The face already loaded under
-    // that name when there is one. 0 (with *why) when none of them loads (a browser has no such files).
+    // that name when there is one. 0 (with *why) when none of them loads (a browser has no such files). Which file it
+    // read: FontInfo::source.
     uint16_t loadSystemUi(std::string* why = nullptr);
 
     // Removes the face. Its id draws nothing from then on (text in it counts as missing glyphs) and is never given to
@@ -95,6 +124,11 @@ namespace funkgui::fonts
         int  xHeight = 0;                        // of 'x' likewise (else OS/2's sxHeight, else 0)
         int  glyphCount = 0;
         bool cff = false;                        // CFF (PostScript) outlines rather than TrueType's
+        // v0.29.0 additions.
+        std::string family;                      // the font's family name (its name table: ID 16, else 1), as UTF-8
+                                                 // (at most 255 bytes); the registry name when the font has none
+        std::string source;                      // the file loadFile() / loadSystemUi() read it from; "" for load()
+        bool kerningOff = false;                 // its kerning was over the budget above: drawn without kerning
     };
     bool info(uint16_t id, FontInfo& out);       // false when id is not loaded
 
@@ -124,8 +158,10 @@ namespace funkgui::fonts
         uint64_t revision = 0;                   // changes whenever a texel or the size changes
         int      glyphs = 0;                     // placed in this generation
         uint32_t grows = 0, rebuilds = 0;        // over the process's life
-        bool     full = false;                   // a glyph did not fit: the next Canvas::begin() rebuilds
+        bool     full = false;                   // a glyph did not fit in this generation (the eviction rule above
+                                                 // decides whether the next Canvas::begin() rebuilds)
         float    used = 0.0f;                    // fraction of the area below the packer's shelves
+        uint64_t rasterised = 0;                 // v0.29.0: glyphs outlined and rasterised over the process's life
     };
     AtlasStats atlasStats();
 

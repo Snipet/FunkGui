@@ -903,7 +903,9 @@ namespace funkgui
             {
                 const std::string_view u = tk[i];
                 uint32_t cp = 0;
-                if (u.size() < 6 || u.substr(0, 2) != "U+" || !toHex(u.substr(2), cp, 6) || cp == 0 || cp > 0x10FFFFu)
+                // v0.29.0: up to U+1FFFFF, what Canvas has always recorded for a 4-byte sequence beyond Unicode
+                // (text::decodeUtf8 returns its 21 bits); the writer is frozen, so the reader takes what it writes.
+                if (u.size() < 6 || u.substr(0, 2) != "U+" || !toHex(u.substr(2), cp, 6) || cp == 0 || cp > 0x1FFFFFu)
                     return false;
                 out.missingFirst[i - 3] = cp;
             }

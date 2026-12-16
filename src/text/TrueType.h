@@ -9,10 +9,18 @@
 // feature, else the 'kern' table) and the CFF table's structure. A glyph's TrueType data (its contours, flags,
 // coordinates and composite components, recursively) is walked with the same bounds before stb_truetype is given it.
 //
-// Not guarded (stated in text/Fonts.h): a CFF charstring's subroutine calls are limited in depth (10, stb_truetype's)
-// but not in number, so a crafted CFF glyph can take long to outline; stb_truetype converts a composite component's
-// transformed coordinates to 16 bits without checking the range (undefined behaviour in C++ for an out-of-range value,
-// a wrapped or clamped coordinate on every platform FunkGui targets).
+// The work a glyph may cost is bounded before stb_truetype does it (the budgets below, text/Fonts.h states them and
+// what they were measured against): a CFF glyph's charstring is first run by a replica of stb_truetype's interpreter
+// that only counts (cffOps: the same bytes read by stb_truetype's own buffer functions, the same stack, the same
+// subroutine calls and errors, no outline), and refused over kMaxCharstringOps; a TrueType glyph's points and
+// components are counted through its composite tree; the outline's flattened edges and their length in texels are
+// counted before stb_truetype's rasteriser runs (coverage() makes stbtt_Rasterize's two calls itself, with the checks
+// between them, so what it draws is what stbtt_Rasterize draws). A glyph over a budget is refused: it is a missing
+// glyph, and the face stays usable.
+//
+// Not guarded (stated in text/Fonts.h): stb_truetype converts a composite component's transformed coordinates to 16
+// bits without checking the range (undefined behaviour in C++ for an out-of-range value, a wrapped or clamped
+// coordinate on every platform FunkGui targets).
 
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +35,14 @@ namespace funkgui::detail
     public:
         static constexpr std::size_t kMaxBytes = 64u << 20;    // a larger file is refused before it is read
         static constexpr int kMaxGlyphSide = 512;               // a glyph's cell at the base size, texels per side
+
+        // v0.29.0 budgets (text/Fonts.h gives the measurements behind each).
+        static constexpr int64_t kMaxCharstringOps = 1 << 14;  // CFF: interpreter steps of one charstring pass
+        static constexpr int     kMaxComponents = 128;          // TrueType: composite components, recursively
+        static constexpr int64_t kMaxPoints = 1 << 14;          // TrueType: points, summed over the components
+        static constexpr int64_t kMaxEdges = 1 << 14;           // flattened outline edges given to the rasteriser
+        static constexpr int64_t kMaxEdgeSpan = 1 << 18;        // their summed |dx| + |dy| + 1, texels
+        static constexpr int     kMaxKernSubtables = 1024;      // GPOS PairPos subtables kept; over it: no kerning
 
         TrueTypeFace();
         ~TrueTypeFace();
@@ -48,9 +64,27 @@ namespace funkgui::detail
         int  xHeight() const noexcept;                       // OS/2 sxHeight likewise
         bool isCff() const noexcept;
 
+        // True when the face's GPOS 'kern' feature names more PairPos subtables than kMaxKernSubtables (after
+        // removing repeats): kerning() is then 0 for every pair (the 'kern' table is not used instead).
+        bool kerningOverBudget() const noexcept;
+
+        // The family name from the name table (name ID 16, else 1; Windows Unicode, else Unicode, else Mac Roman's
+        // ASCII), as UTF-8 of at most 255 bytes with control characters dropped; "" when the face has none. Read at open().
+        const std::string& family() const noexcept;
+
         uint32_t glyphIndex(uint32_t codepoint) const noexcept;   // 0 when the face has none
         int      advance(uint32_t glyph) const noexcept;          // font units (hmtx), 0 out of range
         int      kerning(uint32_t left, uint32_t right) const noexcept;   // font units, added to left's advance
+
+        // What a glyph costs, for the budgets' measurements (tools, tests): CFF interpreter steps of one pass (0 for
+        // TrueType; -1 past kMaxCharstringOps), TrueType points and components (0 for CFF), the outline's vertices, and
+        // at `scale` its flattened edges and their span in texels (both 0 when it has no outline). False when the
+        // glyph is refused before stb_truetype sees it (a malformed TrueType glyph, or a CFF one over its budget).
+        struct Cost
+        {
+            int64_t ops = 0, points = 0, components = 0, vertices = 0, edges = 0, span = 0;
+        };
+        bool cost(uint32_t glyph, float scale, Cost& out) const;
 
         // The glyph's outline at `scale` px per font unit, y down: its control-point bounds (x0, y0, x1, y1 in px
         // relative to the pen on the baseline). False when it has no outline (a space) or the outline was refused.
