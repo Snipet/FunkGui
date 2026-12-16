@@ -40,6 +40,15 @@
 // restore of 6 proves the textures come back. After the hard edges, a picture replaced under its id is drawn in its new
 // pixels and a removed one draws nothing, both within the same bounds of SoftRaster (which reads the same registry).
 //
+// v0.29.0, text runs (Canvas::text in a loaded face; canvas/PrimList.h TextRun): after the gradients, per case a frame
+// of labels in Inter (test/unit/text_fixtures.h) over boxes, with a fallback face (CFF), bundled text, a gradient and a
+// run cut by a clip whose y edges lie on device pixels, compared with SoftRaster within the same bounds; then the same
+// frames with glyphs the atlas did not hold yet, so the sink's partial upload (after the first frame's whole one) is
+// drawn too. The labels are as sparse as the first frames' text: text is where SwiftShader's filtering differs from
+// SoftRaster's by a level or two most, so a frame dense with it passes 10 per mille over the tolerance whatever the face
+// (36 labels at dpi 1, 2026-12-16: 16.9 per mille in the bundled face, 11.9 in Inter). The page prints this scene in
+// the bundled face once, for scale, unjudged.
+//
 // v0.29.0, gradients and shadows (Canvas::gradient, Canvas::shadow): after the pictures, per case a frame of ten
 // gradient draws (every kind and spread, hard and translucent stops, one and four radii, a clip) among primitives, a
 // shadow, text and a picture, then the gradient draws alone, each compared with SoftRaster within the same bounds once
@@ -81,7 +90,10 @@
 #include <funkgui/core/Theme.h>
 #include <funkgui/core/TypeScale.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 #include <funkgui/web/WebGlSink.h>
+
+#include "../unit/text_fixtures.h"
 
 #include <emscripten/em_js.h>
 #include <emscripten/em_macros.h>
@@ -548,7 +560,8 @@ namespace
         const Image gl = page.sink->readPixels();
         const bool drew = result == WebGlSink::Result::submitted && page.sink->frameCount() == framesBefore + 1
                        && page.sink->lastVertexCount()
-                              == (list.prims.size() + list.images.size() + list.gradients.size()) * 6u;
+                              == (list.prims.size() + list.images.size() + list.gradients.size()
+                                  + list.runGlyphs.size()) * 6u;
         if (!drew)
         {
             fail(label + ": submit() returned " + resultName(result) + " (frame count "
@@ -875,6 +888,96 @@ namespace
         }
     }
 
+    // ---- v0.29.0: text runs (Canvas::text in a loaded face) ----------------------------------------------------------
+
+    void textScene(Canvas& c, const Theme& th, uint16_t face, const char* extra)
+    {
+        funkgui::TextStyle label;
+        label.px = 15.6f;
+        label.font = face;
+        const Col box = th.ink16, ink = th.ink100;
+        for (int i = 0; i < 16; ++i)
+        {
+            const float x = 12.3f + static_cast<float>(i % 4) * 116.0f, y = 10.2f + static_cast<float>(i / 4) * 44.0f;
+            c.rrect(x, y, 110.0f, 19.0f, 4.0f, box);
+            c.text(("Label " + std::to_string(i) + (i % 3 == 0 ? " AVA \xe2\x86\x92" : " fox")).c_str(), x + 5.0f,
+                   y + 1.3f, label, ink);
+        }
+        c.gradient(funkgui::Rect{ 12.0f, 210.0f, 220.0f, 40.0f },
+                   funkgui::Gradient::linear(90.0f, { { 0, box }, { 1, Col{ 30, 90, 160, 255 } } }), 6.0f);
+        funkgui::TextStyle big = label;
+        big.px = 29.0f;
+        c.text("\xe2\x80\x9cProportional\xe2\x80\x9d", 20.4f, 214.3f, big, ink);
+        c.text("Bundled 0123", 250.0f, 216.0f, funkgui::TextStyle{ 13.0f }, ink);
+        {
+            // y edges on device pixels at every dpi of kCases (x 1.25: 260 -> 325, 284 -> 355).
+            Canvas::ClipScope clip(c, funkgui::Rect{ 250.0f, 260.0f, 100.0f, 24.0f });
+            c.text("Clipped words go on", 240.0f, 258.0f, big, ink);
+        }
+        c.text(extra, 360.0f, 216.0f, label, ink);
+    }
+
+    void textRuns()
+    {
+        namespace fx = text_fixtures;
+        const uint16_t face = funkgui::fonts::load({ fx::latinTtf, sizeof fx::latinTtf }, "latin");
+        const uint16_t symbols = funkgui::fonts::load({ fx::symbolsOtf, sizeof fx::symbolsOtf }, "symbols");
+        const uint16_t chain[] = { symbols };
+        funkgui::fonts::setFallbacks(face, chain);
+        if (!check(face != 0 && symbols != 0, "the font fixtures load (TrueType and CFF)"))
+            return;
+        // For scale, once: the same scene with every label in the bundled face (its text primitives), measured the
+        // same way and printed, not judged.
+        {
+            const Case& k = kCases[0];
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            textScene(*page.canvas, th, 0, "");
+            const PrimList list = page.canvas->end();
+            const Image soft = funkgui::rasterise(list, *page.atlas, 1);
+            page.sink->submit(list, soft.w, soft.h);
+            say("note     the text runs' scene in the bundled face, %s: %s", k.name,
+                describe(compare(page.sink->readPixels(), soft)).c_str());
+        }
+        const char* extras[] = { "", "\xc3\xa9\xc3\xa7\xc3\xb1\xc3\xbc\xc3\x9f \xe2\x82\xac" };
+        for (const char* extra : extras)
+            for (const Case& k : kCases)
+            {
+                const Theme th = Theme::byIndex(k.theme);
+                FrameInfo info;
+                info.logicalW = kLogicalW;
+                info.logicalH = kLogicalH;
+                info.dpi = k.dpi;
+                info.clear = th.ground;
+                info.textGamma = th.textGamma;
+                info.theme = k.theme;
+                info.fixedClock = true;
+                page.canvas->begin(info);
+                textScene(*page.canvas, th, face, extra);
+                const PrimList list = page.canvas->end();
+                const funkgui::fonts::AtlasStats st = funkgui::fonts::atlasStats();
+                say("frame    text runs%s, %s: %zu runs, %zu glyphs, %zu prims, missing glyphs %u; atlas %d px, "
+                    "generation %u, %d glyphs",
+                    *extra != 0 ? " (new glyphs)" : "", k.name, list.textRuns.size(), list.runGlyphs.size(),
+                    list.prims.size(), static_cast<unsigned>(list.missingGlyphs), st.side,
+                    static_cast<unsigned>(st.generation), st.glyphs);
+                if (list.textRuns.size() < 18 || list.missingGlyphs != 0)
+                    fail(std::string("text runs, ") + k.name + ": the scene did not record its runs");
+                drawAndCompare(std::string("text runs") + (*extra != 0 ? " (new glyphs), " : ", ") + k.name, list,
+                               true);
+            }
+        funkgui::fonts::unload(face);
+        funkgui::fonts::unload(symbols);
+    }
+
     // A sink that cannot have a context: it must say so and refuse, never throw.
     void refuses(const char* selector, const char* what)
     {
@@ -1047,6 +1150,7 @@ namespace
         hardEdges();
         pictures();
         gradients();                                 // v0.29.0
+        textRuns();                                  // v0.29.0
 
         // ---- 5. the loss (continues in afterLoss, once the browser has delivered the event)
         if (fg_page_lose() == 0)

@@ -1,6 +1,15 @@
 #include <funkgui/text/TextFit.h>
 
+#include "FontsDetail.h"
+#include "TrueType.h"
+
+#include <funkgui/text/BundledFont.h>
+#include <funkgui/text/FontService.h>
+
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
 
 namespace funkgui::text
 {
@@ -40,6 +49,8 @@ namespace funkgui::text
 
     float width(const FontAtlasSdf& f, const char* utf8, const TextStyle& st) noexcept
     {
+        if (st.font != 0)
+            return fonts::detail::width(utf8, st);       // v0.29.0: a loaded face (text/Fonts.h)
         if (utf8 == nullptr || !f.baked())
             return 0.0f;
 
@@ -110,5 +121,80 @@ namespace funkgui::text
         }
         out[0] = 0;
         return 0;
+    }
+
+    // ---- v0.29.0 -----------------------------------------------------------------------------------------------------
+
+    namespace
+    {
+        // The bundled face's em as a fraction of its ascent + descent (the atlas's base height), from its own hhea and
+        // head; JUCE's font height is hhea's ascender - descender. 0 when the embedded face cannot be read.
+        float bundledEmPerHeight() noexcept
+        {
+            static const float ratio = []() noexcept {
+                funkgui::detail::TrueTypeFace face;
+                std::string why;
+                const auto* p = static_cast<const uint8_t*>(BundledFont::data());
+                if (p == nullptr || !face.open(std::vector<uint8_t>(p, p + BundledFont::size()), 0, why))
+                    return 0.0f;
+                return static_cast<float>(face.unitsPerEm())
+                     / static_cast<float>(face.ascender() - face.descender());
+            }();
+            return ratio;
+        }
+    }
+
+    TextMetrics metrics(const FontAtlasSdf& f, const TextStyle& st) noexcept
+    {
+        if (st.font != 0)
+            return fonts::detail::metrics(st);
+        TextMetrics m;
+        if (!f.baked())
+            return m;
+        const float scale = st.px / FontAtlasSdf::kBasePx;
+        m.ascent = f.ascent() * scale;
+        m.descent = f.descent() * scale;
+        m.lineHeight = f.lineHeight() * scale;
+        m.capHeight = f.capHeight() * scale;
+        m.xHeight = f.xHeight() * scale;
+        m.em = st.px * bundledEmPerHeight();
+        return m;
+    }
+
+    TextMetrics metrics(const TextStyle& st)
+    {
+        if (st.font != 0)
+            return fonts::detail::metrics(st);
+        return metrics(FontService::get().atlas(), st);
+    }
+
+    size_t positions(const FontAtlasSdf& f, const char* utf8, const TextStyle& st, float* xs, size_t n) noexcept
+    {
+        if (st.font != 0)
+            return fonts::detail::positions(utf8, st, xs, n);
+        if (utf8 == nullptr)
+            return 0;
+        // width()'s walk, the pen kept after each codepoint.
+        const bool baked = f.baked();
+        const float scale = st.px / FontAtlasSdf::kBasePx;
+        const float digit = baked ? f.maxDigitAdvance() * scale : 0.0f;
+        float pen = 0.0f;
+        size_t count = 0;
+        for (const char* p = utf8; *p != 0; ++count)
+        {
+            const uint32_t cp = decodeUtf8(p);
+            if (baked)
+            {
+                if (cp == ' ')
+                    pen += f.spaceAdvance() * scale + st.tracking;
+                else if (st.tabular && isDigit(cp))
+                    pen += digit + st.tracking;
+                else if (const auto* g = f.glyph(cp))
+                    pen += g->advance * scale + st.tracking;
+            }
+            if (xs != nullptr && count < n)
+                xs[count] = pen;
+        }
+        return count;
     }
 }

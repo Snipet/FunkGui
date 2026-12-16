@@ -244,6 +244,39 @@ namespace funkgui
             fp.maxY = std::max(fp.maxY, d.rect.bottom());
             countTag(fp.tagCounts, d.tag);
         }
+        // v0.29.0: the text runs, into `text` after the text primitives (Fingerprint.h says what is hashed). None:
+        // nothing mixed.
+        for (const TextRun& r : list.textRuns)
+        {
+            if (r.live)
+                ++fp.live;
+            if (r.live && opt.excludeLive)
+                continue;
+            mix32(text, r.at);
+            mix32(text, r.shaderAt);
+            mix32(text, r.imageAt);
+            mix32(text, r.gradientAt);
+            mix32(text, r.font);
+            mix32(text, r.clipped ? 1u : 0u);
+            mix32(text, r.count);
+            const std::array<float, 7> v = { r.weight, r.aa, opt.themeInvariant ? 0.0f : r.gamma,
+                                             r.clip.x, r.clip.y, r.clip.w, r.clip.h };
+            for (const float x : v)
+                mix32(text, static_cast<uint32_t>(quantise(x, quantum)));
+            for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+            {
+                const RunGlyph& g = list.runGlyphs[static_cast<std::size_t>(r.first) + i];
+                mix32(text, g.font);
+                mix32(text, g.glyph);
+                for (const float x : { g.x0, g.y0, g.x1, g.y1 })
+                    mix32(text, static_cast<uint32_t>(quantise(x, quantum)));
+            }
+            ++fp.textRuns;
+            fp.runGlyphs += static_cast<int>(r.count);
+            fp.maxX = std::max(fp.maxX, r.bounds.right());
+            fp.maxY = std::max(fp.maxY, r.bounds.bottom());
+            countTag(fp.tagCounts, r.tag);
+        }
         fp.geometry = geometry;
         fp.text = text;
         return fp;
@@ -269,6 +302,11 @@ namespace funkgui
             P.num(pre + ".images", fp.images, T::Tol::exact());
         if (fp.gradients != 0)                           // v0.29.0: likewise
             P.num(pre + ".gradients", fp.gradients, T::Tol::exact());
+        if (fp.textRuns != 0)                            // v0.29.0: likewise
+        {
+            P.num(pre + ".textruns", fp.textRuns, T::Tol::exact());
+            P.num(pre + ".runglyphs", fp.runGlyphs, T::Tol::exact());
+        }
         for (const auto& [tag, count] : fp.tagCounts)
         {
             // Golden keys are lower case: SLOT_LABEL -> <prefix>.tag.slot_label; an unnamed tag by its number.

@@ -108,22 +108,39 @@ namespace funkgui
         uint32_t cursor = 0;                         // the first primitive not yet in a step
         std::size_t s = 0, m = 0, g = 0;             // the next shader, image and gradient draw
         const std::size_t ns = list.shaders.size(), nm = list.images.size(), ng = list.gradients.size();
-        while (s < ns || m < nm || g < ng)
+        std::size_t t = 0;                           // v0.29.0: the next text run
+        const std::size_t nt = list.textRuns.size();
+        while (s < ns || m < nm || g < ng || t < nt)
         {
+            // v0.29.0: a text run goes once every shader, image and gradient draw recorded before it has gone; the
+            // others do not know of runs, so a run that may go goes first (whatever is left was recorded after it).
+            const bool run = t < nt && (s >= ns || list.textRuns[t].shaderAt <= s)
+                             && (m >= nm || list.textRuns[t].imageAt <= m)
+                             && (g >= ng || list.textRuns[t].gradientAt <= g);
             // v0.29.0: a gradient draw goes once every shader and image draw recorded before it has gone.
-            const bool gradient = g < ng && (s >= ns || list.gradients[g].shaderAt <= s)
+            const bool gradient = !run && g < ng && (s >= ns || list.gradients[g].shaderAt <= s)
                                   && (m >= nm || list.gradients[g].imageAt <= m);
             // v0.20.0: recording order between the two kinds (an image draw follows shaders[0 .. shaderAt)). When
             // neither of those applies, a shader draw is left (each case leaves one draw to take).
-            const bool image = !gradient && m < nm && (s >= ns || list.images[m].shaderAt <= s);
-            const uint32_t at = std::min(gradient ? list.gradients[g].at
-                                                  : (image ? list.images[m].at : list.shaders[s].at), n);
+            const bool image = !run && !gradient && m < nm && (s >= ns || list.images[m].shaderAt <= s);
+            const uint32_t at = std::min(run ? list.textRuns[t].at
+                                             : (gradient ? list.gradients[g].at
+                                                         : (image ? list.images[m].at : list.shaders[s].at)), n);
             if (at > cursor)
             {
                 out.push_back({ DrawStep::Kind::prims, cursor, at - cursor });
                 cursor = at;
             }
-            if (gradient)
+            if (run)
+            {
+                // Runs one after another with nothing between them are one step.
+                if (!out.empty() && out.back().kind == DrawStep::Kind::text && out.back().first + out.back().count == t)
+                    ++out.back().count;
+                else
+                    out.push_back({ DrawStep::Kind::text, static_cast<uint32_t>(t), 1u });
+                ++t;
+            }
+            else if (gradient)
                 out.push_back({ DrawStep::Kind::gradient, static_cast<uint32_t>(g++), 1u });
             else if (image)
                 out.push_back({ DrawStep::Kind::image, static_cast<uint32_t>(m++), 1u });
@@ -500,5 +517,99 @@ namespace funkgui
             r = -r;
         const float t = r * 0.159154937f;
         return t - std::floor(t);
+    }
+}
+
+// ---- v0.29.0: text runs (canvas/Expand.h) -----------------------------------------------------------------------------
+
+namespace funkgui
+{
+    Prim glyphPrim(const TextRun& r, const RunGlyph& g, int atlasSide) noexcept
+    {
+        Prim p{};
+        const float inv = atlasSide > 0 ? 1.0f / static_cast<float>(atlasSide) : 0.0f;
+        p.x0 = g.x0;
+        p.y0 = g.y0;
+        p.x1 = g.x1;
+        p.y1 = g.y1;
+        p.c0 = r.colour;
+        p.c1 = r.colour;
+        p.d0[0] = g.u0 * inv;
+        p.d0[1] = g.v0 * inv;
+        p.e0[0] = g.u1 * inv;
+        p.e0[1] = g.v1 * inv;
+        p.d1[0] = r.weight;
+        p.d1[1] = r.aa;
+        p.d1[2] = r.gamma;
+        p.d2[2] = static_cast<float>(static_cast<uint8_t>(PrimKind::text));
+        p.d2[3] = r.live ? static_cast<float>(pflag::live) : 0.0f;
+        p.tag = r.tag;
+        return p;
+    }
+
+    void coalesceText(const PrimList& list, const std::vector<DrawStep>& steps, std::vector<DrawStep>& out,
+                      uint32_t budget)
+    {
+        out.clear();
+        bool pending = false;                        // a text step waiting to be placed
+        DrawStep text{};
+        const auto overlaps = [&list, &text, &budget](const DrawStep& prims, bool& gaveUp) noexcept {
+            for (uint32_t i = prims.first; i < prims.first + prims.count && i < list.prims.size(); ++i)
+            {
+                const Prim& p = list.prims[i];
+                for (uint32_t k = text.first; k < text.first + text.count && k < list.textRuns.size(); ++k)
+                {
+                    if (budget == 0)
+                    {
+                        gaveUp = true;
+                        return true;
+                    }
+                    --budget;
+                    const Rect& b = list.textRuns[k].bounds;
+                    // Half-open quads share no pixel centre unless they overlap; NaN compares as overlapping.
+                    if (!(p.x1 <= b.x || p.x0 >= b.x + b.w || p.y1 <= b.y || p.y0 >= b.y + b.h))
+                        return true;
+                }
+            }
+            return false;
+        };
+        const auto push = [&out](const DrawStep& st) {
+            if (!out.empty())
+            {
+                DrawStep& back = out.back();
+                if (back.kind == st.kind && (st.kind == DrawStep::Kind::prims || st.kind == DrawStep::Kind::text)
+                    && back.first + back.count == st.first)
+                {
+                    back.count += st.count;              // contiguous: one draw call
+                    return;
+                }
+            }
+            out.push_back(st);
+        };
+        bool gaveUp = false;
+        for (const DrawStep& st : steps)
+        {
+            if (st.kind == DrawStep::Kind::text)
+            {
+                if (pending && text.first + text.count == st.first)
+                    text.count += st.count;
+                else
+                {
+                    if (pending)
+                        push(text);
+                    text = st;
+                    pending = true;
+                }
+                continue;
+            }
+            if (pending && (st.kind != DrawStep::Kind::prims || gaveUp || overlaps(st, gaveUp)))
+            {
+                push(text);
+                pending = false;
+            }
+            push(st);
+        }
+        if (pending)
+            push(text);
     }
 }

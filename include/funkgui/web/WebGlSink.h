@@ -61,12 +61,21 @@
 // uniforms (canvas/Expand.h gradientShading) and scissor (gradientPixels) as BgfxSink, no texture. A frame of gradient
 // draws alone is `submitted`; lastVertexCount() counts their vertices too.
 //
+// Text runs (v0.29.0, Canvas::text in a loaded face; canvas/PrimList.h TextRun): drawn as on the native sink: each
+// run's glyphs are the text primitives canvas/Expand.h glyphPrim makes, after the gradient draws' vertices in the one
+// buffer, drawn with the UI program and this sink's R8 texture of the dynamic glyph atlas (text/Fonts.h; linear,
+// clamped, no mips; brought up to date with fonts::syncAtlas at each submit(): made again when the atlas grew or was
+// rebuilt, else the rectangle that changed uploaded with texSubImage2D; deleted with the sink and with a lost
+// context), in funkgui::coalesceText's order, one draw call per text step. A run of another atlas generation draws
+// nothing. A frame of text runs alone is `submitted`; lastVertexCount() counts their vertices too.
+//
 // This header is plain C++ (it compiles on every host); the class is defined only in FunkGui::web. Main thread only.
 // No pacing, no input and no canvas sizing policy here: those are the web host's.
 
 #include <funkgui/canvas/Expand.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/canvas/SoftRaster.h>
+#include <funkgui/text/Fonts.h>
 
 #include <cstdint>
 #include <string>
@@ -167,6 +176,11 @@ namespace funkgui
         uint32_t gradientVertexArray_ = 0;
         int      uGradViewSize_ = -1, uGradRect_ = -1, uGradRadii_ = -1, uGradGeom_ = -1, uGradParams_ = -1,
                  uGradRange_ = -1, uGradPos_ = -1, uGradCol_ = -1;
+        // v0.29.0: the dynamic glyph atlas's texture (0 = none yet), what it holds, and the GPU plan.
+        uint32_t textTexture_ = 0;
+        fonts::AtlasUpload textUpload_;
+        uint32_t textAtlas(uint32_t& generation, int& side);   // brings the texture up to date; its GL name or 0
+        std::vector<DrawStep> plan_;                 // steps_ with text steps joined (coalesceText)
         std::vector<DrawStep> steps_;                // the frame's draw calls (drawSteps), capacity kept
 
         std::vector<Vtx> scratch_;                   // 6 * (prims + image + gradient draws), capacity kept

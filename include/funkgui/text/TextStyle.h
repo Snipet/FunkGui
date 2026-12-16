@@ -13,6 +13,9 @@ namespace funkgui
         float tracking = 0.0f;   // extra advance per glyph, logical px; not added after the last glyph
         float weight   = 0.0f;   // SDF threshold shift; ~0.05 reads semibold
         bool  tabular  = false;  // every digit takes the widest digit's slot
+        // v0.29.0: the face. 0 is the bundled face (text/BundledFont.h) through FontAtlasSdf, exactly as before; any
+        // other value is a face of the registry (text/Fonts.h), drawn as a text run (canvas/PrimList.h TextRun).
+        uint16_t font  = 0;
     };
 
     // Horizontal anchor of Canvas::text's x: the run's left edge, centre or right edge.

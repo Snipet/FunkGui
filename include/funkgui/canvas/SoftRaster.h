@@ -42,6 +42,9 @@ namespace funkgui
     // shaders/fs_image.sc follows on the GPU. v0.29.0: gradient draws (Canvas::gradient) likewise, by the rule of
     // canvas/PrimList.h GradientDraw, which shaders/fs_gradient.sc follows on the GPU (with supersample 1 the two
     // evaluate at the same pixel centres; above 1 this box-filters the gradient's hard edges as the GPU does not).
+    // v0.29.0: text runs (Canvas::text in a loaded face) are drawn by the rule of canvas/PrimList.h TextRun: each glyph
+    // as the text primitive canvas/Expand.h glyphPrim() makes, sampling the dynamic glyph atlas of text/Fonts.h as it
+    // is while this runs (a run of an older atlas generation draws nothing).
     Image rasterise(const PrimList&, const FontAtlasSdf&, int supersample = 2);
 
     // An RGBA PNG; false when the file cannot be written.

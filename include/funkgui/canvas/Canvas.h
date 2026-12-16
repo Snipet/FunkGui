@@ -46,6 +46,17 @@ namespace funkgui
         float textWidth(const char* utf8, const TextStyle&) const;         // == text::width (text/TextFit.h)
         float capCentreTop(float centreY, const TextStyle&) const;
         float sharedBaselineTop(float otherTop, const TextStyle& other, const TextStyle& mine) const;
+        // v0.29.0: a style whose font is not 0 (text/Fonts.h) is drawn in that face as a text run (canvas/PrimList.h
+        // TextRun, src/canvas/CanvasText.cpp), never as text primitives: laid out as text::width measures it (kerning,
+        // fallback faces), the baseline at yTop + text::metrics(style).ascent, each glyph placed at the pen as a bundled
+        // glyph is (its cell's bearing * px / 48 from the pen on the baseline, a tabular digit centred in the widest
+        // digit's slot), with the colour, weight, the feather aa = 1 / (dpi * 2 * kSpread * px / 48) and the frame's
+        // textGamma of bundled text; aligned as bundled text is. The glyphs are cut to the clip in force (as popClip
+        // cuts text primitives) and the run is recorded at this point in the order; a call none of whose glyphs is
+        // drawn records nothing. Codepoints that no face has, of an unloaded face, whose outline was refused, or that
+        // did not fit the full atlas count in missingGlyphs (with the first ones in PrimList::missingFirst), as for
+        // font 0. textWidth, capCentreTop and sharedBaselineTop answer for the style's face (text::metrics); with
+        // font 0 on both sides they are exactly what they were.
 
         // new primitives (02 §4)
         void area(float x0, float x1, float yTop0, float yTop1, float yBot0, float yBot1,
@@ -216,6 +227,9 @@ namespace funkgui
         // v0.20.0: the clip in force for a draw of r (shader() and image()): false when it leaves nothing of r, else
         // clip and clipped as a ShaderDraw or an ImageDraw keeps them.
         bool clipFor(const Rect& r, Rect& clip, bool& clipped) const noexcept;
+
+        // v0.29.0: Canvas::text for a style whose font is not 0 (src/canvas/CanvasText.cpp).
+        void textRun(const char* utf8, float x, float yTop, const TextStyle&, Col, Align);
 
         // Private state: completed by the implementing card (G3); not part of the frozen API.
         const FontAtlasSdf& atlas_;
