@@ -1,7 +1,7 @@
 // custom_shader: a fragment shader of your own, drawn in order with the rest of the frame. plasma.main.sc (beside this
-// file) is compiled at build time by the build's shaderc (examples/CMakeLists.txt, funkgui_example_shader), embedded
-// as bytes, and registered once at start with shaders::set. The Panel draws it three times with different params,
-// under and over ordinary primitives.
+// file) is compiled at build time by the build's shaderc (funkgui_add_fragment_shader, cmake/FunkGuiTargets.cmake),
+// embedded as bytes, and registered once at start with shaders::set. The Panel draws it three times with different
+// params, under and over ordinary primitives.
 //
 // What to look at:
 // - Canvas::shader(id, rect, params, n): a rectangle filled by the shader registered under `id`, with up to 16
@@ -88,9 +88,7 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     ShaderPanel panel;
-    funkgui::desktop::WindowOptions window;
-    window.title = "FunkGui: a custom shader";
-    if (app.open(panel, window) == nullptr)
+    if (app.open(panel, { .title = "FunkGui: a custom shader" }) == nullptr)
     {
         std::fprintf(stderr, "custom_shader: %s\n", app.lastError().c_str());
         return 1;

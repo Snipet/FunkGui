@@ -180,6 +180,10 @@ namespace funkgui
         void   dismissMenus() override;
         bool   copyText(std::string_view utf8) override;
         bool   commandKeyIsMeta() const override;
+        // v0.29.0 (HostServices.h): in a frame, its drawing buffer's height over the logical height (FrameInfo::dpi);
+        // between frames, the next one's: the device pixel ratio (or the uiScale pin) times the zoom it applies, as
+        // the browser measured the canvas when nothing has changed since.
+        float  dpi() const override;
 
         // The DOM's side (src/web/WebHost.cpp): called through function pointers from the listeners' JavaScript.
         static int  onPointer(void* self, int type, double clientX, double clientY, double left, double top,

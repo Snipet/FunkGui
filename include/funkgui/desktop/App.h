@@ -30,7 +30,11 @@
 // then its own (the Panel's gestures closed, the window released from bgfx and hidden; its SDL window is destroyed once
 // bgfx has let it go, two frames later). The Window object, and a Panel the App owns with it, are destroyed at the
 // start of the next turn (or with the App): a closed Window* may be asked isOpen() until then and must not be kept
-// after it.
+// after it. close() may be called from anywhere on the main thread, the loop's own calls included (v0.29.0): a
+// Panel's tick(), draw() or input handler (its own window or another), a timer, a post()ed function, onCloseRequested,
+// onFocusChanged, a menu's or a file chooser's callback. Inside a turn the window is closed at once as above (isOpen()
+// is false, it is neither drawn nor submitted again, not even by the frame in progress), and bgfx lets it go when the
+// turn ends, after the turn's frame. quit() from any of those ends run() after the turn.
 //
 // Text, keys, drops (Panel.h has the API, DesktopInput.h the rules): an App's window delivers F1..F12 and Insert as
 // keys (DesktopHost does not), keyUp() and KeyEvent::repeat; starts and stops SDL's text input as
@@ -68,10 +72,12 @@ namespace funkgui::desktop
     class App;
     class Window;
 
-    // A window's own options (the process's are AppOptions).
+    // A window's own options (the process's are AppOptions). Every member of both has an initialiser (v0.29.0), so a
+    // designated initialiser naming any of them, in declaration order, is complete and warns about nothing:
+    // app.open(panel, { .title = "Notes", .width = 900, .height = 600 }).
     struct WindowOptions
     {
-        std::string title;                           // empty: FUNKGUI_PRODUCT_NAME
+        std::string title{};                         // empty: FUNKGUI_PRODUCT_NAME
 
         // The theme: an index pins it (Theme::byIndex), -1 follows UiPreferences::theme().
         int themeIndex = -1;
@@ -101,7 +107,7 @@ namespace funkgui::desktop
 
         // The window's icon: iconWidth x iconHeight straight RGBA8, row-major from the top-left. Empty: the system's.
         // (macOS shows the application's icon in the Dock instead.)
-        std::vector<uint8_t> iconRgba;
+        std::vector<uint8_t> iconRgba{};
         int iconWidth = 0, iconHeight = 0;
 
         // A tool or dialog window owned by another: it stays above `parent` and closes with it. `modal`: the parent
@@ -110,7 +116,7 @@ namespace funkgui::desktop
         bool    modal = false;
 
         // UI zoom, as DesktopHost's Options (gpu/EditorHost.h "Zoom").
-        std::vector<int> zoomSteps;
+        std::vector<int> zoomSteps{};
         int         defaultZoomPercent = 100;
         const char* zoomPrefKey = nullptr;
     };
@@ -121,13 +127,14 @@ namespace funkgui::desktop
         // The preferences' file store (DesktopHost.h, "Preferences"), and the organisation's folder above the
         // application's ("": none).
         bool        prefsFile = true;
-        std::string prefsOrganisation;
+        std::string prefsOrganisation{};
 
         bool  vsync = true;                          // as DesktopHost's Options::vsync, for every window
 
         // A pinned clock for tests and captures, as DesktopHost's: every tick of every window gets this dt, every
         // turn draws every window, each window's nowSeconds() is the sum of its dts, and the timers and nowSeconds()
-        // of the App advance by it once a turn.
+        // of the App advance by it once a turn. No turn waits, with or without a window open (v0.29.0): a timer
+        // `seconds` ahead is due after seconds / fixedDt turns, not after that long on the wall's clock.
         float fixedDt = 0.0f;
 
         bool keepRunning = false;                    // run() goes on with no window open, until quit()
@@ -139,13 +146,13 @@ namespace funkgui::desktop
 
         // Called on the main thread with every SDL event before the App reads it; true: the App ignores it (an
         // application's gamepads, joysticks, its own shortcuts). Not called from the event watch (a live resize).
-        std::function<bool(const SDL_Event&)> rawEvent;
+        std::function<bool(const SDL_Event&)> rawEvent{};
 
         // Called once in every turn that draws a window, before any Panel is ticked.
-        std::function<void()> beforeTick;
+        std::function<void()> beforeTick{};
 
         // Files the system asks the application to open (macOS: dropped on its icon, "Open With"), on the main thread.
-        std::function<void(const std::vector<std::string>&)> openFiles;
+        std::function<void(const std::vector<std::string>&)> openFiles{};
     };
 
     class Window final : public HostServices
@@ -213,6 +220,7 @@ namespace funkgui::desktop
         bool   commandKeyIsMeta() const override;
         void   announce(std::string_view text, Announce priority) override;   // nothing: no accessibility mirror
         void   a11yFocus(uint32_t itemId) override;                           // nothing, likewise
+        float  dpi() const override;                 // v0.29.0: as DesktopHost's
 
     private:
         friend class App;
@@ -226,12 +234,19 @@ namespace funkgui::desktop
     public:
         // One a process. Opens nothing: open() does (SDL's video starts with the first window).
         explicit App(AppOptions = {});
-        ~App();                                      // closes every window, then lets SDL's video go
+        // Closes every window still open, then lets SDL's video go. It calls nothing of a borrowed Panel (open(Panel&)):
+        // that Panel may already be gone.
+        ~App();
         App(const App&) = delete;
         App& operator=(const App&) = delete;
 
-        // A window showing `panel`, which the caller owns and which outlives the window. nullptr when it cannot open
-        // (lastError() says why in words: no display, no Vulkan driver, every bgfx slot taken, ...).
+        // A window showing `panel`, which the caller owns. nullptr when it cannot open (lastError() says why in words:
+        // no display, no Vulkan driver, every bgfx slot taken, ...).
+        // Lifetime (v0.29.0): a borrowed Panel must outlive its window, not the App. Its window closes (and the Panel
+        // hears closeGestures()) by close(), by the user, by quit() and at the end of run(); the App's destructor
+        // closes a window still open without calling its borrowed Panel. So `App app; MyPanel panel; app.open(panel);
+        // return app.run();` and the Panel declared before the App are both safe. A loop of one's own (pump()) closes
+        // its windows before their Panels go, or lets the App go first.
         Window* open(Panel& panel, WindowOptions = {});
         // The same, the App owning the Panel: it is destroyed after its window closed.
         Window* open(std::unique_ptr<Panel> panel, WindowOptions = {});
@@ -243,7 +258,8 @@ namespace funkgui::desktop
         }
         const std::string& lastError() const noexcept;
 
-        int  run();                                  // the loop (the header comment); quit()'s code
+        int  run();                                  // the loop (the header comment); quit()'s code. Every window is
+                                                     // closed when it returns
         bool pump();                                 // one turn; false once run() would return
         void quit(int code = 0);                     // run() returns `code` after this turn; the windows close then
         std::vector<Window*> windows() const;        // the open ones, in the order they opened
@@ -265,6 +281,13 @@ namespace funkgui::desktop
         void requestFrame();
 
         const AppOptions& options() const noexcept;
+
+        // v0.29.0: the folder the application's files are read from: the running executable's directory, or on macOS
+        // an application bundle's Contents/Resources/ (SDL_GetBasePath), as UTF-8 and ending with the platform's
+        // separator ('/', '\\' on Windows), so `App::basePath() + "assets/photo.jpg"` names a file beside the
+        // executable wherever it was started from. Empty when the system cannot tell. Any thread; needs no App and no
+        // window (SDL answers it without its video).
+        static std::string basePath();
 
     private:
         friend class Window;

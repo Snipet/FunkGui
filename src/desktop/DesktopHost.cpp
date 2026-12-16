@@ -153,6 +153,7 @@ namespace funkgui::desktop
 
     bool DesktopHost::copyText(std::string_view utf8) { return impl_->window.copyText(utf8); }
     std::string DesktopHost::clipboardText() const { return impl_->window.clipboardText(); }
+    float       DesktopHost::dpi() const { return impl_->window.dpi(); }
 
 #if defined(__APPLE__)
     bool DesktopHost::commandKeyIsMeta() const { return true; }

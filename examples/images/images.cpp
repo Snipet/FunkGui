@@ -9,8 +9,9 @@
 //   (0..1), which is how a picture is cropped to cover a box of another shape (coverUv below, CSS's object-fit).
 // - media::AnimatedPicture: every frame of a GIF registered once; advance(dt) from tick() moves it on.
 // - media::SvgPicture: an SVG parsed once and rasterised at the size it is drawn at (idFor(w, h, dpi)), in tick(),
-//   never in draw(); setTint() colours its `currentColor`. One SvgPicture holds one raster, so each size drawn at
-//   once has its own.
+//   never in draw(), at HostServices::dpi(): the dpi the coming frame draws at (a zoom step or another display changes
+//   it, and the Panel is ticked before that frame). setTint() colours its `currentColor`. One SvgPicture holds one
+//   raster, so each size drawn at once has its own.
 // - Panel::filesInterest and filesDropped: a file dropped onto the window.
 // Decoding happens outside draw(): in the constructor and when a file is dropped.
 
@@ -86,7 +87,6 @@ public:
     void draw(funkgui::Canvas& c, const funkgui::Theme& th) override
     {
         namespace type = funkgui::type;
-        dpi_ = c.dpi();                                            // what tick() rasterises the icons for
         c.text("IMAGES", 16.0f, 18.0f, type::kWordmark, th.ink100);
         c.text("PNG, JPEG, GIF AND SVG FILES, DECODED BY FUNKGUI::MEDIA", 104.0f, 20.0f, type::kCaption, th.ink52);
 
@@ -247,9 +247,11 @@ private:
         return { box.centreX() - pw * k * 0.5f, box.centreY() - ph * k * 0.5f, pw * k, ph * k };
     }
 
-    // The icons are rasterised here, at the dpi of the last frame drawn: only a size not yet rasterised costs work.
+    // The icons are rasterised here, at the dpi the next frame draws at (HostServices::dpi(), which a host answers
+    // from attach() on): only a size or a dpi not yet rasterised costs work.
     void rasteriseIcons()
     {
+        const float dpi = host_ != nullptr ? host_->dpi() : 1.0f;
         const int theme = host_ != nullptr ? host_->themeIndex() : 0;
         if (theme != tintTheme_)                                  // the tint follows the theme's ink
         {
@@ -262,9 +264,9 @@ private:
             tintTheme_ = theme;
         }
         for (int i = 0; i < kSizes; ++i)
-            houses_[i].idFor(kIconPx[i], kIconPx[i], dpi_);
+            houses_[i].idFor(kIconPx[i], kIconPx[i], dpi);
         for (funkgui::media::SvgPicture& icon : tinted_)
-            icon.idFor(24.0f, 24.0f, dpi_);
+            icon.idFor(24.0f, 24.0f, dpi);
     }
 
     funkgui::Rect dropZone() const { return { 16.0f, 408.0f, 368.0f, 140.0f }; }
@@ -311,7 +313,6 @@ private:
     std::array<funkgui::media::SvgPicture, 3> tinted_;
     std::string photoWhy_, badgeWhy_, spinnerWhy_, iconWhy_, droppedName_, droppedWhy_;
     std::vector<std::string> failures_;
-    float dpi_ = 2.0f;                                           // until the first frame says otherwise
     int   tintTheme_ = -1;
     bool  dragging_ = false;
 };
@@ -324,11 +325,9 @@ private:
 int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
-    // The pictures are copied beside the executable by examples/CMakeLists.txt.
-    ImagesPanel panel(examples::besideExecutable(argv[0], "assets/images"));
-    funkgui::desktop::WindowOptions window;
-    window.title = "FunkGui: images";
-    if (app.open(panel, window) == nullptr)
+    // The pictures are copied beside the executable by examples/CMakeLists.txt (App::basePath() finds that folder).
+    ImagesPanel panel(examples::besideExecutable("assets/images"));
+    if (app.open(panel, { .title = "FunkGui: images" }) == nullptr)
     {
         std::fprintf(stderr, "images: %s\n", app.lastError().c_str());
         return 1;

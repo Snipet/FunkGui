@@ -161,6 +161,13 @@ namespace funkgui
 
         juce::Colour colour(Col c) { return juce::Colour::fromRGB(c.r, c.g, c.b); }
 
+        // FrameInfo::dpi as step 8 computes it: physical height / logical height, 1 when that is not > 0.05.
+        float dpiOfHeight(int physH, int logicalH)
+        {
+            const float d = logicalH > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH) : 1.0f;
+            return d > 0.05f ? d : 1.0f;
+        }
+
         Mods modsFrom(const juce::ModifierKeys& m)
         {
             Mods out;
@@ -595,6 +602,13 @@ namespace funkgui
 
         // 4. Follow the window between displays of different backing scale.
         refreshDrawableScale();
+        // From here to the end of the frame, dpi() is this frame's (HostServices.h).
+        struct FramingDpi
+        {
+            float& value;
+            ~FramingDpi() { value = 0.0f; }
+        } framing{ framingDpi_ };
+        framingDpi_ = dpiOfHeight(physH_, logicalH_);
 
         // 5. First frame only: the key replay, then the accessibility tree it produced (its dump follows this frame,
         //    step 12). Here and not in the constructor: JUCE creates accessibility handlers only for a component that
@@ -1201,6 +1215,24 @@ namespace funkgui
         // Does nothing when no assistive client runs, and nothing at all on Linux (JUCE 8.0.4 defines it empty there).
         juce::AccessibilityHandler::postAnnouncement(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())),
                                                      p);
+    }
+
+    float EditorHost::dpi() const
+    {
+        if (framingDpi_ > 0.0f)
+            return framingDpi_;
+        if (surfaceOk_ && physH_ > 0 && zoomTarget_ == zoomApplied_)
+            return dpiOfHeight(physH_, logicalH_);   // the drawable as it stands: the next frame's unless it moves
+        // A zoom step to apply, or no surface yet: the editor's next size in device px at the scale it will be drawn.
+        double s = surfaceOk_ ? backingScaleFor(renderView_) : 0.0;
+        if (!(s > 0.0) && capture_.uiScale > 0.0f && diag_.frames >= static_cast<uint32_t>(capture_.uiScaleAfter))
+            s = static_cast<double>(capture_.uiScale);
+        if (!(s > 0.0))
+            if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds()))
+                s = display->scale;
+        if (!(s > 0.0))
+            s = 1.0;
+        return dpiOfHeight(juce::roundToInt(zoomedSize(logicalH_, zoomTarget_) * s), logicalH_);
     }
 
     void EditorHost::a11yFocus(uint32_t itemId)

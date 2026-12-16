@@ -166,9 +166,7 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     GradientsPanel panel;
-    funkgui::desktop::WindowOptions window;
-    window.title = "FunkGui: gradients and shadows";
-    if (app.open(panel, window) == nullptr)
+    if (app.open(panel, { .title = "FunkGui: gradients and shadows" }) == nullptr)
     {
         std::fprintf(stderr, "gradients: %s\n", app.lastError().c_str());
         return 1;

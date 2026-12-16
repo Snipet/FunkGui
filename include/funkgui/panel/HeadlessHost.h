@@ -199,6 +199,9 @@ namespace funkgui
         std::string clipboardText() const override;
         void   announce(std::string_view text, Announce priority) override;
         void   a11yFocus(uint32_t itemId) override;
+        // v0.29.0: the constructor's dpi, as Canvas::begin takes it (one that is not > 0.05 is 1), whatever the zoom
+        // and the size: the dpi every draw() records at.
+        float  dpi() const override;
 
     private:
         // Private state: completed by the implementing card (G3); not part of the frozen API.

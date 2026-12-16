@@ -294,9 +294,7 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     CanvasTour panel;
-    funkgui::desktop::WindowOptions window;
-    window.title = "FunkGui: the Canvas";
-    if (app.open(panel, window) == nullptr)
+    if (app.open(panel, { .title = "FunkGui: the Canvas" }) == nullptr)
     {
         std::fprintf(stderr, "canvas: %s\n", app.lastError().c_str());
         return 1;

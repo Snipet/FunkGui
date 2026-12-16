@@ -381,9 +381,7 @@ int main(int argc, char** argv)
 {
     examples::App app(argc, argv);                                   // in your application: funkgui::desktop::App app;
     WidgetsPanel panel;
-    funkgui::desktop::WindowOptions window;
-    window.title = "FunkGui: plug-in widgets";
-    if (app.open(panel, window) == nullptr)
+    if (app.open(panel, { .title = "FunkGui: plug-in widgets" }) == nullptr)
     {
         std::fprintf(stderr, "plugin_widgets: %s\n", app.lastError().c_str());
         return 1;

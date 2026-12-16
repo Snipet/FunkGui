@@ -727,6 +727,26 @@ namespace funkgui
         return apple_;
     }
 
+    float WebHost::dpi() const
+    {
+        const auto ofHeight = [this](double physH)
+        {
+            const float d = logicalH_ > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH_) : 1.0f;
+            return d > 0.05f ? d : 1.0f;             // the frame's rule (step 5)
+        };
+        if (inFrame_ && physH_ > 0)
+            return ofHeight(physH_);                 // this frame's buffer (step 3 sized it before the tick)
+        // The next frame's, as refreshDrawable() will size it.
+        const bool pinned = capture_.uiScale > 0.0f && diag_.frames >= static_cast<uint32_t>(capture_.uiScaleAfter);
+        double scale = pinned ? static_cast<double>(capture_.uiScale) : emscripten_get_device_pixel_ratio();
+        if (!(scale > 0.0))
+            scale = 1.0;
+        if (physH_ > 0 && zoomTarget_ == zoomApplied_ && scale == scale_)
+            return ofHeight(physH_);                 // nothing changed: the buffer as the browser measured it
+        return ofHeight(static_cast<double>(std::lround(static_cast<double>(web::zoomedSize(logicalH_, zoomTarget_))
+                                                        * scale)));
+    }
+
     //==================================================================================================================
     // Zoom (EditorHost's, over web/WebClock.h's helpers)
     //==================================================================================================================
