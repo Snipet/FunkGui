@@ -4,6 +4,7 @@
 // textInput keeps its own model rather than text::LineEdit's: LineEdit holds printable ASCII with an all-or-nothing
 // selection and no undo, where a field needs UTF-8, a selection range, word moves and undo.
 
+#include "TextUtil.h"
 #include "ViewImpl.h"
 
 #include <funkgui/text/TextFit.h>
@@ -101,6 +102,10 @@ namespace funkgui::ui
 
         enum class EditKind : uint8_t { none, typing, back, fwd, other };
 
+        // FIX-TEXT (REVIEW-E F3): what the field last told onChange, until the next build adopts (or confirms) the
+        // application's answer.
+        enum class Reported : uint8_t { none, edit, undo };
+
         // FIX-UI-C (REVIEW-C #6): undo stores what each edit removed and inserted (not the whole text), bounded in
         // bytes as well as in steps.
         struct Step
@@ -113,7 +118,10 @@ namespace funkgui::ui
 
         struct TextInputState
         {
-            std::string text;
+            std::string text;                        // what the field shows: always sanitizeLine()'s output
+            std::string raw;                         // the value adopted, when the filter changed it
+            bool   hasRaw = false;
+            Reported reported = Reported::none;
             int    caret = 0, anchor = 0;            // byte offsets at code-point boundaries
             float  scrollX = 0.0f;
             std::string comp;                        // an input method's composition in progress
@@ -320,9 +328,12 @@ namespace funkgui::ui
                 enforceBound();
             }
 
-            void changed()
+            void changed(Reported how)
             {
                 touch();
+                st->hasRaw = false;                  // the application's next value answers this text
+                std::string().swap(st->raw);
+                st->reported = how;
                 if (onChange)
                     onChange(st->text);
             }
@@ -349,7 +360,7 @@ namespace funkgui::ui
                 st->text.replace(static_cast<size_t>(from), static_cast<size_t>(to - from), ins);
                 st->caret = st->anchor = from + static_cast<int>(ins.size());
                 st->last = kind == EditKind::other ? EditKind::none : kind;
-                changed();
+                changed(Reported::edit);
                 return true;
             }
 
@@ -360,6 +371,21 @@ namespace funkgui::ui
 
             bool undoRedo(bool isUndo)
             {
+                // FIX-TEXT (F1's rule here too): a step that does not describe the text drops the history
+                const auto fits = [this](const Step& s, const std::string& now)
+                {
+                    return s.at >= 0 && static_cast<size_t>(s.at) <= st->text.size()
+                        && now.size() <= st->text.size() - static_cast<size_t>(s.at)
+                        && st->text.compare(static_cast<size_t>(s.at), now.size(), now) == 0;
+                };
+                if ((isUndo && !st->undo.empty() && !fits(st->undo.back(), st->undo.back().inserted))
+                    || (!isUndo && !st->redo.empty() && !fits(st->redo.back(), st->redo.back().removed)))
+                {
+                    st->undo.clear();
+                    st->redo.clear();
+                    st->undoBytes = 0;
+                    return false;
+                }
                 if (isUndo)
                 {
                     if (st->undo.empty())
@@ -384,7 +410,7 @@ namespace funkgui::ui
                     st->undo.push_back(std::move(s));
                 }
                 st->last = EditKind::none;
-                changed();
+                changed(Reported::undo);
                 return true;
             }
 
@@ -490,21 +516,10 @@ namespace funkgui::ui
                         }
                         if (c == U'v')
                         {
-                            // FIX-UI-C: what typing refuses is refused here too: a line break or a tab becomes a
-                            // space, every other C0 control and DEL is dropped
-                            const std::string t = h != nullptr ? h->clipboardText() : std::string();
+                            // FIX-TEXT: the field's one filter (textutil::sanitizeLine: a line break or a tab becomes
+                            // a space, every other C0 control and DEL is dropped, invalid UTF-8 becomes U+FFFD)
                             std::string one;
-                            one.reserve(t.size());
-                            for (size_t i = 0; i < t.size(); ++i)
-                            {
-                                const unsigned char ch = static_cast<unsigned char>(t[i]);
-                                if (ch == '\r' && i + 1 < t.size() && t[i + 1] == '\n')
-                                    continue;
-                                if (ch == '\n' || ch == '\r' || ch == '\t')
-                                    one.push_back(' ');
-                                else if (ch >= 0x20 && ch != 0x7F)
-                                    one.push_back(static_cast<char>(ch));
-                            }
+                            textutil::sanitizeLine(h != nullptr ? h->clipboardText() : std::string(), one);
                             if (!one.empty())
                                 insert(one, EditKind::other);
                             return true;
@@ -528,9 +543,59 @@ namespace funkgui::ui
         };
 
         // FIX-UI-C: a value the application changed (not an edit of the field): one undoable step over the part that
-        // differs (common prefix and suffix kept), so Cmd-Z still brings back what was there.
-        void adopt(TextInputState& st, const std::string& value)
+        // differs (common prefix and suffix kept), so Cmd-Z still brings back what was there. `value` is already
+        // filtered (sanitizeLine).
+        // FIX-TEXT (REVIEW-E F3): the application's answer to the field's own report is not a new step: an answer to
+        // an edit (a length cap, upper-casing, digits only) becomes that edit's step (the step now goes from the text
+        // before the edit to the value; it leaves the history when they are equal), and an answer to an undo or a redo
+        // is taken as it is (the redo steps, made for the text the application did not keep, are dropped). So undo
+        // always gets past a filtering onChange.
+        void adopt(TextInputState& st, const std::string& value, Reported reported)
         {
+            if (reported == Reported::undo)
+            {
+                for (const Step& r : st.redo)
+                    st.undoBytes -= r.bytes();
+                st.redo.clear();
+                st.text = value;
+                st.caret = boundary(st.text, st.caret);
+                st.anchor = boundary(st.text, st.anchor);
+                st.last = EditKind::none;
+                return;
+            }
+            if (reported == Reported::edit && !st.undo.empty())
+            {
+                Step& top = st.undo.back();
+                const size_t at = static_cast<size_t>(std::max(0, top.at));
+                if (at <= st.text.size() && top.inserted.size() <= st.text.size() - at
+                    && st.text.compare(at, top.inserted.size(), top.inserted) == 0)
+                {
+                    std::string before = st.text;    // the text before the edit
+                    before.replace(at, top.inserted.size(), top.removed);
+                    if (before != value)
+                    {
+                        const size_t a = before.size(), b = value.size();
+                        size_t pre = 0;
+                        while (pre < a && pre < b && before[pre] == value[pre])
+                            ++pre;
+                        size_t suf = 0;
+                        while (suf < a - pre && suf < b - pre && before[a - 1 - suf] == value[b - 1 - suf])
+                            ++suf;
+                        while (suf > 0 && cont(before[a - suf]))
+                            --suf;
+                        const size_t from = static_cast<size_t>(boundary(before, static_cast<int>(pre)));
+                        st.undoBytes -= top.bytes();
+                        top.at = static_cast<int>(from);
+                        top.removed.assign(before, from, a - suf - from);
+                        top.inserted.assign(value, from, b - suf - from);
+                        st.undoBytes += top.bytes();
+                        st.text = value;
+                        st.caret = boundary(st.text, st.caret);
+                        st.anchor = boundary(st.text, st.anchor);
+                        return;                      // typing goes on coalescing into the step
+                    }
+                }
+            }
             // the application refused the last edit (its value is the text before it): that edit leaves the history
             if (!st.undo.empty())
             {
@@ -594,14 +659,28 @@ namespace funkgui::ui
                       std::function<void(const std::string&)> onChange, TextInputOptions options)
     {
         TextInputState& st = cx.state<TextInputState>(id);
+        // FIX-TEXT (REVIEW-E F2, F5): every byte that enters the field goes through sanitizeLine (here: the
+        // application's value), so the text is valid UTF-8 with no control character
         if (!st.init)
         {
-            st.text = value;
-            st.caret = st.anchor = static_cast<int>(value.size());
+            st.hasRaw = textutil::sanitizeLine(value, st.text);
+            if (st.hasRaw)
+                st.raw = value;
+            st.caret = st.anchor = static_cast<int>(st.text.size());
             st.init = true;
         }
-        else if (value != st.text)
-            adopt(st, value);
+        else if (value != (st.hasRaw ? st.raw : st.text))
+        {
+            std::string clean;
+            st.hasRaw = textutil::sanitizeLine(value, clean);
+            if (st.hasRaw)
+                st.raw = value;
+            else
+                std::string().swap(st.raw);
+            if (clean != st.text)
+                adopt(st, clean, st.reported);
+        }
+        st.reported = Reported::none;
 
         auto f = std::make_shared<Field>();
         f->view = &cx.view();
@@ -667,7 +746,7 @@ namespace funkgui::ui
         // repaint (a caret blink, a transition's frame) costs what the field shows, not the text's length
         size_t from = 0, to = shown.size();
         float fromX = 0.0f;
-        if (shown.size() > kCutBytes && fb.w > 0.0f)
+        if (shown.size() > kCutBytes && fb.w > 0.0f && cps > 0)   // FIX-TEXT (F2): no pens, nothing to cut
         {
             const float x0 = st.scrollX - 16.0f, x1 = st.scrollX + fb.w + 16.0f;
             size_t k = 0;                            // code points before byte i
@@ -795,13 +874,15 @@ namespace funkgui::ui
         {
             if (t.ch < 0x20 || t.ch == 0x7F)
                 return;
+            std::string one;
+            textutil::sanitizeLine(t.utf8(), one);
             f->st->comp.clear();
-            f->insert(t.utf8(), EditKind::typing);
+            f->insert(one, EditKind::typing);
             t.stopPropagation();
         });
         e.onTextComposition([f](const CompositionEvent& c)
         {
-            f->st->comp = c.text;
+            textutil::sanitizeLine(c.text, f->st->comp);
             f->st->compCursor = c.cursor;
             f->touch();
             c.stopPropagation();

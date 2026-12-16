@@ -13,6 +13,11 @@
 // A canvas() element (type `codeeditor`, id `id`, role editableText, Cursor::text, Element::textInput()) that keeps the
 // editor in cx.state(id), forwards the pointer, the wheel, the keys and the focus to it, and draws it. The editor's own
 // keys, undo, clipboard and highlighting apply (TextEditor.h). No input-method composition (TextEditor has none).
+// - Box: the editor's bounds are the element's content box (its border and padding inside the element's own), set
+//   from the View's layout by each build, each forwarded event and the element's tick hook; the input method's
+//   rectangle is the editor's caret. draw() changes no state: when the layout moved or resized the element since then
+//   (a scroll, a restyle, the first frame), the editor is drawn in the box it is given and left as it was. A change of
+//   fonts::generation() lays the editor out again.
 // - Value: controlled (ui/Components.h). A value different from the text the editor last reported (or adopted) is
 //   adopted as a new document: undo and redo are cleared (Cmd+Z never brings back what the application replaced), the
 //   decorations and line marks are dropped, and the caret and the selection keep their line and column (clamped) and
