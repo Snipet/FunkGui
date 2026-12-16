@@ -155,6 +155,9 @@ namespace funkgui
         constexpr int kTableTexels = 21;
         constexpr int kTableRows = 256;
         constexpr int kRecordFloats = 20;
+        // automatic: the shortest run batched. 8 here, not BgfxSink's 4: headless Chromium (SwiftShader) gained at 8
+        // and not at 4 (web/WebGlSink.h).
+        constexpr std::size_t kMinRun = 8;
         constexpr const char* kBrokenFragment = "#version 300 es\nprecision highp float;\n"
                                                 "void main() { this does not compile; }\n";
 
@@ -671,7 +674,7 @@ namespace funkgui
                 }
                 const bool batched = gradientProgram_ != 0 && gradientBatchProgram_ != 0
                                      && batching_ != GradientBatching::off && !run.empty()
-                                     && (run.size() >= 2 || batching_ == GradientBatching::always);
+                                     && (run.size() >= kMinRun || batching_ == GradientBatching::always);
                 if (!batched)
                 {
                     drawGradient(step.first);

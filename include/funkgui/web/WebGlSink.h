@@ -152,7 +152,10 @@ namespace funkgui
         // that does not compile, as a browser that refused it would; false stops. Main thread.
         static void refuseGradientProgramForTesting(bool on) noexcept;
 
-        // v0.29.0: gradient runs (the header). automatic: a run of two or more drawing gradient draws is one call;
+        // v0.29.0: gradient runs (the header). automatic: a run of eight or more drawing gradient draws is one call
+        // (BgfxSink batches from 4; measured here in headless Chromium, SwiftShader, 200 runs of n gradients of 3 px,
+        // a frame's ms one call each / batched, two runs: n = 2 8.3 / 8.6 and 4.9 / 6.5, 4 12.2 / 12.2 and 6.1 / 7.6,
+        // 8 17.3 / 13.5 and 12.8 / 9.6; of 18 px batched was slower at every n, the table's cost per pixel);
         // off: every gradient one call (the reference); always: a run of one too. A sink starts as the environment's
         // GRADIENT_BATCH says (funkgui::env: 0 off, always always), else automatic. gradientBatchReady: the batched
         // program and its table were built. lastGradientCalls / lastGradientBatchedCalls: the draw calls the last

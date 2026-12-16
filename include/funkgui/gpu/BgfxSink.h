@@ -50,15 +50,26 @@
 // gradient_batch compares them). The tables are made by the submit() that draws them, from its own rows, and destroyed
 // after its draws (bgfx frees them after the frame), so editors sharing a bgfx::frame() never see each other's rows.
 // The vertices of every gradient draw are still in the vertex buffer (a refused table falls back to them).
-// - When: in GradientBatching::automatic (the default) a run of two or more gradient draws that draw (non-empty
-//   scissor); one alone draws as above, with no table. always: every drawing gradient draw batched, a run of one too
-//   (diagnosis, tests). off: none (the reference). The environment's GRADIENT_BATCH (funkgui::env, read when the sink
-//   is constructed) = 0 makes a sink start off, = always start always.
+// - When: in GradientBatching::automatic (the default) a run of kGradientMinRun (4) or more gradient draws that draw
+//   (non-empty scissor); a shorter run draws as above, with no table. always: every drawing gradient draw batched, a
+//   run of one too (diagnosis, tests). The threshold is measured (2026-12-16, software renderers only, on a shared
+//   machine whose repeats vary by up to half: 200 runs of n gradients and a box between runs, a frame's time one call
+//   each / batched, two runs where given): lavapipe, boxes 3 px (the calls' cost alone): n = 2 16.3 / 17.1 and
+//   9.1 / 7.7 ms, 4 18.6 / 10.1 and 28.7 / 13.4, 8 31.8 / 15.3 and 26.9 / 12.9; boxes 18 px: 2 14.0 / 21.4 and
+//   11.1 / 17.0, 4 41.7 / 30.3 and 19.9 / 30.8, 8 45.9 / 46.8 and 35.7 / 51.3 (WebGlSink's figures, which put its
+//   threshold at 8, are in web/WebGlSink.h). A run of 2 did not reliably gain; from 4 the calls' cost falls by about
+//   half. The rest is
+//   per pixel: the batched fragment shader reads its numbers from a texture, which a software renderer pays for at
+//   every pixel (its larger boxes: often slower at every length). A GPU is expected to gain
+//   earlier; not measured here. off: none (the reference). The environment's GRADIENT_BATCH (funkgui::env, read
+//   when the sink is constructed) = 0 makes a sink start off, = always start always.
 // - Where it can: the batched program exists only where bgfx reports instancing, RGBA32F 2D textures and a context
-//   quad (BgfxContext::instancing()), on FunkGui's renderer, and is used only while the gradient program exists (with
-//   that refused, gradient draws draw nothing and are counted, as above); else every gradient draws one call each, as
-//   before, never a failed frame (gradientBatchReady()). A table bgfx refuses draws its run's draws one call each
-//   (counted).
+//   quad (BgfxContext::instancing()), on FunkGui's renderer; it is used only while Config::instancing is on and the
+//   gradient program exists (with that refused, gradient draws draw nothing and are counted, as above); else every
+//   gradient draws one call each, as before, never a failed frame (gradientBatchReady()). A table bgfx refuses draws
+//   its run's draws one call each (counted). When the runs' records do not fit the transient buffer, the frame's
+//   gradients draw one call each instead (their vertices are there already), so a frame that fits without runs is
+//   never dropped for them.
 // - The pixels: the same arithmetic and the same vertices in another program. Measured on lavapipe
 //   (fg.desktop.gradient_batch, 7.68 million channels over ten scenes): identical but for 24 channels, each off by 1,
 //   all in boxes a few px wide whose quad crosses the frame's top edge (the same scene 20 px lower: identical). A
@@ -174,6 +185,7 @@ namespace funkgui
         void setGradientBatching(GradientBatching mode) noexcept { batching_ = mode; }
         GradientBatching gradientBatching() const noexcept { return batching_; }
         static constexpr int kGradientTableRows = 256;   // gradient draws one table (and one batched call) holds
+        static constexpr int kGradientMinRun = 4;        // automatic: the shortest run batched (the header's figures)
         // What the last submit() that drew did with its gradient draws (0 otherwise):
         // - drawCalls: its bgfx::submit() calls for gradient draws, batched or not (part of lastDrawCalls());
         // - batchedCalls: those of the batched program; batchedDraws: the gradient draws they drew;

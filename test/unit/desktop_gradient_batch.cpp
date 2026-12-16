@@ -14,10 +14,16 @@
 //              four radii, opacity, clips (one off screen, one empty), partly off the frame
 //   calls.*    60 consecutive gradients: 1 gradient call batched, 60 unbatched; 60 gradient cards (a gradient, a
 //              rrect over it): 60 gradient calls either way (a run is never merged across a primitive); 600
-//              consecutive: one call per table of kGradientTableRows (3); a run of one draws unbatched in automatic,
+//              consecutive: one call per table of kGradientTableRows (3); runs of 3 draw unbatched in automatic, of 4
+//              (kGradientMinRun) batched; a run of one draws unbatched in automatic,
 //              batched in always
 //   none.*     a frame without gradients: the same draw calls, bytes and pixels with batching on and off, no table
 //   fallback.* the batched program refused, a table refused, and GRADIENT_BATCH=0: the same pixels, one call each
+//   config.*   BgfxContext::Config::instancing off: no gradient drawn instanced either
+//   overflow.* the transient buffer filled until a frame's vertices fit and its records do not: drawn one call each
+//              (not dropped); 1 KiB fuller, dropped
+//   open.batched_program  required where the renderer is Metal, Direct3D 11 or Vulkan with instancing, a sampled
+//              RGBA32F 2D texture and the context's quad; elsewhere a note names what is missing
 
 #include <funkgui/canvas/Canvas.h>
 #include <funkgui/canvas/Gradient.h>
@@ -28,6 +34,7 @@
 // cmake/FunkGuiTargets.cmake's _funkgui_needs_juce, which takes every funkgui/gpu/ header for JUCE, keeps this test in
 // the JUCE-free desktop preset.
   #include <funkgui/gpu/BgfxSink.h>
+  #include <funkgui/gpu/BgfxContext.h>
 #include <funkgui/a11y/A11yItem.h>
 #include <funkgui/panel/HostServices.h>
 #include <funkgui/panel/Panel.h>
@@ -37,6 +44,7 @@
 #include <bgfx/bgfx.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -210,6 +218,7 @@ namespace
     struct Shot
     {
         bool ok = false;
+        BgfxSink::Result result = BgfxSink::Result::empty;
         int w = 0;                                   // physical px a row
         std::vector<uint8_t> bgra;
         uint32_t draws = 0;
@@ -220,7 +229,8 @@ namespace
 
     // The list drawn by `sink` into an offscreen target of scale x the logical size, and read back (HostWindow's
     // capture() recipe: gpu/GpuPicture.h's).
-    Shot shoot(BgfxSink& sink, const funkgui::PrimList& list, float scale)
+    Shot shoot(BgfxSink& sink, const funkgui::PrimList& list, float scale,
+               const std::function<void()>& beforeSubmit = {})
     {
         Shot shot;
         shot.w = static_cast<int>(static_cast<float>(kW) * scale);
@@ -238,7 +248,10 @@ namespace
                                                            : bgfx::FrameBufferHandle(BGFX_INVALID_HANDLE);
         if (bgfx::isValid(fb) && bgfx::isValid(readback))
         {
+            if (beforeSubmit)
+                beforeSubmit();
             const BgfxSink::Result r = sink.submit(list, drawView, fb, pw, ph);
+            shot.result = r;
             shot.draws = sink.lastDrawCalls();
             shot.bytes = sink.lastUploadBytes();
             shot.calls = sink.lastGradientCalls();
@@ -371,9 +384,35 @@ int main(int argc, char** argv)
         static_cast<void>(shoot(batched, probe, 1.0f));
     }
     const bool ready = BgfxSink::gradientBatchReady();
-    std::printf("NOTE     the batched gradient program is %s on this device\n",
-                ready ? "available" : "NOT available: every row below checks the fallback (one call per gradient)");
-    P.note("batched_program", ready ? "true" : "false");
+    // Whether this device must batch: FunkGui's renderer (Metal, Direct3D 11, Vulkan) with instancing, a sampled
+    // RGBA32F 2D texture as wide as a table row and the context's quad. There the batched program is required, so a
+    // CI device that refuses it at run time fails here; only a device that lacks one of these passes on the fallback.
+    const bgfx::RendererType::Enum renderer = bgfx::getRendererType();
+    const char* missing = nullptr;
+    if (renderer != bgfx::RendererType::Metal && renderer != bgfx::RendererType::Direct3D11
+        && renderer != bgfx::RendererType::Vulkan)
+        missing = "a renderer FunkGui batches on (Metal, Direct3D 11, Vulkan)";
+    else if ((caps->supported & BGFX_CAPS_INSTANCING) == 0)
+        missing = "instancing (BGFX_CAPS_INSTANCING)";
+    else if ((caps->formats[bgfx::TextureFormat::RGBA32F] & BGFX_CAPS_FORMAT_TEXTURE_2D) == 0)
+        missing = "a sampled RGBA32F 2D texture (BGFX_CAPS_FORMAT_TEXTURE_2D)";
+    else if (caps->limits.maxTextureSize < 21u)
+        missing = "a texture 21 texels wide";
+    else if (!funkgui::BgfxContext::get().instancing())
+        missing = "the context's instanced quad (BgfxContext::instancing())";
+    const bool batches = missing == nullptr;
+    if (batches)
+    {
+        std::printf("NOTE     the device has what batching needs: the batched gradient program is required\n");
+        P.eq("open.batched_program", ready, 1);
+    }
+    else
+    {
+        std::printf("NOTE     the device lacks %s: every row below checks the fallback (one call per gradient)\n",
+                    missing);
+        P.note("batch_missing", std::string("\"") + missing + "\"");
+    }
+    P.note("batched_program", batches ? "true" : "false");
 
     // ---- pixels.*
     int mostOverall = 0;
@@ -415,12 +454,12 @@ int main(int argc, char** argv)
     {
         const funkgui::PrimList list = record(consecutive(60), 1.0f);
         const Shot a = shoot(batched, list, 1.0f), b = shoot(reference, list, 1.0f);
-        P.eq("calls.consecutive_60.batched", a.calls.drawCalls, ready ? 1 : 60);
-        P.eq("calls.consecutive_60.batched_draws", a.calls.batchedDraws, ready ? 60 : 0);
-        P.eq("calls.consecutive_60.tables", a.calls.tables, ready ? 1 : 0);
+        P.eq("calls.consecutive_60.batched", a.calls.drawCalls, batches ? 1 : 60);
+        P.eq("calls.consecutive_60.batched_draws", a.calls.batchedDraws, batches ? 60 : 0);
+        P.eq("calls.consecutive_60.tables", a.calls.tables, batches ? 1 : 0);
         P.eq("calls.consecutive_60.unbatched", b.calls.drawCalls, 60);
         P.eq("calls.consecutive_60.unbatched_tables", b.calls.tables, 0);
-        P.eq("calls.consecutive_60.total", a.draws, ready ? 1 : 60);
+        P.eq("calls.consecutive_60.total", a.draws, batches ? 1 : 60);
         std::printf("NOTE     60 consecutive gradients: %u draw calls batched, %u unbatched\n",
                     static_cast<unsigned>(a.draws), static_cast<unsigned>(b.draws));
     }
@@ -439,15 +478,26 @@ int main(int argc, char** argv)
         const funkgui::PrimList list = record(consecutive(600), 1.0f);
         const Shot a = shoot(batched, list, 1.0f), b = shoot(reference, list, 1.0f);
         const int64_t tables = (600 + BgfxSink::kGradientTableRows - 1) / BgfxSink::kGradientTableRows;
-        P.eq("calls.consecutive_600.batched", a.calls.drawCalls, ready ? tables : 600);
-        P.eq("calls.consecutive_600.tables", a.calls.tables, ready ? tables : 0);
-        P.eq("calls.consecutive_600.batched_draws", a.calls.batchedDraws, ready ? 600 : 0);
+        P.eq("calls.consecutive_600.batched", a.calls.drawCalls, batches ? tables : 600);
+        P.eq("calls.consecutive_600.tables", a.calls.tables, batches ? tables : 0);
+        P.eq("calls.consecutive_600.batched_draws", a.calls.batchedDraws, batches ? 600 : 0);
         P.eq("calls.consecutive_600.unbatched", b.calls.drawCalls, 600);
         std::printf("NOTE     600 consecutive gradients: %u draw calls batched (%u tables), %u unbatched\n",
                     static_cast<unsigned>(a.draws), static_cast<unsigned>(a.calls.tables),
                     static_cast<unsigned>(b.draws));
     }
     {
+        // Runs shorter than kGradientMinRun draw one call each in automatic; one that long is one call.
+        for (const int n : { BgfxSink::kGradientMinRun - 1, BgfxSink::kGradientMinRun })
+        {
+            const funkgui::PrimList list = record(consecutive(n), 1.0f);
+            const Shot a = shoot(batched, list, 1.0f), b = shoot(reference, list, 1.0f);
+            const bool batchedRun = n >= BgfxSink::kGradientMinRun && batches;
+            P.eq("calls.min_run." + std::to_string(n),
+                 a.calls.drawCalls == (batchedRun ? 1u : static_cast<uint32_t>(n))
+                     && a.calls.batchedCalls == (batchedRun ? 1u : 0u) && compare(a, b).close(),
+                 1);
+        }
         // A run of one: no table in automatic; the batched program in always, with the same pixels.
         const auto one = [](Canvas& c) {
             c.rrect(10, 10, 100, 60, 4, Col{ 80, 80, 80, 255 });
@@ -460,7 +510,7 @@ int main(int argc, char** argv)
         const Shot a = shoot(batched, list, 2.0f), b = shoot(reference, list, 2.0f), c = shoot(always, list, 2.0f);
         P.eq("calls.single.automatic_unbatched",
              a.calls.batchedCalls == 0 && a.calls.tables == 0 && a.calls.drawCalls == 1, 1);
-        P.eq("calls.single.always_batched", c.calls.batchedCalls, ready ? 1 : 0);
+        P.eq("calls.single.always_batched", c.calls.batchedCalls, batches ? 1 : 0);
         P.eq("calls.single.always_pixels", compare(c, b).close(), 1);
         P.eq("calls.single.automatic_pixels", compare(a, b).most, 0);
     }
@@ -495,10 +545,10 @@ int main(int argc, char** argv)
         claim(P, "fallback.table_pixels", compare(noTable, b).most == 0, "a table refused: the reference's pixels");
         claim(P, "fallback.table_calls",
               noTable.calls.batchedCalls == 0 && noTable.calls.drawCalls == b.calls.drawCalls
-                  && noTable.calls.refusedTables == (ready ? 1u : 0u),
+                  && noTable.calls.refusedTables == (batches ? 1u : 0u),
               "one call per gradient, the refused table counted");
         const Shot back = shoot(batched, list, 1.0f);
-        claim(P, "fallback.back", back.calls.batchedCalls == (ready ? 1u : 0u) && compare(back, b).close(),
+        claim(P, "fallback.back", back.calls.batchedCalls == (batches ? 1u : 0u) && compare(back, b).close(),
               "with the refusals lifted the run is batched again");
 
         T::setEnv("FUNKGUI_GRADIENT_BATCH", "0");
@@ -518,6 +568,92 @@ int main(int argc, char** argv)
         const Shot env = shoot(fromEnvironment, list, 1.0f);
         claim(P, "fallback.environment_draws", env.calls.batchedCalls == 0 && compare(env, b).most == 0,
               "a sink made with GRADIENT_BATCH=0 draws one call per gradient");
+    }
+
+    // ---- timing (printed, not judged): 200 runs of n gradients, then a box, batched against one call each; the time
+    // of a submitted, drawn and read-back frame, best of five. Boxes of 18 x 24 px, and of 3 x 4 px (the calls' cost
+    // alone).
+    for (const int n : { 2, 4, 8 })
+        for (const float side : { 18.0f, 3.0f })
+        {
+            const auto runs = [n, side](Canvas& c) {
+                for (int r = 0; r < 200; ++r)
+                {
+                    const float x = static_cast<float>(r % 20) * 16.0f, y = static_cast<float>(r / 20) * 24.0f;
+                    for (int g = 0; g < n; ++g)
+                        c.gradient(Rect{ x + 1.0f + static_cast<float>(g), y + 1.0f, side, side * 1.33f },
+                                   gradientNo(r + g), 3.0f);
+                    c.rrect(x + 2.0f, y + 16.0f, 10.0f, 5.0f, 2.0f, Col{ 20, 20, 20, 220 });
+                }
+            };
+            const funkgui::PrimList list = record(runs, 1.0f);
+            double best[2] = { 1e9, 1e9 };
+            BgfxSink always;
+            always.setGradientBatching(BgfxSink::GradientBatching::always);
+            BgfxSink* sinks[2] = { &reference, &always };
+            for (int k = 0; k < 5; ++k)
+                for (int m = 0; m < 2; ++m)
+                {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    static_cast<void>(shoot(*sinks[m], list, 1.0f));
+                    best[m] = std::min(best[m], std::chrono::duration<double, std::milli>(
+                                                    std::chrono::steady_clock::now() - t0).count());
+                }
+            std::printf("NOTE     timing: 200 runs of %d gradients of %.0f px: one call each %.2f ms, batched "
+                        "%.2f ms\n", n, side, best[0], best[1]);
+        }
+
+    // ---- config.*: BgfxContext::Config::instancing off draws no gradient instanced either (gpuInfo() says off)
+    {
+        const funkgui::PrimList list = record(consecutive(60), 1.0f);
+        const Shot b = shoot(reference, list, 1.0f);
+        funkgui::BgfxContext& ctx = funkgui::BgfxContext::get();
+        const funkgui::BgfxContext::Config was = ctx.config();
+        funkgui::BgfxContext::Config off = was;
+        off.instancing = false;
+        const bool applied = ctx.configure(off);
+        const Shot a = shoot(batched, list, 1.0f);
+        ctx.configure(was);
+        const Shot back = shoot(batched, list, 1.0f);
+        claim(P, "config.instancing_off",
+              applied && a.calls.batchedCalls == 0 && a.calls.drawCalls == 60 && a.calls.tables == 0
+                  && compare(a, b).most == 0,
+              "with Config::instancing off, every gradient draws one call, the reference's pixels");
+        claim(P, "config.instancing_on_again", back.calls.batchedCalls == (batches ? 1u : 0u),
+              "with it on again the run is batched again");
+    }
+
+    // ---- overflow.*: the shared transient buffer filled by the test (as other editors' frames fill it) until the
+    // frame's vertices fit but its runs' records do not: the gradients draw one call each, the frame is not dropped.
+    {
+        const funkgui::PrimList list = record(consecutive(60), 1.0f);
+        const Shot b = shoot(reference, list, 1.0f);
+        const uint32_t vertexBytes = b.bytes;        // 60 gradients' six 64-byte vertices, no instance
+        const auto fill = [](uint32_t leaveBytes) {
+            return [leaveBytes] {
+                const uint32_t units = bgfx::getAvailInstanceDataBuffer(1u << 26, 16);
+                const uint32_t leave = (leaveBytes + 15u) / 16u;
+                if (units > leave)
+                {
+                    bgfx::InstanceDataBuffer idb{};
+                    bgfx::allocInstanceDataBuffer(&idb, units - leave, 16);
+                }
+            };
+        };
+        const Shot tight = shoot(batched, list, 1.0f, fill(vertexBytes + 1024u));
+        const Shot full = shoot(batched, list, 1.0f, fill(vertexBytes > 1024u ? vertexBytes - 1024u : 0u));
+        std::printf("NOTE     overflow: %u bytes of vertices; with room for them and 1 KiB more: %s, %u gradient calls "
+                    "(%u batched); with 1 KiB less: %s\n",
+                    static_cast<unsigned>(vertexBytes),
+                    tight.result == BgfxSink::Result::submitted ? "submitted" : "dropped",
+                    static_cast<unsigned>(tight.calls.drawCalls), static_cast<unsigned>(tight.calls.batchedCalls),
+                    full.result == BgfxSink::Result::droppedOverflow ? "dropped" : "not dropped");
+        claim(P, "overflow.records_dropped_not_frame",
+              tight.result == BgfxSink::Result::submitted && tight.calls.batchedCalls == 0
+                  && tight.calls.drawCalls == 60 && tight.calls.tables == 0 && compare(tight, b).most == 0,
+              "a frame whose runs' records do not fit draws its gradients one call each, the reference's pixels");
+        claim(P, "overflow.too_full_dropped", full.result == BgfxSink::Result::droppedOverflow,
+              "a frame whose vertices do not fit is still dropped (the fill is where the row says)");
     }
 
     host.close();
