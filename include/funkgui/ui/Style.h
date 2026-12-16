@@ -70,7 +70,7 @@ namespace funkgui::ui
     enum class Overflow : uint8_t { visible, hidden, scroll };
     enum class PointerEvents : uint8_t { autoEvents, none };
     enum class Visibility : uint8_t { visible, hidden };
-    enum class WhiteSpace : uint8_t { normal, nowrap };
+    enum class WhiteSpace : uint8_t { normal, nowrap, pre };
     enum class TextOverflow : uint8_t { clip, ellipsis };
 
     // How two computed styles differ (Style::changes).

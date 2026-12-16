@@ -12,6 +12,12 @@ namespace funkgui::ui
 {
     namespace detail
     {
+        uint64_t*& buildRefusals() noexcept
+        {
+            static thread_local uint64_t* counter = nullptr;
+            return counter;
+        }
+
         uint64_t nextRevision() noexcept
         {
             static std::atomic<uint64_t> counter{ 0 };
@@ -350,25 +356,51 @@ namespace funkgui::ui
                 return true;
             }
 
-            // parts[0..k] against n (parts[k] must match n itself).
-            bool matchFrom(const Selector& s, size_t k, const MatchNode& n) noexcept
+            // FIX-UI-B (#11): parts[k] at n, then parts[k - 1], ... at n's parent, grandparent ... while they are joined
+            // by '>' (one "child chain"). On a match, k is the chain's leftmost part and the result the node it matched;
+            // null otherwise.
+            const MatchNode* chainAt(const Selector& s, size_t& k, const MatchNode* n) noexcept
             {
-                if (!compoundMatches(s.parts[k], n))
-                    return false;
-                if (k == 0)
-                    return true;
-                if (s.child[k - 1] != 0)
-                    return n.parent != nullptr && matchFrom(s, k - 1, *n.parent);
-                for (const MatchNode* a = n.parent; a != nullptr; a = a->parent)
-                    if (matchFrom(s, k - 1, *a))
-                        return true;
-                return false;
+                if (!compoundMatches(s.parts[k], *n))
+                    return nullptr;
+                while (k > 0 && s.child[k - 1] != 0)
+                {
+                    n = n->parent;
+                    if (n == nullptr || !compoundMatches(s.parts[k - 1], *n))
+                        return nullptr;
+                    --k;
+                }
+                return n;
             }
         }
 
+        // Right to left, one child chain at a time; a chain left of a descendant combinator is matched at the nearest
+        // ancestor where it matches (greedy). That is exact: anchoring a chain lower leaves every ancestor a higher
+        // anchor would have left for the chains further left, so if any assignment matches, the greedy one does. Cost
+        // O(depth x parts) per element (the backtracking matcher it replaces was exponential in the parts).
         bool matches(const Selector& s, const MatchNode& n) noexcept
         {
-            return !s.parts.empty() && matchFrom(s, s.parts.size() - 1, n);
+            if (s.parts.empty())
+                return false;
+            size_t k = s.parts.size() - 1;
+            const MatchNode* top = chainAt(s, k, &n);
+            if (top == nullptr)
+                return false;
+            while (k > 0)
+            {
+                const MatchNode* found = nullptr;
+                size_t kk = k - 1;
+                for (const MatchNode* a = top->parent; a != nullptr && found == nullptr; a = a->parent)
+                {
+                    kk = k - 1;
+                    found = chainAt(s, kk, a);
+                }
+                if (found == nullptr)
+                    return false;
+                top = found;
+                k = kk;
+            }
+            return true;
         }
 
         void SheetIndex::clear()
@@ -378,12 +410,40 @@ namespace funkgui::ui
             byClass.clear();
             byType.clear();
             universal.clear();
+            statefulAncestor = false;
+            statefulCompounds.clear();
+        }
+
+        bool SheetIndex::forcesDescendants(const MatchNode& n, uint32_t changed) const noexcept
+        {
+            for (const Compound& c : statefulCompounds)
+            {
+                if ((c.states & changed) == 0)
+                    continue;
+                MatchNode m = n;
+                m.states |= c.states;                // apart from its states
+                if (compoundMatches(c, m))
+                    return true;
+            }
+            return false;
         }
 
         void SheetIndex::add(Selector s)
         {
             const uint32_t i = static_cast<uint32_t>(selectors.size());
             const Compound& last = s.parts.back();
+            for (size_t k = 0; k + 1 < s.parts.size(); ++k)
+                if (s.parts[k].states != 0)
+                {
+                    statefulAncestor = true;
+                    const Compound& c = s.parts[k];
+                    bool seen = false;
+                    for (const Compound& o : statefulCompounds)
+                        seen = seen || (o.type == c.type && o.id == c.id && o.classes == c.classes && o.states == c.states
+                                        && o.nth.size() == c.nth.size() && c.nth.empty());
+                    if (!seen)
+                        statefulCompounds.push_back(c);
+                }
             if (last.id != 0)
                 byId[last.id].push_back(i);
             else if (!last.classes.empty())
@@ -409,40 +469,58 @@ namespace funkgui::ui
         return nullptr;
     }
 
-    detail::TokenEntry& Tokens::slot(std::string_view name)
+    detail::TokenEntry& Tokens::slot(std::string_view name, bool& made)
     {
-        revision_ = detail::nextRevision();
         const uint64_t h = detail::nameHash(name);
+        made = false;
         for (auto& e : entries_)
             if (e.hash == h && e.name == name)
                 return e;
+        made = true;
         entries_.emplace_back();
         entries_.back().hash = h;
         entries_.back().name.assign(name);
         return entries_.back();
     }
 
+    // FIX-UI-B (#13a): setting a token to the kind and value it has changes nothing, its revision included (floats
+    // compare by value; a NaN is never equal, so it always counts as a change).
     Tokens& Tokens::set(std::string_view name, Col c)
     {
-        auto& e = slot(name);
-        e.kind = detail::TokenEntry::Kind::color;
+        bool made = false;
+        auto& e = slot(name, made);
+        using K = detail::TokenEntry::Kind;
+        if (!made && e.kind == K::color && e.c.r == c.r && e.c.g == c.g && e.c.b == c.b && e.c.a == c.a)
+            return *this;
+        e.kind = K::color;
         e.c = c;
+        revision_ = detail::nextRevision();
         return *this;
     }
 
     Tokens& Tokens::set(std::string_view name, float v)
     {
-        auto& e = slot(name);
-        e.kind = detail::TokenEntry::Kind::number;
+        bool made = false;
+        auto& e = slot(name, made);
+        using K = detail::TokenEntry::Kind;
+        if (!made && e.kind == K::number && e.f == v)
+            return *this;
+        e.kind = K::number;
         e.f = v;
+        revision_ = detail::nextRevision();
         return *this;
     }
 
     Tokens& Tokens::set(std::string_view name, Length v)
     {
-        auto& e = slot(name);
-        e.kind = detail::TokenEntry::Kind::length;
+        bool made = false;
+        auto& e = slot(name, made);
+        using K = detail::TokenEntry::Kind;
+        if (!made && e.kind == K::length && e.l == v)
+            return *this;
+        e.kind = K::length;
         e.l = v;
+        revision_ = detail::nextRevision();
         return *this;
     }
 
@@ -494,6 +572,8 @@ namespace funkgui::ui
 
     void Tokens::clear()
     {
+        if (entries_.empty())
+            return;                                  // FIX-UI-B (#13a): nothing changes
         entries_.clear();
         revision_ = detail::nextRevision();
     }
@@ -541,14 +621,25 @@ namespace funkgui::ui
         return *this;
     }
 
-    Rule& StyleSheet::rule(std::string_view selectors) { return rule(selectors, nullptr); }
+    Rule& StyleSheet::rule(std::string_view selectors) { return addRule(selectors, nullptr, 0); }
+    Rule& StyleSheet::rule(std::string_view selectors, RuleFn fn) { return addRule(selectors, std::move(fn), 0); }
 
-    Rule& StyleSheet::rule(std::string_view selectors, RuleFn fn)
+    Rule& StyleSheet::addRule(std::string_view selectors, RuleFn fn, uint64_t group)
     {
+        if (uint64_t* refused = detail::buildRefusals(); refused != nullptr)
+        {
+            // FIX-UI-B (#13b): inside a View's build(): refused (a scratch rule that belongs to no sheet)
+            ++*refused;
+            static thread_local Rule scratch(nullptr, std::string(), nullptr);
+            scratch.style_ = Style();
+            scratch.fn_ = nullptr;
+            return scratch;
+        }
         auto& st = *state_;
         const uint32_t index = static_cast<uint32_t>(st.rules.size());
         st.rules.emplace_back(&st, std::string(selectors), std::move(fn));
         Rule& r = st.rules.back();
+        r.group_ = group;
         std::vector<detail::Selector> parsed;
         std::string why;
         size_t at = 0;
@@ -576,6 +667,73 @@ namespace funkgui::ui
         return r;
     }
 
+    void detail::SheetState::reindex()
+    {
+        index.clear();
+        std::vector<detail::Selector> parsed;
+        std::string why;
+        for (size_t i = 0; i < rules.size(); ++i)
+        {
+            const Rule& r = rules[i];
+            if (r.removed_ || !r.valid_)
+                continue;
+            size_t at = 0;
+            if (detail::parseSelectors(r.text_, parsed, why, at))
+                for (auto& sel : parsed)
+                {
+                    sel.rule = static_cast<uint32_t>(i);
+                    index.add(std::move(sel));
+                }
+        }
+    }
+
+    // ---- RuleGroup ----------------------------------------------------------------------------------------------------
+
+    RuleGroup StyleSheet::group(std::string_view name) { return RuleGroup(*this, detail::nameHash(name)); }
+
+    Rule& RuleGroup::rule(std::string_view selectors) { return sheet_->addRule(selectors, nullptr, hash_); }
+    Rule& RuleGroup::rule(std::string_view selectors, RuleFn fn)
+    {
+        return sheet_->addRule(selectors, std::move(fn), hash_);
+    }
+
+    void RuleGroup::clear()
+    {
+        auto& st = sheet_->state();
+        bool any = false;
+        for (Rule& r : st.rules)
+            if (r.group_ == hash_ && !r.removed_)
+            {
+                r.removed_ = true;
+                r.style_ = Style();
+                r.fn_ = nullptr;
+                any = true;
+            }
+        if (!any)
+            return;
+        std::vector<std::string> kept;              // the errors of the rules that remain
+        for (const Rule& r : st.rules)
+            if (!r.removed_ && !r.valid_)
+                for (const std::string& e : st.errors)
+                    if (e.compare(1, r.text_.size(), r.text_) == 0 && e.size() > r.text_.size() + 1
+                        && e[r.text_.size() + 1] == '"')
+                    {
+                        kept.push_back(e);
+                        break;
+                    }
+        st.errors = std::move(kept);
+        st.reindex();
+        st.touch();
+    }
+
+    size_t RuleGroup::size() const
+    {
+        size_t n = 0;
+        for (const Rule& r : sheet_->state().rules)
+            n += r.group_ == hash_ && !r.removed_ ? 1u : 0u;
+        return n;
+    }
+
     StyleSheet& StyleSheet::set(std::string_view name, Col c) { state_->tokens.set(name, c); return *this; }
     StyleSheet& StyleSheet::set(std::string_view name, float v) { state_->tokens.set(name, v); return *this; }
     StyleSheet& StyleSheet::set(std::string_view name, Length v) { state_->tokens.set(name, v); return *this; }
@@ -589,7 +747,13 @@ namespace funkgui::ui
     }
 
     const std::vector<std::string>& StyleSheet::errors() const { return state_->errors; }
-    size_t StyleSheet::size() const { return state_->rules.size(); }
+    size_t StyleSheet::size() const
+    {
+        size_t n = 0;
+        for (const Rule& r : state_->rules)
+            n += r.removed_ ? 0u : 1u;
+        return n;
+    }
 
     void StyleSheet::clear()
     {
@@ -603,7 +767,7 @@ namespace funkgui::ui
 
     uint64_t StyleSheet::revision() const
     {
-        const uint64_t a = state_->rulesRevision, b = state_->tokens.revision();
+        const uint64_t a = state_->rulesRevision, b = state_->tokenRevision();
         return a > b ? a : b;
     }
 

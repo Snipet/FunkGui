@@ -16,6 +16,10 @@ namespace funkgui::ui::detail
 {
     uint64_t nextRevision() noexcept;                // the process-wide counter; never 0
 
+    // FIX-UI-B (#13b): while a ui::View's build() runs on this thread, the counter of its refused rule() calls (the
+    // View's ViewStats::refusedRules); null otherwise. StyleSheet::rule() refuses to add a rule while it is set.
+    uint64_t*& buildRefusals() noexcept;
+
     // An element as selectors see it. parent is null for the root; index is 1-based among its parent's children.
     struct MatchNode
     {
@@ -60,7 +64,14 @@ namespace funkgui::ui::detail
         std::vector<Selector> selectors;
         std::unordered_map<uint64_t, std::vector<uint32_t>> byId, byClass, byType;
         std::vector<uint32_t> universal;
+        // FIX-UI-B (#14): some selector has a compound with a pseudo-class state left of its rightmost one (`.row:hover
+        // .cell`): an element's state change can change what its descendants match.
+        bool statefulAncestor = false;
+        std::vector<Compound> statefulCompounds;     // those compounds (left of the rightmost), deduplicated
         void clear();
+        // Whether a change of n's states `changed` can change what a descendant of n matches: some stateful compound
+        // names one of the changed states and matches n apart from its states.
+        bool forcesDescendants(const MatchNode& n, uint32_t changed) const noexcept;
         void add(Selector s);
 
         // Appends to out the index of every selector that matches n (each at most once).
@@ -97,8 +108,22 @@ namespace funkgui::ui::detail
         Tokens                   tokens;
         std::vector<std::string> errors;
         uint64_t                 rulesRevision = 0;
-        SheetIndex               index;              // kept current by rule() and clear()
+        SheetIndex               index;              // kept current by rule(), a group's clear() and clear()
+        uint64_t                 tokenSeen = 0;      // the tokens' own revision when last looked at
+        uint64_t                 tokenRev = nextRevision();   // FIX-UI-B (#7): the sheet's own token revision
 
         void touch() noexcept { rulesRevision = nextRevision(); }
+        // Moves whenever the tokens' revision differs from the one last seen (backwards too: an assignment of an older
+        // Tokens), so a View notices every token change made through tokens().
+        uint64_t tokenRevision() noexcept
+        {
+            if (tokens.revision() != tokenSeen)
+            {
+                tokenSeen = tokens.revision();
+                tokenRev = nextRevision();
+            }
+            return tokenRev;
+        }
+        void reindex();                              // the index again from the rules not removed
     };
 }

@@ -19,13 +19,24 @@
 // The cycle
 // - build() runs once at attach() and then only when something asked for it: invalidate(), any element handler that
 //   ran (the View rebuilds once the event's dispatch is over), a resize, a theme change (HostServices::themeIndex()),
-//   a style sheet's revision moving (the View's own, global(), defaults(); checked each tick). invalidate() from
-//   anywhere else takes effect at the next tick() or input event (flush() forces it). Between rebuilds nothing is
-//   rebuilt: a hover or press only restyles (and lays out again if a layout property changed), and an idle View
-//   answers needsDraw() false so hosts skip the frame; wantsFullRate() is true only while requestFrame() asked for
-//   the next frame (animations) or an animated image plays.
-// - tick(dt) checks the theme and the sheets, calls update(dt), then rebuilds if asked to. draw() only reads the
-//   retained tree: it never builds, lays out or changes state.
+//   a token change in a style sheet the View reads (its own, global(), defaults(); checked each tick: build() may read
+//   cx.tokens()). A rule added or edited in one of those sheets restyles without a rebuild. invalidate() from anywhere
+//   else takes effect at the next tick() or input event (flush() forces it). Between rebuilds nothing is rebuilt: a
+//   hover, press or focus change restyles only the elements whose state changed (their descendants too when a sheet
+//   has a selector with a state left of its last compound, `.row:hover .cell`, or an inherited property changed), and
+//   lays out again only if a layout property changed; a scroll moves the scrolled subtree only. An idle View answers
+//   needsDraw() false so hosts skip the frame; wantsFullRate() is true only while requestFrame() asked for the next
+//   frame (animations) or an animated image plays.
+// - tick(dt) checks the theme and the sheets, runs a pending rebuild (so nothing reads a picture the application
+//   dropped before invalidate()), advances media and transitions, calls update(dt), then rebuilds if asked to. draw()
+//   only reads the retained tree: it never builds, lays out, changes state or reads a media object (the ids it draws
+//   were taken at the last tick or layout).
+// - No handler is ever freed while it runs (FIX-UI-B): every user callback the View calls (element handlers, a
+//   command's or the focus trap's focus/blur, onDismiss, onScroll, a11y actions, canvas() and measure callbacks, rule
+//   functions, onLayout) runs with the View marked busy, and a flush(), resize() or rebuild it asks for is done after
+//   it returns. A build() that throws leaves the View usable (the exception propagates; the old tree stays).
+// - Depth: elements nested deeper than 256 levels are left out of the tree (not laid out, painted or hit-tested;
+//   ViewStats::tooDeep counts them), so no tree pass recurses deeper than that on a small (e.g. a plug-in's) stack.
 // - The root element is laid out in the View's logical size (its width and height default to auto: width fills the
 //   View, height is its content's; use sizeFull() to fill both). Edges are snapped to whole logical px
 //   (ViewOptions::layoutGrid).
@@ -40,7 +51,9 @@
 // - Hit-testing is the paint order reversed; an element with pointerEvents none or visibility hidden is not hit (its
 //   children may be), and a clip (overflow hidden or scroll) hides what lies outside it. Hit boxes are border boxes
 //   (rounded corners are not cut out).
-// - Hover is the hovered element and its ancestors (CSS's :hover); onMouseEnter/Leave fire as the chain changes.
+// - Hover is the hovered element and its ancestors (CSS's :hover); onMouseEnter/Leave fire as the chain changes. When
+//   the content moves under a pointer that is inside the View (a wheel scroll, a rebuild, a layout), the hover is
+//   hit-tested again at once (a trackpad sends no move while it scrolls).
 // - A left, middle or right press sets :active on the pressed element and its ancestors, focuses the nearest focusable
 //   element from it up (or clears the focus), fires onMouseDown (and onContextMenu for a popup press) and captures the
 //   pointer: moves go to the pressed element (onMouseMove) and, once it moves, to the drag owner (Events.h DragEvent)
@@ -49,7 +62,8 @@
 // - The wheel goes to the element under the pointer (onWheel, bubbling); unless prevented, the nearest scroll
 //   container (overflow scroll) from there up that can still move in the wheel's direction scrolls
 //   (funkgui::scroll::wheelPx with the container's line height as a row; Shift turns a vertical wheel horizontal).
-//   Offsets are clamped to the content (Layout.h scrollSize); scrolling is immediate.
+//   Offsets are clamped to the content (Layout.h scrollSize); scrolling is immediate. A wheel delta or scrollTo()
+//   coordinate that is not finite is ignored.
 // - Keys go to the focused element (the root when none) and bubble. Unless prevented: Tab and Shift+Tab move the focus
 //   in Tab order (Element::tabIndex), Enter and Space click a focused element that has onClick, and a typed character
 //   becomes onTextInput. key() answers true when a handler stopped or prevented the event, a text-input handler ran,
@@ -71,20 +85,34 @@
 //   snapped to device px. Canvas::kMaxClips (8) clips nest; a container deeper than that does not clip (Canvas ignores
 //   the push), and hit-testing honours the same eight.
 // - Text wraps at spaces and line feeds to the content width (whiteSpace nowrap: one line, a line feed is a space),
-//   collapses runs of spaces, and does not break inside a word (a long word overflows). textAlign aligns each line;
+//   collapses runs of spaces, and does not break inside a word (a long word overflows). whiteSpace pre keeps every
+//   space, breaks only at line feeds (a trailing one makes no empty line) and never at the width, and turns a tab into
+//   the spaces that reach the next tab stop: stops every 8 space advances from the line's start (CSS's tab-size 8;
+//   exact for a face whose space divides the stop, else to the nearest space). textAlign aligns each line;
 //   lineHeight sets the line box (auto: the font's own); baselines sit on device px. textOverflow ellipsis cuts each
 //   overflowing line with an ellipsis (text::fitEllipsis); a text with ellipsis can shrink to the ellipsis' width in a
 //   flex row (CSS would also need overflow hidden or min-width 0). Measured with text::width through the style's
 //   TextStyle.
 // - Media: an image(AnimatedPicture&) in the tree is advanced by tick() (once per picture), repaints when its frame
-//   changes and keeps wantsFullRate() true while it plays; svg(SvgPicture&) gets its raster from SvgPicture::idFor()
-//   whenever the View lays out or the frame's dpi changes (the dpi the last draw() saw, taken at the next tick; 2 until
-//   a frame was drawn), never in draw().
+//   changes and keeps wantsFullRate() true while it plays; svg(SvgPicture&) gets its raster from SvgPicture's
+//   per-variant idFor(w, h, dpi, tint): each element its own variant (its content box at the frame's dpi, tinted
+//   with its text colour when the document uses currentColor), so one SvgPicture in several elements of different
+//   sizes and colours draws each correctly and rasterises each variant once. The View asks after a build, a layout,
+//   a restyle of that element, and when the frame's dpi changes (the dpi the last draw() saw, taken at the next tick;
+//   2 until a frame was drawn), never in draw() and never on a scroll. A picture must outlive the trees that show it:
+//   drop it from your model, invalidate(), and destroy it after the next tick (or flush()).
 // - image(): the picture fitted to the content box by objectFit (cropping through the image's uv), its corners the
 //   top-left radius, at the inherited opacity. Its content size is the picture's texels as logical px.
 // - The default keyboard-focus indication is an outline (Style::outline) from a built-in `*:focus-visible` rule: 2 px
 //   in the `focus` token (the theme's accent), 2 px outside the border box. :focus-visible holds for focus gained by
-//   the keyboard (Tab), not by a press.
+//   the keyboard (Tab), not by a press. The focused element's outline (any outline it has) is painted after the rest
+//   of its layer (the tree, or its overlay), so a later sibling does not cover it and an overflow-hidden ancestor
+//   does not cut it: it is clipped only to its nearest clip grown by the outline's reach (and to the view). Other
+//   elements' outlines paint with their box.
+// - Culling: a subtree whose bounds (border boxes grown by shadows and outlines, text that overflows, children that
+//   overflow an unclipped parent) miss the clip it is seen through or the view records nothing, and is not
+//   hit-tested: a long list records its visible rows only. A canvas() callback is assumed to draw within 32 px of its
+//   element's border box (outside that it may be culled with the element).
 // - Cursor: the computed `cursor` (inherited) of the hovered element, or the pressed one during a press.
 //
 // Overlays (UI-COMPONENTS): BuildContext::overlay(element, options), called inside build(), puts an element on the
@@ -148,13 +176,27 @@ namespace funkgui::ui
         std::function<void()> onDismiss{};
     };
 
+    // Every member has a default, so designated initialisers name only what they change
+    // (`ViewOptions{ .width = 1200, .height = 660, .minWidth = 420 }`), and the fluent form reads
+    // `ViewOptions().size(1200, 660).minSize(420, 320)` (`.fixed()` for a View that is not resizable).
+    // A plug-in editor (JUCE's EditorHost) takes resizable, the minimum and the size from here: set minWidth/minHeight
+    // to the smallest size the layout still works at (and the host's EditorConfig maximum, if any), or fixed() for an
+    // editor of one size.
     struct ViewOptions
     {
+        static constexpr int kDefaultMinSize = 100;  // FIX-UI-B: what a minimum of 0 means (below)
+
         int   width = 640, height = 480;             // the logical size it opens at
-        int   minWidth = 0, minHeight = 0;           // a resizable View's minimum (0: 1 px)
+        int   minWidth = 0, minHeight = 0;           // a resizable View's minimum (0: the smaller of the opening size
+                                                     // and kDefaultMinSize px)
         bool  resizable = true;
         float layoutGrid = 1.0f;                     // edges snap to 1 / layoutGrid logical px (2: a 2x device grid;
                                                      // 0: unsnapped)
+
+        ViewOptions& size(int w, int h) noexcept { width = w; height = h; return *this; }
+        ViewOptions& minSize(int w, int h) noexcept { minWidth = w; minHeight = h; return *this; }
+        ViewOptions& fixed() noexcept { resizable = false; return *this; }
+        ViewOptions& grid(float g) noexcept { layoutGrid = g; return *this; }
     };
 
     // What a View counts (tests, profiling).
@@ -162,14 +204,24 @@ namespace funkgui::ui
     {
         uint64_t builds = 0, restyles = 0, layouts = 0, draws = 0;
         uint32_t nodes = 0;                          // elements in the last build
+        // FIX-UI-B
+        uint64_t droppedCommands = 0;                // focus/scroll commands whose element no build after them had
+        uint64_t refusedRules = 0;                   // StyleSheet::rule() calls refused inside build()
+        uint32_t tooDeep = 0;                        // elements of the last build nested deeper than kViewMaxDepth
+                                                     // (256), left out with their subtrees
+        uint32_t restyledNodes = 0;                  // nodes the last restyle computed (all after a build)
+        uint32_t painted = 0, culled = 0;            // the last draw(): subtrees painted, subtrees skipped as unseen
     };
 
     namespace detail
     {
+        // One distinct object per type: its address is the type's identity for state<T>(). Not const: a linker that
+        // folds identical read-only data (MSVC /OPT:ICF, lld --icf=all) could give two types' constant tags one address
+        // (REVIEW-A #16); writable data is never folded.
         template <class T>
         struct TypeTag
         {
-            static constexpr char tag = 0;
+            static inline char tag = 0;
         };
     }
 
@@ -193,7 +245,7 @@ namespace funkgui::ui
         bool  isFocused(std::string_view id) const;
         bool  isFocusVisible(std::string_view id) const;
         Point scrollOffset(std::string_view id) const;
-        Rect  bounds(std::string_view id) const;
+        Rect  bounds(std::string_view id) const;     // inside build(): the last layout's (one build late; View::onLayout)
 
         void focus(std::string_view id) const;
         void blur() const;
@@ -236,6 +288,10 @@ namespace funkgui::ui
         virtual Element build(BuildContext& cx) = 0;
         virtual void    update(float /*dt*/) {}      // every tick, before a pending rebuild
         virtual void    onAttach() {}                // once, after the host attached the View, before the first build
+        // FIX-UI-B: after each layout (a build's, or a restyle that changed a layout property; not a scroll), outside
+        // any handler. bounds() answer this layout here; a View whose build() shows a size may invalidate() here, once,
+        // when what it showed differs (the rebuild then runs at once, in the same tick or event).
+        virtual void    onLayout() {}
 
         // ---- requests ----------------------------------------------------------------------------------------------
         void invalidate();                           // rebuild after the current dispatch or tick, else at the next one
@@ -252,18 +308,27 @@ namespace funkgui::ui
         bool  isFocused(std::string_view id) const;
         bool  isFocusVisible(std::string_view id) const;
         Point scrollOffset(std::string_view id) const;    // px scrolled, x and y
-        Rect  bounds(std::string_view id) const;          // its border box at the last layout, view px (scrolled)
+        Rect  bounds(std::string_view id) const;          // its border box at the last layout, view px (scrolled);
+                                                          // inside build() still the last layout's
         const Style* computedStyle(std::string_view id) const;
         std::string_view focusedId() const;              // the focused element's id ("" when it has none)
 
-        // ---- commands (applied at once when the id is in the tree, else after the next rebuild) --------------------
+        // ---- commands -------------------------------------------------------------------------------------------------
+        // Applied at once when the id is in the tree. Otherwise kept until a build completes after the call (so
+        // `focus("field")` in a handler that makes the field, or before invalidate(), finds it), and then dropped
+        // (ViewStats::droppedCommands) if that build has no such element either. A focus or blur replaces one still
+        // waiting; inside build() a command is for the tree being built. Their focus/blur handlers run as an event's
+        // do: a rebuild they ask for happens after them.
         void focus(std::string_view id);
         void blur();
-        void scrollTo(std::string_view id, float x, float y);   // clamped
+        void scrollTo(std::string_view id, float x, float y);   // clamped; a coordinate that is not finite: ignored
         void scrollIntoView(std::string_view id);              // the least scrolling of every scroll ancestor
 
-        // ---- user state: T, made from init (what T is constructible from, else a function returning a T) the first time, kept while an
-        // element with this id is in the tree at the end of a build, destroyed when none is. One T per id and type.
+        // ---- user state: T, made from init (what T is constructible from, else a function returning a T) the first
+        // time. One T per id and type. It is kept while an element with this id is in the tree at the end of a build,
+        // or that build asked for it (state<T>(id) called during it): it is destroyed at the end of the first build
+        // that neither has the element nor asks for it. So a reference taken in build() stays valid for every handler
+        // of the tree that build made, even when no element carries the id (FIX-UI-B, REVIEW-A #4).
         template <class T, class Init>
         T& state(std::string_view id, Init&& init)
         {

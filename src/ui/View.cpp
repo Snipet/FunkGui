@@ -22,7 +22,57 @@ namespace funkgui::ui
             return *d;
         }
 
-        float clampf(float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
+        // NaN-safe (FIX-UI-B #8): a NaN lands on lo.
+        float clampf(float v, float lo, float hi) noexcept { return clampSafe(v, lo, hi); }
+
+        // Scope guards (FIX-UI-B): a flag or counter set for a scope, restored when it ends, exceptions included.
+        struct FlagScope
+        {
+            bool& f;
+            explicit FlagScope(bool& flag) noexcept : f(flag) { f = true; }
+            ~FlagScope() { f = false; }
+            FlagScope(const FlagScope&) = delete;
+            FlagScope& operator=(const FlagScope&) = delete;
+        };
+
+        struct RefusalScope
+        {
+            uint64_t* saved;
+            explicit RefusalScope(uint64_t* counter) noexcept : saved(detail::buildRefusals())
+            {
+                detail::buildRefusals() = counter;
+            }
+            ~RefusalScope() { detail::buildRefusals() = saved; }
+            RefusalScope(const RefusalScope&) = delete;
+            RefusalScope& operator=(const RefusalScope&) = delete;
+        };
+
+        // Whether the inherited properties of two computed styles are equal.
+        bool inheritedEqual(const Style& a, const Style& b) noexcept
+        {
+            for (int i = 0; i < kPropCount; ++i)
+                if (Style::inherits(static_cast<Prop>(i)) && !a.equals(static_cast<Prop>(i), b))
+                    return false;
+            return true;
+        }
+
+        // Whether two computed styles differ in what places or bounds the paint (not the layout) of a subtree.
+        bool paintGeometryDiffers(const Style& a, const Style& b) noexcept
+        {
+            static constexpr Prop kGeom[] = { Prop::opacity, Prop::translateX, Prop::translateY, Prop::visibility };
+            for (Prop p : kGeom)
+                if (!a.equals(p, b))
+                    return true;
+            const VisualProps& x = a.visual;
+            const VisualProps& y = b.visual;
+            if (x.shadowCount != y.shadowCount || x.outlineWidth != y.outlineWidth || x.outlineOffset != y.outlineOffset)
+                return true;
+            for (int i = 0; i < x.shadowCount && i < VisualProps::kMaxShadows; ++i)
+                if (x.shadows[i].x != y.shadows[i].x || x.shadows[i].y != y.shadows[i].y
+                    || x.shadows[i].blur != y.shadows[i].blur || x.shadows[i].spread != y.shadows[i].spread)
+                    return true;
+            return false;
+        }
 
         // The order refinements apply in (a later one wins).
         constexpr State kRefineOrder[] = { State::hover, State::focus, State::focusVisible, State::active,
@@ -92,8 +142,8 @@ namespace funkgui::ui
         const Point m = maxScroll(n);
         const bool sx = n.displayed && n.computed.layout.overflowX != Overflow::visible;
         const bool sy = n.displayed && n.computed.layout.overflowY != Overflow::visible;
-        n.ret->scrollX = sx ? clampf(n.ret->scrollX, 0.0f, m.x) : 0.0f;
-        n.ret->scrollY = sy ? clampf(n.ret->scrollY, 0.0f, m.y) : 0.0f;
+        n.ret->scrollX = sx && std::isfinite(m.x) ? clampf(n.ret->scrollX, 0.0f, m.x) : 0.0f;
+        n.ret->scrollY = sy && std::isfinite(m.y) ? clampf(n.ret->scrollY, 0.0f, m.y) : 0.0f;
     }
 
     // ---- build and identity -------------------------------------------------------------------------------------
@@ -110,9 +160,12 @@ namespace funkgui::ui
             if (const uint32_t k = nodeByIdent(tipIdent); k != kNone)
                 tipText = nodes[k].el->tooltip;
         pendingOverlays.clear();
-        inBuild = true;
-        Element fresh = self.build(cx);
-        inBuild = false;
+        Element fresh;
+        {
+            const FlagScope building(inBuild);       // reset even when build() throws
+            const RefusalScope refusals(&stats.refusedRules);
+            fresh = self.build(cx);
+        }
         dirtyBuild = false;                          // an invalidate() inside build() asks for nothing more
         if (tipShown)
         {
@@ -147,16 +200,26 @@ namespace funkgui::ui
 
         for (auto it = retained.begin(); it != retained.end();)
             it = it->second.seen != generation ? retained.erase(it) : std::next(it);
+        // FIX-UI-B (#4): a state goes when no element carries its id and this build did not ask for it, so a
+        // reference a build took stays valid for the handlers of the tree it built.
         for (auto it = userStates.begin(); it != userStates.end();)
         {
             if (!byId.contains(it->first))
             {
-                for (UserState& u : it->second)
-                    u.destroy(u.p);
-                it = userStates.erase(it);
+                auto& list = it->second;
+                for (size_t k = list.size(); k > 0; --k)
+                    if (list[k - 1].used != generation)
+                    {
+                        list[k - 1].destroy(list[k - 1].p);
+                        list.erase(list.begin() + static_cast<std::ptrdiff_t>(k - 1));
+                    }
+                if (list.empty())
+                {
+                    it = userStates.erase(it);
+                    continue;
+                }
             }
-            else
-                ++it;
+            ++it;
         }
         if (nodeByIdent(focusIdent) == kNone)
         {
@@ -170,11 +233,13 @@ namespace funkgui::ui
         if (nodeByIdent(barIdent) == kNone)
             barIdent = 0;
 
+        styleQueue.clear();
         restyle(true);
         relayout();
         runCommands();
         trapFocus();
         updateA11y();
+        hoverStale = true;
         animFull = false;
         for (uint32_t i : animNodes)
             animFull = animFull || (nodes[i].visible() && !(nodes[i].el->animPeriod > 0.0f));
@@ -190,6 +255,8 @@ namespace funkgui::ui
         hasSvg = false;
         animNodes.clear();
         scrollWatch.clear();
+        mediaNodes.clear();
+        stats.tooDeep = 0;
         uint64_t rootSeed = 0x726f6f74ull;
         uint16_t layerNow = 0;
 
@@ -202,7 +269,7 @@ namespace funkgui::ui
         };
         // Depth-first, preorder, by recursion through a lambda (depth = the tree's depth).
         const auto add = [&](auto& self_, const detail::ElementData* d, uint32_t parent, uint32_t index,
-                             uint32_t anon) -> uint32_t
+                             uint32_t anon, int depth) -> uint32_t
         {
             const uint32_t i = static_cast<uint32_t>(nodes.size());
             nodes.emplace_back();
@@ -229,6 +296,10 @@ namespace funkgui::ui
                 byId.insert(nodes[i].el->idHash, i); // the first occurrence answers queries
             if (nodes[i].el->kind == ElementKind::svg)
                 hasSvg = true;
+            nodes[i].mediaId = nodes[i].el->kind == ElementKind::image && nodes[i].el->anim == nullptr
+                             ? nodes[i].el->imageId : 0u;
+            if (nodes[i].el->kind == ElementKind::svg || nodes[i].el->anim != nullptr)
+                mediaNodes.push_back(i);
             Retained& r = retained[ident];
             nodes[i].fresh = r.seen == 0;
             r.seen = generation;
@@ -239,14 +310,23 @@ namespace funkgui::ui
                 scrollWatch.push_back(i);
 
             if (nodes[i].el->kind != ElementKind::div)
+            {
+                nodes[i].end = static_cast<uint32_t>(nodes.size());
                 return i;                            // leaves: children are ignored
+            }
             const auto& kids = nodes[i].el->children;
+            if (depth >= kViewMaxDepth && !kids.empty())
+            {
+                stats.tooDeep += static_cast<uint32_t>(kids.size());   // FIX-UI-B (#15): left out, with subtrees
+                nodes[i].end = static_cast<uint32_t>(nodes.size());
+                return i;
+            }
             uint32_t prev = kNone, k = 0, anonK = 0;
             for (const Element& c : kids)
             {
                 const detail::ElementData* cd = c.data();
                 const bool named = cd != nullptr && (cd->idHash != 0 || cd->keyHash != 0);
-                const uint32_t ci = self_(self_, cd, i, k, named ? 0u : anonK);
+                const uint32_t ci = self_(self_, cd, i, k, named ? 0u : anonK, depth + 1);
                 if (!named)
                     ++anonK;
                 if (prev == kNone)
@@ -257,15 +337,24 @@ namespace funkgui::ui
                 ++k;
             }
             nodes[i].childCount = k;
+            nodes[i].end = static_cast<uint32_t>(nodes.size());
             return i;
         };
-        add(add, root.data(), kNone, 0, 0);
+        add(add, root.data(), kNone, 0, 0, 0);
         mainCount = static_cast<uint32_t>(nodes.size());
         for (size_t k = 0; k < overlays.size(); ++k)
         {
             rootSeed = detail::mix(0x6f7665726c6179ull, static_cast<uint64_t>(k));
             layerNow = static_cast<uint16_t>(k + 1);
-            overlays[k].node = add(add, overlays[k].el.data(), kNone, 0, 0);
+            overlays[k].node = add(add, overlays[k].el.data(), kNone, 0, 0, 0);
+        }
+        // each node's children in paint order go at order[orderFirst ..): the child counts of the nodes before it
+        order.resize(nodes.size());
+        uint32_t cursor = 0;
+        for (Node& n : nodes)
+        {
+            n.orderFirst = cursor;
+            cursor += n.childCount;
         }
     }
 
@@ -331,6 +420,69 @@ namespace funkgui::ui
         return s;
     }
 
+    // The cascade for node i (its states already in n.states): match[i] filled, n.computed set. True when a layout
+    // property changed.
+    bool View::Impl::styleNode(uint32_t i, bool afterBuild)
+    {
+        const detail::SheetState* layers[4] = { &builtin.state(), &StyleSheet::defaults().state(),
+                                                &StyleSheet::global().state(), &sheet.state() };
+        Node& n = nodes[i];
+        detail::MatchNode& m = match[i];
+        m.type = detail::typeHashOf(*n.el);
+        m.id = n.el->idHash;
+        m.classes = n.el->classes.data();
+        m.classCount = static_cast<uint32_t>(n.el->classes.size());
+        m.states = n.states;
+        m.index = n.index + 1;
+        m.count = n.parent == kNone ? 1 : nodes[n.parent].childCount;
+        m.parent = n.parent == kNone ? nullptr : &match[n.parent];
+
+        matched.clear();
+        for (int layer = 0; layer < 4; ++layer)
+        {
+            const detail::SheetState& st = *layers[layer];
+            if (st.index.selectors.empty())
+                continue;
+            collected.clear();
+            st.index.collect(m, collected);
+            for (uint32_t si : collected)
+            {
+                const detail::Selector& sel = st.index.selectors[si];
+                const uint64_t key = (static_cast<uint64_t>(layer) << 56)
+                                   | (static_cast<uint64_t>(sel.specificity) << 24) | sel.rule;
+                matched.push_back({ key, &layerStyle(layer, st, sel.rule) });
+            }
+        }
+        if (matched.size() > 1)
+            std::stable_sort(matched.begin(), matched.end(),
+                             [](const Matched& a, const Matched& b) { return a.key < b.key; });
+
+        Style s;
+        for (const Matched& mt : matched)
+            s.refine(*mt.style);
+        s.refine(n.el->style);
+        if (!n.el->refinements.empty())
+            for (State st : kRefineOrder)
+                if ((n.states & stateBit(st)) != 0)
+                    for (const detail::Refinement& r : n.el->refinements)
+                        if (r.state == st)
+                            s.refine(r.style);
+        n.blockLike = !s.has(Prop::flexDirection) && !s.has(Prop::display);
+        if (!s.has(Prop::flexDirection))
+            s.layout.flexDirection = n.blockLike ? FlexDirection::column : FlexDirection::row;
+        // A block's children do not shrink: in a block-like parent an item keeps its height unless a layer set
+        // flex-shrink (so a scrolling list of fixed rows overflows, as CSS's block layout would).
+        if (n.parent != kNone && nodes[n.parent].blockLike && !s.has(Prop::flexShrink))
+            s.layout.flexShrink = 0.0f;
+        const PropSet ownMask = s.setMask;
+        s.inheritFrom(n.parent == kNone ? rootBase : nodes[n.parent].computed);
+        if (s.motion.active() || n.ret->trans || (afterBuild && n.fresh && n.el->hasEnter))
+            s = transitionOf(n, s, ownMask, afterBuild);
+        const bool layoutChanged = afterBuild || !n.computed.layoutEquals(s);
+        n.computed = s;
+        return layoutChanged;
+    }
+
     void View::Impl::restyle(bool afterBuild)
     {
         ++stats.restyles;
@@ -354,77 +506,122 @@ namespace funkgui::ui
         if (const uint32_t f = nodeByIdent(focusIdent); f != kNone)
             nodes[f].states |= stateBit(State::focus) | (focusVisible ? stateBit(State::focusVisible) : 0u);
 
-        Style base;
-        base.text.color = theme_.ink100;
-        base.text.fontId = static_cast<uint16_t>(merged.number("font", 0.0f));   // the View's default face
+        rootBase = Style();
+        rootBase.text.color = theme_.ink100;
+        rootBase.text.fontId = static_cast<uint16_t>(merged.number("font", 0.0f));   // the View's default face
         transitioning = false;
+        styleQueue.clear();
 
-        const detail::SheetState* layers[4] = { &builtin.state(), &StyleSheet::defaults().state(),
-                                                &StyleSheet::global().state(), &sheet.state() };
         for (uint32_t i = 0; i < nodes.size(); ++i)
-        {
-            Node& n = nodes[i];
-            detail::MatchNode& m = match[i];
-            m.type = detail::typeHashOf(*n.el);
-            m.id = n.el->idHash;
-            m.classes = n.el->classes.data();
-            m.classCount = static_cast<uint32_t>(n.el->classes.size());
-            m.states = n.states;
-            m.index = n.index + 1;
-            m.count = n.parent == kNone ? 1 : nodes[n.parent].childCount;
-            m.parent = n.parent == kNone ? nullptr : &match[n.parent];
-
-            matched.clear();
-            for (int layer = 0; layer < 4; ++layer)
-            {
-                const detail::SheetState& st = *layers[layer];
-                if (st.index.selectors.empty())
-                    continue;
-                collected.clear();
-                st.index.collect(m, collected);
-                for (uint32_t si : collected)
-                {
-                    const detail::Selector& sel = st.index.selectors[si];
-                    const uint64_t key = (static_cast<uint64_t>(layer) << 56)
-                                       | (static_cast<uint64_t>(sel.specificity) << 24) | sel.rule;
-                    matched.push_back({ key, &layerStyle(layer, st, sel.rule) });
-                }
-            }
-            if (matched.size() > 1)
-                std::stable_sort(matched.begin(), matched.end(),
-                                 [](const Matched& a, const Matched& b) { return a.key < b.key; });
-
-            Style s;
-            for (const Matched& mt : matched)
-                s.refine(*mt.style);
-            s.refine(n.el->style);
-            if (!n.el->refinements.empty())
-                for (State st : kRefineOrder)
-                    if ((n.states & stateBit(st)) != 0)
-                        for (const detail::Refinement& r : n.el->refinements)
-                            if (r.state == st)
-                                s.refine(r.style);
-            n.blockLike = !s.has(Prop::flexDirection) && !s.has(Prop::display);
-            if (!s.has(Prop::flexDirection))
-                s.layout.flexDirection = n.blockLike ? FlexDirection::column : FlexDirection::row;
-            // A block's children do not shrink: in a block-like parent an item keeps its height unless a layer set
-            // flex-shrink (so a scrolling list of fixed rows overflows, as CSS's block layout would).
-            if (n.parent != kNone && nodes[n.parent].blockLike && !s.has(Prop::flexShrink))
-                s.layout.flexShrink = 0.0f;
-            const PropSet ownMask = s.setMask;
-            s.inheritFrom(n.parent == kNone ? base : nodes[n.parent].computed);
-            if (s.motion.active() || n.ret->trans || (afterBuild && n.fresh && n.el->hasEnter))
-                s = transitionOf(n, s, ownMask, afterBuild);
-            if (!layoutChanged && !n.computed.layoutEquals(s))
+            if (styleNode(i, afterBuild))
                 layoutChanged = true;
-            n.computed = s;
-        }
+        stats.restyledNodes = static_cast<uint32_t>(nodes.size());
         if (!afterBuild)
         {
             if (layoutChanged)
                 relayout();
             else
-                place();
+            {
+                for (uint32_t i = 0; i < nodes.size(); ++i)
+                {
+                    sortChildren(i);
+                    computeInk(i);
+                }
+                placeShifts(0, static_cast<uint32_t>(nodes.size()));
+                syncMedia();
+            }
+        }
+        paintDirty = true;
+    }
+
+    void View::Impl::queueChain(uint32_t from)
+    {
+        for (uint32_t k = from; k != kNone && k < nodes.size(); k = nodes[k].parent)
+            styleQueue.push_back(k);
+    }
+
+    // FIX-UI-B (#14): restyles the queued nodes (whose states changed), their descendants where an inherited property
+    // changed or a sheet has a stateful ancestor compound, and nothing else. A layout change lays out again; a paint
+    // geometry change (opacity, translate, shadows, outline, visibility, z-index) updates that subtree's placement.
+    void View::Impl::restyleSome()
+    {
+        if (styleQueue.empty() || nodes.empty())
+            return;
+        ++stats.restyles;
+        mergeTokens();
+        const detail::SheetIndex* idx[4] = { &builtin.state().index, &StyleSheet::defaults().state().index,
+                                             &StyleSheet::global().state().index, &sheet.state().index };
+        const bool desc = idx[0]->statefulAncestor || idx[1]->statefulAncestor || idx[2]->statefulAncestor
+                       || idx[3]->statefulAncestor;
+        enum : uint8_t { kQueued = 1, kForce = 2, kInherit = 4 };
+        styleFlags.assign(nodes.size(), 0);
+        uint32_t first = static_cast<uint32_t>(nodes.size());
+        for (uint32_t q : styleQueue)
+            if (q < nodes.size())
+            {
+                styleFlags[q] = kQueued;
+                first = std::min(first, q);
+            }
+        styleQueue.clear();
+        geomScratch.clear();
+        sortScratch.clear();
+        svgScratch.clear();
+        bool layoutChanged = false;
+        uint32_t count = 0;
+        for (uint32_t i = first; i < nodes.size(); ++i)
+        {
+            Node& n = nodes[i];
+            const uint8_t pf = n.parent != kNone ? styleFlags[n.parent] : 0;
+            if ((styleFlags[i] & kQueued) == 0 && (pf & (kForce | kInherit)) == 0)
+            {
+                styleFlags[i] = 0;
+                continue;
+            }
+            const uint32_t st = statesOf(i);
+            const uint32_t changed = st ^ n.states;
+            n.states = st;
+            const Style old = n.computed;
+            if (styleNode(i, false))
+                layoutChanged = true;
+            ++count;
+            uint8_t f = 0;
+            if ((pf & kForce) != 0)
+                f |= kForce;
+            else if (desc && changed != 0)
+                for (const detail::SheetIndex* x : idx)
+                    if (x->statefulAncestor && x->forcesDescendants(match[i], changed))
+                    {
+                        f |= kForce;
+                        break;
+                    }
+            if (!inheritedEqual(old, n.computed))
+                f |= kInherit;
+            styleFlags[i] = f;
+            if (paintGeometryDiffers(old, n.computed))
+                geomScratch.push_back(i);
+            if (old.visual.zIndex != n.computed.visual.zIndex && n.parent != kNone)
+                sortScratch.push_back(n.parent);
+            if (n.el->kind == ElementKind::svg)
+                svgScratch.push_back(i);
+        }
+        stats.restyledNodes = count;
+        if (layoutChanged)
+            relayout();
+        else
+        {
+            for (uint32_t p : sortScratch)
+                sortChildren(p);
+            for (uint32_t g : geomScratch)
+            {
+                computeInk(g);
+                placeShifts(g, nodes[g].end);
+                growUp(g);
+            }
+            if (!svgScratch.empty())
+            {
+                for (uint32_t i : svgScratch)
+                    syncMediaNode(i);
+            }
         }
         paintDirty = true;
     }
@@ -538,30 +735,128 @@ namespace funkgui::ui
         layout.compute(static_cast<float>(w), static_cast<float>(h), opt.layoutGrid);
         if (overlayRoot != kNoNode)
             overlayLayout.compute(static_cast<float>(w), static_cast<float>(h), opt.layoutGrid);
-        place();
+        placeBoxes();
+        laidOut = true;
     }
 
-    void View::Impl::place()
+    void View::Impl::placeBoxes()
     {
         lines.clear();
+        for (OverlayRec& ov : overlays)
+            ov.offset = {};                          // placeShifts() places them
         for (uint32_t i = 0; i < nodes.size(); ++i)
         {
             Node& n = nodes[i];
             const LayoutBox& b = (n.layer == 0 ? layout : overlayLayout).box(n.lay);
             n.displayed = b.displayed;
-            Rect abs = b.absRect;
-            if (n.layer != 0)
-            {
-                OverlayRec& ov = overlays[n.layer - 1u];
-                if (n.parent == kNone)
-                    ov.offset = placeOverlay(ov, abs);
-                abs.x += ov.offset.x;
-                abs.y += ov.offset.y;
-            }
+            const Rect abs = b.absRect;
             n.border = abs;
             n.padding = { abs.x + b.paddingRect.x, abs.y + b.paddingRect.y, b.paddingRect.w, b.paddingRect.h };
             n.content = { abs.x + b.contentRect.x, abs.y + b.contentRect.y, b.contentRect.w, b.contentRect.h };
             n.scrollSize = b.scrollSize;
+            if (!finiteRect(n.border) || !finiteRect(n.padding) || !finiteRect(n.content))
+                n.displayed = false;                 // FIX-UI-B (#9): a box that is not finite is not shown
+            if (n.el->kind == ElementKind::text && n.displayed)
+                layoutText(n);
+            sortChildren(i);
+            computeInk(i);
+        }
+        placeShifts(0, static_cast<uint32_t>(nodes.size()));
+        syncMedia();
+        paintDirty = true;
+    }
+
+    // Paint order: n's children by (bucket, z-index), stable, into order[orderFirst ..). orderFirst is the number of
+    // children of the nodes before n (preorder), so it stays where it is when only one node's children are sorted.
+    void View::Impl::sortChildren(uint32_t i)
+    {
+        Node& n = nodes[i];
+        uint32_t k = 0;
+        const uint32_t cursor = n.orderFirst;
+        for (uint32_t c = n.firstChild; c != kNone; c = nodes[c].next)
+            order[cursor + k++] = c;
+        const auto rank = [this](uint32_t c)
+        {
+            const Style& st = nodes[c].computed;
+            const int32_t z = st.visual.zIndex;
+            const int bucket = z < 0 ? 0 : (z > 0 ? 3 : (st.layout.position == Position::absolute ? 2 : 1));
+            return (static_cast<int64_t>(bucket) << 33) + static_cast<int64_t>(z);
+        };
+        bool sorted = true;
+        for (uint32_t j = 1; j < k && sorted; ++j)
+            sorted = rank(order[cursor + j - 1]) <= rank(order[cursor + j]);
+        if (!sorted)
+            std::stable_sort(order.begin() + cursor, order.begin() + cursor + k,
+                             [&](uint32_t a, uint32_t b) { return rank(a) < rank(b); });
+    }
+
+    // What its own box paints beyond its border box, as edge extents (layout and style only, so a scroll does not
+    // compute it again): inkExt, then placeShifts() makes the screen ink.
+    void View::Impl::computeInk(uint32_t i)
+    {
+        Node& n = nodes[i];
+        n.inkExt = Ink{};
+        if (!n.displayed || !finiteRect(n.border))
+            return;
+        const Rect r{ 0.0f, 0.0f, n.border.w, n.border.h };
+        n.ink = Ink::of(r);
+        const VisualProps& v = n.computed.visual;
+        for (int k = 0; k < v.shadowCount && k < VisualProps::kMaxShadows; ++k)
+        {
+            const BoxShadow& sh = v.shadows[k];
+            const float g = std::fabs(sh.spread) + 1.5f * std::fabs(sh.blur) + 2.0f;
+            n.ink.add(Ink::of({ r.x + sh.x, r.y + sh.y, r.w, r.h }, g));
+        }
+        if (v.outlineWidth > 0.0f)
+            n.ink.add(Ink::of(r, std::fabs(v.outlineOffset) + v.outlineWidth + 1.0f));
+        if (n.el->kind == ElementKind::text)
+        {
+            float lw = 0.0f;
+            for (uint32_t k = 0; k < n.lineCount; ++k)
+                lw = std::max(lw, lines[n.lineFirst + k].w);
+            const float px = n.computed.textStyle().px;
+            float gx = std::max(0.0f, lw - n.content.w) + (std::isfinite(px) ? px : 0.0f);
+            float gy = std::max(0.0f, static_cast<float>(n.lineCount) * n.lineH - n.content.h)
+                     + (std::isfinite(px) ? px : 0.0f);
+            if (!std::isfinite(gx) || !std::isfinite(gy))
+                gx = gy = 0.0f;
+            n.ink.add(Ink::of({ r.x - gx, r.y - gy, r.w + 2.0f * gx, r.h + 2.0f * gy }));
+        }
+        else if (n.el->kind == ElementKind::canvas)
+            n.ink.add(Ink::of(r, kCanvasInk));
+        n.inkExt = n.ink;
+    }
+
+    // Shifts (ancestors' scroll offsets and translates), clamped scroll offsets, opacity, clips, retained bounds and
+    // ink of nodes [first, end), a preorder range whose nodes' parents are in it or placed already; then their sub
+    // bounds. An overlay root in the range is placed beside its anchor again (its subtree's boxes moved with it).
+    void View::Impl::placeShifts(uint32_t first, uint32_t end)
+    {
+        end = std::min(end, static_cast<uint32_t>(nodes.size()));
+        for (uint32_t i = first; i < end; ++i)
+        {
+            Node& n = nodes[i];
+            if (n.layer != 0 && n.parent == kNone)
+            {
+                OverlayRec& ov = overlays[n.layer - 1u];
+                const Rect laid{ n.border.x - ov.offset.x, n.border.y - ov.offset.y, n.border.w, n.border.h };
+                Point off = placeOverlay(ov, laid);
+                if (!std::isfinite(off.x) || !std::isfinite(off.y))
+                    off = {};
+                const float dx = off.x - ov.offset.x, dy = off.y - ov.offset.y;
+                ov.offset = off;
+                if (dx != 0.0f || dy != 0.0f)
+                    for (uint32_t k = i; k < n.end; ++k)
+                    {
+                        Node& d = nodes[k];
+                        d.border.x += dx;
+                        d.border.y += dy;
+                        d.padding.x += dx;
+                        d.padding.y += dy;
+                        d.content.x += dx;
+                        d.content.y += dy;
+                    }
+            }
             clampScroll(n);
             const float tx = n.computed.visual.translateX, ty = n.computed.visual.translateY;
             if (n.parent == kNone)
@@ -599,52 +894,101 @@ namespace funkgui::ui
                     }
                 }
             }
-            n.ret->bounds = screenBorder(i);
-            if (n.el->kind == ElementKind::text && n.displayed)
-                layoutText(n);
-            if (n.el->kind == ElementKind::svg && n.displayed && n.el->svg != nullptr && *n.el->svg)
+            // screen ink: the extents moved by the shift
+            n.ink = n.inkExt;
+            if (!n.ink.empty())
             {
-                media::SvgPicture& sp = *n.el->svg;
-                if (sp.document().usesCurrentColor())
-                    sp.setTint(&n.computed.text.color);
-                if (n.content.w > 0.0f && n.content.h > 0.0f)
-                    sp.idFor(n.content.w, n.content.h, dpi);
+                const float ox = n.border.x - n.shift.x, oy = n.border.y - n.shift.y;
+                n.ink = { n.ink.x0 + ox, n.ink.y0 + oy, n.ink.x1 + ox, n.ink.y1 + oy };
+                if (!(std::isfinite(n.ink.x0) && std::isfinite(n.ink.y0) && std::isfinite(n.ink.x1)
+                      && std::isfinite(n.ink.y1)))
+                    n.ink = Ink{};
             }
         }
-
-        // Paint order: per parent, its children by (bucket, z-index), stable.
-        order.resize(nodes.size());
-        uint32_t cursor = 0;
-        for (Node& n : nodes)
+        // sub bounds, children before parents
+        for (uint32_t i = end; i > first; --i)
         {
-            n.orderFirst = cursor;
-            uint32_t k = 0;
-            for (uint32_t c = n.firstChild; c != kNone; c = nodes[c].next)
-                order[cursor + k++] = c;
-            const auto rank = [this](uint32_t c)
-            {
-                const Style& s = nodes[c].computed;
-                const int32_t z = s.visual.zIndex;
-                const int bucket = z < 0 ? 0 : (z > 0 ? 3 : (s.layout.position == Position::absolute ? 2 : 1));
-                return (static_cast<int64_t>(bucket) << 33) + static_cast<int64_t>(z);
-            };
-            bool sorted = true;
-            for (uint32_t j = 1; j < k && sorted; ++j)
-                sorted = rank(order[cursor + j - 1]) <= rank(order[cursor + j]);
-            if (!sorted)
-                std::stable_sort(order.begin() + cursor, order.begin() + cursor + k,
-                                 [&](uint32_t a, uint32_t b) { return rank(a) < rank(b); });
-            cursor += k;
+            Node& n = nodes[i - 1];
+            n.sub = n.ink;
+            if (!n.displayed)
+                continue;
+            if (n.clipsChildren() && n.childCount > 0)
+                n.sub.add(Ink::of({ n.padding.x - n.shift.x, n.padding.y - n.shift.y, n.padding.w, n.padding.h }));
+            else
+                for (uint32_t c = n.firstChild; c != kNone; c = nodes[c].next)
+                    n.sub.add(nodes[c].sub);
         }
         paintDirty = true;
     }
 
+    void View::Impl::growUp(uint32_t i)
+    {
+        for (uint32_t a = nodes[i].parent; a != kNone; a = nodes[a].parent)
+        {
+            if (nodes[a].clipsChildren())
+                break;                               // its sub holds its padding box, which clips i's
+            nodes[a].sub.add(nodes[i].sub);
+        }
+    }
+
+    void View::Impl::afterScroll(uint32_t n)
+    {
+        placeShifts(n, nodes[n].end);
+        growUp(n);
+        if (mainCount < nodes.size() && n < mainCount)
+            placeShifts(mainCount, static_cast<uint32_t>(nodes.size()));   // overlays may be anchored inside
+        hoverStale = true;
+    }
+
+    // FIX-UI-B (#5, #6): the only place the View reads a picture: after a build, a layout or a restyle, and at a tick
+    // whose dpi changed, never in draw(). Each svg element asks its SvgPicture for its own variant (its box at the
+    // frame's dpi, its text colour when the document uses currentColor); every picture's variants of this placement
+    // are pinned against eviction.
+    void View::Impl::syncMedia()
+    {
+        mediaSeen.clear();
+        for (uint32_t i : mediaNodes)
+        {
+            media::SvgPicture* sp = nodes[i].el->svg;
+            if (sp != nullptr && std::find(mediaSeen.begin(), mediaSeen.end(), sp) == mediaSeen.end())
+            {
+                mediaSeen.push_back(sp);
+                sp->beginPlacement();
+            }
+        }
+        for (uint32_t i : mediaNodes)
+            syncMediaNode(i);
+    }
+
+    void View::Impl::syncMediaNode(uint32_t i)
+    {
+        Node& n = nodes[i];
+        if (n.el->anim != nullptr)
+        {
+            n.mediaId = *n.el->anim ? n.el->anim->id() : 0u;
+            return;
+        }
+        n.mediaId = 0;
+        media::SvgPicture* sp = n.el->svg;
+        if (sp == nullptr || !*sp || !n.displayed || !(n.content.w > 0.0f) || !(n.content.h > 0.0f))
+            return;
+        const Col* tint = sp->document().usesCurrentColor() ? &n.computed.text.color : nullptr;
+        n.mediaId = sp->idFor(n.content.w, n.content.h, dpi, tint);
+        const Rect f = sp->fit(n.content);
+        n.mediaFit = { f.x - n.content.x, f.y - n.content.y, f.w, f.h };
+    }
+
     // ---- the cycle ----------------------------------------------------------------------------------------------
 
+    // Not re-entrant (FIX-UI-B #1): every handler that runs from here (onScroll, a command's focus and blur, the focus
+    // trap's, onLayout, mouse enter/leave of a hover hit-tested again, a measure callback, a rule's function) runs
+    // while `refreshing` holds, so a flush() or resize() it makes cannot rebuild under it; what it asks for is done by
+    // the next round.
     void View::Impl::refresh()
     {
-        if (dispatchDepth > 0 || inBuild || !attached)
+        if (dispatchDepth > 0 || inBuild || !attached || refreshing)
             return;
+        const FlagScope busy(refreshing);
         // A rebuild may run commands (a focus) whose handlers ask for another: a few rounds at most.
         for (int round = 0; round < 4; ++round)
         {
@@ -654,6 +998,7 @@ namespace funkgui::ui
                 handlerRan = false;
                 dirtyBuild = true;
             }
+            bool did = true;
             if (dirtyBuild)
                 rebuild();
             else if (dirtyStyle)
@@ -661,80 +1006,113 @@ namespace funkgui::ui
                 dirtyStyle = false;
                 restyle(false);
             }
-            else if (!commands.empty())
-                runCommands();
+            else if (!styleQueue.empty())
+                restyleSome();
             else
+                did = false;
+            if (laidOut)
+            {
+                laidOut = false;
+                self.onLayout();
+            }
+            // FIX-UI-B (#12): the content moved under the pointer (a build, a layout, a scroll): hover what is there now
+            if (hoverStale)
+            {
+                hoverStale = false;
+                if (pointerInside && !nodes.empty())
+                {
+                    setHover(hitTest(pointer.x, pointer.y, false, nullptr, nullptr), nullptr);
+                    did = true;
+                }
+            }
+            if (!did && !handlerRan && !dirtyBuild && !dirtyStyle && styleQueue.empty())
                 break;
         }
     }
 
+    // FIX-UI-B (#3): a command whose element is not in the tree waits for the next build, and is dropped (counted in
+    // ViewStats::droppedCommands) when a build completed after the one it was given under and still has no such
+    // element. A command given inside build() is for that build's tree.
     void View::Impl::runCommands()
     {
-        if (commands.empty() || inBuild)
-            return;
-        std::vector<Command> todo;
-        todo.swap(commands);
-        for (Command& c : todo)
+        if (commands.empty() || inBuild || runningCommands)
+            return;                                  // (a command a handler gives here is run by the loop below)
+        const FlagScope running(runningCommands);
+        std::vector<Command>& todo = commandScratch;
+        std::vector<Command>& keep = commandKeep;
+        keep.clear();
+        for (int round = 0; round < 8 && !commands.empty(); ++round)
         {
-            if (c.kind == CommandKind::blur)
+            todo.clear();
+            todo.swap(commands);
+            for (size_t ci = 0; ci < todo.size(); ++ci)
             {
-                setFocus(kNone, false);
-                continue;
-            }
-            const uint32_t n = byId.find(c.idHash);
-            if (n == kNone)
-            {
-                if ((dirtyBuild || handlerRan) && c.tries == 0)
+                const Command c = todo[ci];
+                if (c.kind == CommandKind::blur)
                 {
-                    ++c.tries;
-                    commands.push_back(c);           // after the rebuild that is coming
+                    setFocus(kNone, false);
+                    continue;
                 }
-                continue;
-            }
-            switch (c.kind)
-            {
-                case CommandKind::focus:
-                    setFocus(n, keyboardLast);
-                    break;
-                case CommandKind::scrollTo:
+                const uint32_t n = byId.find(c.idHash);
+                if (n == kNone)
                 {
-                    Node& d = nodes[n];
-                    d.ret->scrollX = c.x;
-                    d.ret->scrollY = c.y;
-                    place();
-                    break;
+                    if (generation <= c.gen)
+                        keep.push_back(c);               // after the build that is coming
+                    else
+                        ++stats.droppedCommands;
+                    continue;
                 }
-                case CommandKind::scrollIntoView:
+                switch (c.kind)
                 {
-                    Rect r = nodes[n].border;        // layout space, unscrolled
-                    for (uint32_t a = nodes[n].parent; a != kNone; a = nodes[a].parent)
+                    case CommandKind::focus:
+                        setFocus(n, keyboardLast);
+                        break;
+                    case CommandKind::scrollTo:
                     {
-                        Node& s = nodes[a];
-                        if (!s.clips())
-                            continue;
-                        const Rect& p = s.padding;
-                        float sx = s.ret->scrollX, sy = s.ret->scrollY;
-                        if (r.w > p.w || r.x < p.x + sx)
-                            sx = r.x - p.x;
-                        else if (r.right() > p.x + sx + p.w)
-                            sx = r.right() - p.x - p.w;
-                        if (r.h > p.h || r.y < p.y + sy)
-                            sy = r.y - p.y;
-                        else if (r.bottom() > p.y + sy + p.h)
-                            sy = r.bottom() - p.y - p.h;
-                        s.ret->scrollX = sx;
-                        s.ret->scrollY = sy;
-                        clampScroll(s);
-                        r.x -= s.ret->scrollX;
-                        r.y -= s.ret->scrollY;
+                        Node& d = nodes[n];
+                        d.ret->scrollX = c.x;
+                        d.ret->scrollY = c.y;
+                        afterScroll(n);
+                        break;
                     }
-                    place();
-                    break;
+                    case CommandKind::scrollIntoView:
+                    {
+                        Rect r = nodes[n].border;        // layout space, unscrolled
+                        uint32_t top = kNone;
+                        for (uint32_t a = nodes[n].parent; a != kNone; a = nodes[a].parent)
+                        {
+                            Node& s = nodes[a];
+                            if (!s.clips())
+                                continue;
+                            const Rect& p = s.padding;
+                            float sx = s.ret->scrollX, sy = s.ret->scrollY;
+                            if (r.w > p.w || r.x < p.x + sx)
+                                sx = r.x - p.x;
+                            else if (r.right() > p.x + sx + p.w)
+                                sx = r.right() - p.x - p.w;
+                            if (r.h > p.h || r.y < p.y + sy)
+                                sy = r.y - p.y;
+                            else if (r.bottom() > p.y + sy + p.h)
+                                sy = r.bottom() - p.y - p.h;
+                            s.ret->scrollX = sx;
+                            s.ret->scrollY = sy;
+                            clampScroll(s);
+                            r.x -= s.ret->scrollX;
+                            r.y -= s.ret->scrollY;
+                            top = a;
+                        }
+                        if (top != kNone)
+                            afterScroll(top);
+                        break;
+                    }
+                    case CommandKind::blur:
+                        break;
                 }
-                case CommandKind::blur:
-                    break;
             }
         }
+        todo.clear();
+        commands.insert(commands.begin(), keep.begin(), keep.end());
+        keep.clear();
     }
 
     // ---- accessibility ------------------------------------------------------------------------------------------
@@ -843,6 +1221,7 @@ namespace funkgui::ui
         return { impl_->nodes[n].ret->scrollX, impl_->nodes[n].ret->scrollY };
     }
 
+    // Inside build() the tree in force is the last one (the one being built is not laid out yet): its rectangle.
     Rect View::bounds(std::string_view id) const
     {
         const uint32_t n = impl_->nodeById(id);
@@ -863,29 +1242,47 @@ namespace funkgui::ui
 
     namespace
     {
+        // FIX-UI-B (#1, #3): a later focus or blur replaces one still waiting; the commands run at once under the
+        // dispatch guard (their handlers may ask for a rebuild: it happens when the guard ends, never under them).
         void pushCommand(View::Impl& im, Command c)
         {
+            c.gen = im.inBuild ? im.generation - 1u : im.generation;
+            const bool focusKind = c.kind == CommandKind::focus || c.kind == CommandKind::blur;
+            for (size_t k = im.commands.size(); k > 0; --k)
+            {
+                const Command& o = im.commands[k - 1];
+                const bool same = focusKind ? (o.kind == CommandKind::focus || o.kind == CommandKind::blur)
+                                            : (o.kind == c.kind && o.idHash == c.idHash);
+                if (same)
+                    im.commands.erase(im.commands.begin() + static_cast<std::ptrdiff_t>(k - 1));
+            }
             im.commands.push_back(c);
             if (!im.inBuild && im.attached)
+            {
+                im.beginDispatch();
                 im.runCommands();
+                im.endDispatch();
+            }
         }
     }
 
     void View::focus(std::string_view id)
     {
-        pushCommand(*impl_, Command{ CommandKind::focus, detail::nameHash(id), 0.0f, 0.0f, 0 });
+        pushCommand(*impl_, Command{ CommandKind::focus, detail::nameHash(id), 0.0f, 0.0f, 0u });
     }
 
-    void View::blur() { pushCommand(*impl_, Command{ CommandKind::blur, 0, 0.0f, 0.0f, 0 }); }
+    void View::blur() { pushCommand(*impl_, Command{ CommandKind::blur, 0, 0.0f, 0.0f, 0u }); }
 
     void View::scrollTo(std::string_view id, float x, float y)
     {
-        pushCommand(*impl_, Command{ CommandKind::scrollTo, detail::nameHash(id), x, y, 0 });
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return;                                  // FIX-UI-B (#8): refused
+        pushCommand(*impl_, Command{ CommandKind::scrollTo, detail::nameHash(id), x, y, 0u });
     }
 
     void View::scrollIntoView(std::string_view id)
     {
-        pushCommand(*impl_, Command{ CommandKind::scrollIntoView, detail::nameHash(id), 0.0f, 0.0f, 0 });
+        pushCommand(*impl_, Command{ CommandKind::scrollIntoView, detail::nameHash(id), 0.0f, 0.0f, 0u });
     }
 
     void* View::findState(std::string_view id, const void* type) const
@@ -893,15 +1290,18 @@ namespace funkgui::ui
         const auto it = impl_->userStates.find(detail::nameHash(id));
         if (it == impl_->userStates.end())
             return nullptr;
-        for (const UserState& u : it->second)
+        for (UserState& u : it->second)
             if (u.type == type)
+            {
+                u.used = impl_->generation;
                 return u.p;
+            }
         return nullptr;
     }
 
     void View::addState(std::string_view id, const void* type, void* p, void (*destroy)(void*))
     {
-        impl_->userStates[detail::nameHash(id)].push_back(UserState{ type, p, destroy });
+        impl_->userStates[detail::nameHash(id)].push_back(UserState{ type, p, destroy, impl_->generation });
     }
 
     HostServices* View::host() const noexcept { return impl_->host; }
@@ -926,9 +1326,12 @@ namespace funkgui::ui
         im.attached = true;
         im.themeIndex = host.themeIndex();
         im.theme_ = Theme::byIndex(im.themeIndex);
-        im.sheetRev[0] = StyleSheet::defaults().revision();
-        im.sheetRev[1] = StyleSheet::global().revision();
-        im.sheetRev[2] = im.sheet.revision();
+        im.sheetRev[0] = StyleSheet::defaults().state().rulesRevision;
+        im.sheetRev[1] = StyleSheet::global().state().rulesRevision;
+        im.sheetRev[2] = im.sheet.state().rulesRevision;
+        im.tokenRev[0] = StyleSheet::defaults().state().tokenRevision();
+        im.tokenRev[1] = StyleSheet::global().state().tokenRevision();
+        im.tokenRev[2] = im.sheet.state().tokenRevision();
         onAttach();
         im.dirtyBuild = true;
         im.refresh();
@@ -951,22 +1354,26 @@ namespace funkgui::ui
                 im.dirtyBuild = true;
             }
         }
-        const uint64_t r0 = StyleSheet::defaults().revision(), r1 = StyleSheet::global().revision(),
-                       r2 = im.sheet.revision();
-        if (r0 != im.sheetRev[0] || r1 != im.sheetRev[1] || r2 != im.sheetRev[2])
+        // FIX-UI-B (#13c): a rule edit restyles; a token change rebuilds (build() may read cx.tokens())
+        detail::SheetState* states[3] = { &StyleSheet::defaults().state(), &StyleSheet::global().state(),
+                                          &im.sheet.state() };
+        for (int k = 0; k < 3; ++k)
         {
-            im.sheetRev[0] = r0;
-            im.sheetRev[1] = r1;
-            im.sheetRev[2] = r2;
-            im.dirtyBuild = true;
+            detail::SheetState& st = *states[k];
+            if (st.rulesRevision != im.sheetRev[k])
+            {
+                im.sheetRev[k] = st.rulesRevision;
+                im.dirtyStyle = true;
+            }
+            if (st.tokenRevision() != im.tokenRev[k])
+            {
+                im.tokenRev[k] = st.tokenRevision();
+                im.dirtyBuild = true;
+            }
         }
-        if (im.drawnDpi > 0.0f && im.drawnDpi != im.dpi)
-        {
+        const bool dpiChanged = im.drawnDpi > 0.0f && im.drawnDpi != im.dpi;
+        if (dpiChanged)
             im.dpi = im.drawnDpi;                    // svg() rasters for the frame's dpi
-            if (im.hasSvg)
-                im.place();
-        }
-        im.tickMedia(dt);
         im.advance(dt);
         im.inTick = true;
         ++im.dispatchDepth;                          // update() may call invalidate(): one rebuild after it
@@ -974,6 +1381,17 @@ namespace funkgui::ui
         --im.dispatchDepth;
         im.inTick = false;
         im.refresh();
+        // FIX-UI-B (#5): the media after the rebuild, so no picture the application dropped (then invalidated) is
+        // touched
+        if (!im.refreshing && !im.inBuild && im.dispatchDepth == 0 && !im.dirtyBuild)
+        {
+            if (dpiChanged && im.hasSvg)
+            {
+                im.syncMedia();
+                im.paintDirty = true;
+            }
+            im.tickMedia(dt);
+        }
     }
 
     bool View::wantsFullRate() const
@@ -984,8 +1402,21 @@ namespace funkgui::ui
     bool View::needsDraw() const { return impl_->paintDirty || impl_->frameRequested; }
 
     bool View::resizable() const { return impl_->opt.resizable; }
-    int View::minWidth() const { return impl_->opt.resizable ? std::max(1, impl_->opt.minWidth) : impl_->w; }
-    int View::minHeight() const { return impl_->opt.resizable ? std::max(1, impl_->opt.minHeight) : impl_->h; }
+    // FIX-UI-B: 0 asks for the default minimum, the smaller of the opening size and kDefaultMinSize.
+    int View::minWidth() const
+    {
+        const ViewOptions& o = impl_->opt;
+        if (!o.resizable)
+            return impl_->w;
+        return o.minWidth > 0 ? o.minWidth : std::max(1, std::min(o.width, ViewOptions::kDefaultMinSize));
+    }
+    int View::minHeight() const
+    {
+        const ViewOptions& o = impl_->opt;
+        if (!o.resizable)
+            return impl_->h;
+        return o.minHeight > 0 ? o.minHeight : std::max(1, std::min(o.height, ViewOptions::kDefaultMinSize));
+    }
 
     void View::resize(int w, int h)
     {

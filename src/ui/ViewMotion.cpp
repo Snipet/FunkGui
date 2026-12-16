@@ -134,16 +134,31 @@ namespace funkgui::ui
 
         if (transitioning)
         {
-            for (Node& n : nodes)
+            // FIX-UI-B (#14): the nodes that transition are restyled, nothing else; the restyle sets transitioning
+            // again while one still runs
+            transitioning = false;
+            bool sleeping = false, moving = false;
+            for (uint32_t i = 0; i < nodes.size(); ++i)
+            {
+                Node& n = nodes[i];
                 if (n.ret != nullptr && n.ret->trans && n.ret->trans->running)
                 {
                     TransitionRec& T = *n.ret->trans;
                     T.elapsed += step;
                     if (T.elapsed >= static_cast<double>(T.delay) + static_cast<double>(T.seconds))
                         T.running = false;              // the restyle below shows the end value exactly
+                    else if (T.elapsed <= static_cast<double>(T.delay))
+                    {
+                        sleeping = true;                // REVIEW-C #14: a delay sleeps (no restyle, no repaint)
+                        continue;
+                    }
+                    styleQueue.push_back(i);
+                    moving = true;
                 }
-            dirtyStyle = true;
-            paintDirty = true;
+            }
+            transitioning = sleeping;                // the restyle sets it again for those that move on
+            if (moving)
+                paintDirty = true;
         }
 
         if (tweening)
@@ -230,8 +245,9 @@ namespace funkgui::ui
 
     void View::Impl::checkScroll()
     {
-        for (uint32_t i : scrollWatch)
+        for (size_t sw = 0; sw < scrollWatch.size(); ++sw)   // by index (REVIEW-C #1); handlers cannot rebuild here
         {
+            const uint32_t i = scrollWatch[sw];
             if (i >= nodes.size())
                 continue;
             Node& n = nodes[i];
@@ -403,14 +419,16 @@ namespace funkgui::ui
         auto [it, made] = im.tweens.try_emplace(detail::nameHash(key));
         TweenRec& t = it->second;
         t.used = im.generation;
-        if (made || std::isnan(target))
+        if (!std::isfinite(target))
+            return t.value;                          // FIX-UI-B (REVIEW-C #9): a non-finite target is dropped
+        if (made)
         {
             t.value = t.to = target;
             return t.value;
         }
         if (t.spring || target != t.to)
         {
-            const float secs = seconds * ease::timeScale();
+            const float secs = std::isfinite(seconds) ? seconds * ease::timeScale() : 0.0f;
             t.spring = false;
             t.from = t.value;
             t.to = target;
@@ -432,9 +450,11 @@ namespace funkgui::ui
         auto [it, made] = im.tweens.try_emplace(detail::nameHash(key));
         TweenRec& t = it->second;
         t.used = im.generation;
-        t.k = stiffness > 0.0f ? stiffness : 170.0f;
-        t.c = damping >= 0.0f ? damping : 26.0f;
-        if (made || std::isnan(target))
+        t.k = stiffness > 0.0f && std::isfinite(stiffness) ? stiffness : 170.0f;
+        t.c = damping >= 0.0f && std::isfinite(damping) ? damping : 26.0f;
+        if (!std::isfinite(target))
+            return t.value;                          // FIX-UI-B (REVIEW-C #9): a non-finite target is dropped
+        if (made)
         {
             t.value = t.to = target;
             t.spring = true;

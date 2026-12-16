@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace funkgui::media
 {
@@ -131,6 +132,20 @@ namespace funkgui::media
         // When Lq changes the same id is set again (one upload), so the id is stable for the SvgPicture's life.
         uint32_t idFor(float logicalW, float logicalH, float dpi);
 
+        // Variants (v0.29.0, FIX-UI-B): one picture drawn at several sizes and tints at once (one SvgPicture in several
+        // ui::svg() elements). Each (raster size on the ladder above, tint colour and mode, or no tint) is a variant
+        // with a registry id of its own, rasterised once and kept: this call answers that variant's id (0 as idFor()
+        // above), rasterising only when the variant is new. setTint() and id() are not involved (the single-raster API
+        // above keeps its own id, unchanged). At most kMaxVariants are kept: a new one removes the least recently used
+        // variant from the registry, except a variant used since the last beginPlacement(), which is pinned (the cache
+        // then grows past the bound; a new variant asked for after the next beginPlacement() trims it back). A caller that rasterises for
+        // a frame calls beginPlacement() once before asking for that frame's variants, so no id it will draw is
+        // removed under it. rasterCount() counts these rasterisations too.
+        static constexpr int kMaxVariants = 8;
+        uint32_t idFor(float logicalW, float logicalH, float dpi, const Col* tint, Tint mode = Tint::currentColor);
+        void     beginPlacement() noexcept { ++pass_; }
+        int      variantCount() const noexcept { return static_cast<int>(variants_.size()); }
+
         uint32_t id() const noexcept { return id_; } // the last id idFor() registered; 0 before
         int  pixelWidth() const noexcept { return pw_; }     // the current raster's size; 0 before
         int  pixelHeight() const noexcept { return ph_; }
@@ -149,5 +164,17 @@ namespace funkgui::media
         bool hasTint_ = false;
         Col  tint_{};
         Tint mode_ = Tint::currentColor;
+
+        struct Variant
+        {
+            uint32_t id = 0;
+            int      pw = 0, ph = 0;
+            bool     hasTint = false;
+            Col      tint{};
+            Tint     mode = Tint::currentColor;
+            uint64_t used = 0, pass = 0;             // the clock at its last use; the pass it was last used in
+        };
+        std::vector<Variant> variants_;
+        uint64_t clock_ = 0, pass_ = 1;
     };
 }

@@ -41,10 +41,10 @@ namespace funkgui::ui
             return s;
         }
 
-        float clampf(float v, float lo, float hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
+        float clampf(float v, float lo, float hi) noexcept { return clampSafe(v, lo, hi); }   // NaN-safe (REVIEW-C #9)
 
         // A chain on a temporary (div().cls(…)) yields Element&: take() moves it on instead of copying the subtree.
-        Element take(Element& e) { return std::move(e); }
+        template <class E> Element take(E&& e) { return std::move(e); }   // binds a chain on a temporary before and after the rvalue-qualified setters
     }
 
     // ---- text and buttons ---------------------------------------------------------------------------------------
@@ -172,6 +172,8 @@ namespace funkgui::ui
         const float keyStep = range.step > 0.0f ? range.step : span / 100.0f;
         auto set = [lo, hi, v, range, cb = std::move(onChange)](float x)
         {
+            if (!std::isfinite(x))
+                return;                              // FIX-UI-B (REVIEW-C #9): never onChange(NaN)
             float to = clampf(x, lo, hi);
             if (range.step > 0.0f)
                 to = clampf(lo + std::round((to - lo) / range.step) * range.step, lo, hi);

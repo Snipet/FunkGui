@@ -302,6 +302,66 @@ int main(int argc, char** argv)
         P.eq("svgpic.empty", M::SvgPicture{}.idFor(10.0f, 10.0f, 1.0f) == 0, 1);
     }
 
+    // ---- svgvar: SvgPicture's variants (FIX-UI-B) -----------------------------------------------------------------------
+    {
+        M::SvgPicture s = M::SvgPicture::parse("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+                                               "<rect width='16' height='16' fill='currentColor'/></svg>");
+        const Col red{ 255, 0, 0, 255 }, blue{ 0, 0, 255, 255 };
+        const uint32_t r16 = s.idFor(16.0f, 16.0f, 1.0f, &red);
+        const uint32_t b16 = s.idFor(16.0f, 16.0f, 1.0f, &blue);
+        const uint32_t r32 = s.idFor(32.0f, 32.0f, 1.0f, &red);
+        const uint32_t plain = s.idFor(16.0f, 16.0f, 1.0f, nullptr);
+        P.eq("svgvar.distinct_ids", r16 != 0 && b16 != 0 && r32 != 0 && plain != 0 && r16 != b16 && r16 != r32
+                                        && r16 != plain && b16 != r32, 1);
+        P.eq("svgvar.rasters", s.rasterCount(), 4);
+        P.eq("svgvar.cached", s.idFor(16.0f, 16.0f, 1.0f, &red) == r16 && s.idFor(16.0f, 16.0f, 1.0f, &blue) == b16
+                                  && s.rasterCount() == 4, 1);
+        const auto texel = [](uint32_t id, int ch)
+        {
+            const auto p = images::picture(id);
+            return p ? static_cast<int>(p->level(0)[static_cast<size_t>(ch)]) : -1;
+        };
+        P.eq("svgvar.tints", texel(r16, 0) == 255 && texel(r16, 2) == 0 && texel(b16, 2) == 255 && texel(b16, 0) == 0, 1);
+        P.eq("svgvar.sizes", images::width(r16) * 100 + images::width(r32), 16 * 100 + 32);
+        P.eq("svgvar.old_api_apart", s.id() == 0 && s.pixelWidth() == 0, 1);
+        const uint32_t old = s.idFor(16.0f, 16.0f, 1.0f);
+        P.eq("svgvar.old_api_own_id", old != 0 && old != r16 && old != plain && s.id() == old && s.rasterCount() == 5, 1);
+        // LRU: eight variants kept; a ninth after a new placement removes the least recently used
+        s.beginPlacement();
+        std::vector<uint32_t> ids;
+        for (int k = 0; k < 8; ++k)
+        {
+            const Col c{ static_cast<uint8_t>(10 * k), 0, 0, 255 };
+            ids.push_back(s.idFor(16.0f, 16.0f, 1.0f, &c));
+        }
+        // the four earlier variants (of the pass before) made room, least recently used first
+        P.eq("svgvar.bound_evicts_earlier", s.variantCount() == 8 && !images::has(r32) && !images::has(plain)
+                                                && !images::has(r16) && !images::has(b16) && images::has(ids[0]), 1);
+        s.beginPlacement();
+        const Col extra{ 1, 2, 3, 255 };
+        const uint32_t e = s.idFor(16.0f, 16.0f, 1.0f, &extra);
+        P.eq("svgvar.lru_bound", s.variantCount(), M::SvgPicture::kMaxVariants);
+        P.eq("svgvar.lru_kept_recent", images::has(ids.back()) && images::has(e), 1);
+        P.eq("svgvar.lru_removed_oldest", !images::has(ids[0]) && images::has(ids[1]), 1);
+        // pinned: a placement asking for more than eight variants keeps every one it asked for
+        s.beginPlacement();
+        std::vector<uint32_t> pass;
+        for (int k = 0; k < 10; ++k)
+        {
+            const Col c{ 0, static_cast<uint8_t>(20 * k), 0, 255 };
+            pass.push_back(s.idFor(16.0f, 16.0f, 1.0f, &c));
+        }
+        int alive = 0;
+        for (uint32_t id : pass)
+            alive += images::has(id) ? 1 : 0;
+        P.eq("svgvar.pinned_not_evicted", alive, 10);
+        const uint32_t oldId = s.id();
+        M::SvgPicture moved = std::move(s);
+        P.eq("svgvar.move", moved.variantCount() >= 10 && s.variantCount() == 0 && images::has(pass[0]), 1);
+        moved = M::SvgPicture{};
+        P.eq("svgvar.removed", !images::has(pass[0]) && !images::has(e) && !images::has(oldId), 1);
+    }
+
     // ---- frame: HeadlessHost + SoftRaster -----------------------------------------------------------------------------
     {
         auto& fonts = funkgui::FontService::get();
