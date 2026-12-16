@@ -12,7 +12,8 @@
 // of points, a pointer drag, the wheel, keys (Tab, characters, Space, Return, Escape, F5) and a dropped file
 // (<name>.input.*: the frame drawn afterwards still has no missing glyph or image and is not blank). The images
 // example also takes a dropped picture and refuses a missing one (images.drop.*), and its assets are found in
-// examples/images/assets beside this source (its own path, __FILE__); the fonts example's faces likewise in fonts/.
+// examples/images/assets beside this source (its own path, __FILE__) (the animation example's GIF too); the fonts,
+// controls and animation examples' faces likewise in fonts/.
 // Each example's frame at rest, theme 0, dpi 1, is written to examples-<name>.png in the sandbox: the pictures in
 // examples/pictures/.
 
@@ -28,6 +29,8 @@
 #include "../../examples/styling/styling.cpp"
 #include "../../examples/flexbox/flexbox.cpp"
 #include "../../examples/stylesheet/stylesheet.cpp"
+#include "../../examples/controls/controls.cpp"
+#include "../../examples/animation/animation.cpp"
 
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/canvas/SoftRaster.h>
@@ -80,6 +83,14 @@ namespace
               [fonts] {
                   return std::make_unique<FontsPanel>(fonts / "Inter" / "Inter-Regular-Latin.ttf",
                                                       fonts / "upstream" / "JetBrainsMono-Regular.ttf");
+              },
+              true },
+            { "controls",
+              [fonts] { return std::make_unique<ControlsView>(fonts / "Inter" / "Inter-Regular-Latin.ttf"); }, false },
+            { "animation",
+              [images, fonts] {
+                  return std::make_unique<AnimationView>(images / "spinner.gif",
+                                                         fonts / "Inter" / "Inter-Regular-Latin.ttf");
               },
               true },
         };
