@@ -13,12 +13,31 @@
 //                          another size, none drawn for the previous size)
 //   step.dpi_fixed         the frame was drawn at the window's wanted scale (diagnostics().scale equals displayScale())
 // The window's resizeFrames and resizeSkipped counts are printed as a note.
+// Then a second and a third window open beside the first, and the second (a secondary window: a framebuffer of its
+// own, not bgfx's default swap chain) is resized through a shorter sweep, again with SDL's events only and no turn of
+// the loop. On Windows (Direct3D 11) a resized secondary window's framebuffer is made two bgfx frames after its old
+// one went (gpu/BgfxContext.h drawable()); on Linux the test switches that same deferred path on
+// (src/gpu/BgfxContextDetail.h); on macOS the framebuffer is made at once and the rows check that path. When the
+// window's size arrives and no frame drew it, the test sends EXPOSED events as a modal size loop's 60 Hz timer does,
+// at most kDeferredRebuildFrames + 1 a step:
+//   second.watch_drew      every step got a frame for its new size from the event watch
+//   second.frame_is_window the frame's size is the window's pixel size
+//   second.landmarks       the four boxes at the new size's corners, in the second window's colours
+//   second.timer_bounded   no step needed more timer EXPOSED events than the countdown's frames and one to draw
+//   second.owed_frames     (Windows and Linux) the event watch ran the frames bgfx owed (pendingFrames grew)
+//   others.untouched       the first and third windows kept their size and picture (capture()'s landmarks)
 // What it cannot show: the compositor between a resize and the frame's present (Core Animation's or DWM's own scaling
-// of the previous picture, which RESIZE_GRAVITY addresses on macOS) is not in a read-back. On Linux the window is on
-// X11 (Xvfb here) at a display scale of 1.5, on macOS and Windows the CI runners' desktops at their own scale. On
-// Linux without a display every row is skipped with a note. Spec rows only.
+// of the previous picture, which RESIZE_GRAVITY addresses on macOS) is not in a read-back: capture() renders the
+// recorded frame again offscreen and never reads the swap chain, so a stale or blank swap chain passes. Vsync is off,
+// so a present that lags the window (frames queued behind the display) is not seen either; nor is a real modal loop
+// (SDL_PumpEvents and pushed EXPOSED events stand in for it). On Linux the secondary window's deferred path runs on
+// Vulkan, so only Windows CI shows that Direct3D 11 accepts the new swap chain after the countdown. On Linux the
+// window is on X11 (Xvfb here) at a display scale of 1.5, on macOS and Windows the CI runners' desktops at their own
+// scale. On Linux without a display every row is skipped with a note. Spec rows only.
 
 #include "ui_testkit.h"
+
+#include "../../src/gpu/BgfxContextDetail.h"
 
 #include <funkgui/desktop/App.h>
 #include <funkgui/test/Harness.h>
@@ -42,10 +61,57 @@ namespace
     constexpr Col kGround{ 30, 30, 36, 255 };
     constexpr Col kTL{ 220, 40, 40, 255 }, kTR{ 40, 200, 60, 255 }, kBL{ 40, 90, 230, 255 }, kBR{ 230, 200, 40, 255 };
     constexpr int kInset = 8, kBoxW = 40, kBoxH = 20;
+    // The second and third windows' grounds (their boxes keep the first's colours).
+    constexpr Col kGround2{ 60, 20, 70, 255 }, kGround3{ 20, 70, 60, 255 };
 
     bool isCol(const uint8_t* p, Col c, int tol = 6)
     {
         return std::abs(p[0] - c.r) <= tol && std::abs(p[1] - c.g) <= tol && std::abs(p[2] - c.b) <= tol;
+    }
+
+    Element cornersOn(Col ground);
+
+    // Whether `window`'s last frame (capture()) is its pixel size and shows the four boxes at its corners on `ground`.
+    bool showsItsSize(funkgui::desktop::Window& window, Col ground, std::string& why)
+    {
+        int pw = 0, ph = 0;
+        SDL_GetWindowSizeInPixels(window.sdlWindow(), &pw, &ph);
+        std::vector<uint8_t> rgba;
+        int cw = 0, ch = 0;
+        if (!window.capture(rgba, cw, ch, why))
+            return false;
+        const auto d = window.diagnostics();
+        if (cw != pw || ch != ph || d.physW != pw || d.physH != ph)
+        {
+            why = "frame " + std::to_string(cw) + "x" + std::to_string(ch) + ", window " + std::to_string(pw) + "x"
+                + std::to_string(ph);
+            return false;
+        }
+        const double k = d.scale, W = d.logicalW * k, H = d.logicalH * k;
+        const auto px = [&](double x, double y) -> const uint8_t*
+        {
+            const int ix = static_cast<int>(std::floor(x)), iy = static_cast<int>(std::floor(y));
+            if (ix < 0 || iy < 0 || ix >= cw || iy >= ch)
+                return nullptr;
+            return &rgba[(static_cast<size_t>(iy) * static_cast<size_t>(cw) + static_cast<size_t>(ix)) * 4];
+        };
+        const struct { Col c; double cx, cy, sx, sy; } boxes[] = {
+            { kTL, kInset * k, kInset * k, -1, -1 },
+            { kTR, W - kInset * k, kInset * k, +1, -1 },
+            { kBL, kInset * k, H - kInset * k, -1, +1 },
+            { kBR, W - kInset * k, H - kInset * k, +1, +1 },
+        };
+        for (const auto& b : boxes)
+        {
+            const uint8_t* in = px(b.cx - b.sx * 1.5, b.cy - b.sy * 1.5);
+            const uint8_t* out = px(b.cx + b.sx * 1.5, b.cy + b.sy * 1.5);
+            if (in == nullptr || out == nullptr || !isCol(in, b.c) || !isCol(out, ground))
+            {
+                why = "a box is not at its corner";
+                return false;
+            }
+        }
+        return true;
     }
 
     Element corner(const char* id, Col c, bool right, bool bottom)
@@ -60,6 +126,15 @@ namespace
         else
             e.top(kInset);
         return e;
+    }
+
+    Element cornersOn(Col ground)
+    {
+        return div().sizeFull().relative().bg(ground)
+            .child(corner("tl", kTL, false, false))
+            .child(corner("tr", kTR, true, false))
+            .child(corner("bl", kBL, false, true))
+            .child(corner("br", kBR, true, true));
     }
 }
 
@@ -217,6 +292,120 @@ int main(int argc, char** argv)
     std::printf("NOTE     resizeFrames %u, resizeSkipped %u (before the sweep %u)\n", d.resizeFrames, d.resizeSkipped,
                 skippedBefore);
 
+    // ---- a secondary window resized with SDL's events only (the top of this file) ---------------------------------
+    FnView view2([](BuildContext&) { return cornersOn(kGround2); }, ViewOptions{ 300, 220, 200, 150, true, 1.0f });
+    FnView view3([](BuildContext&) { return cornersOn(kGround3); }, ViewOptions{ 260, 200, 200, 150, true, 1.0f });
+    funkgui::desktop::Window* second =
+        app.open(view2, { .title = "fg.desktop.resize 2", .themeIndex = 0, .hidden = true, .runHidden = true });
+    funkgui::desktop::Window* third =
+        app.open(view3, { .title = "fg.desktop.resize 3", .themeIndex = 0, .hidden = true, .runHidden = true });
+    P.eq("second.open", second != nullptr && third != nullptr, 1);
+    if (second == nullptr || third == nullptr)
+    {
+        window->close();
+        return P.finish();
+    }
+    for (int turn = 0; turn < 10 && app.pump(); ++turn)
+    {
+    }
+#if !defined(__APPLE__)
+    funkgui::detail::setDeferredRebuildForTests(true);   // Windows' path (on Windows it is the only one)
+    constexpr bool kDeferred = true;
+#else
+    constexpr bool kDeferred = false;
+#endif
+    const auto firstBefore = window->diagnostics(), thirdBefore = third->diagnostics();
+    const uint32_t owedBefore = second->diagnostics().pendingFrames;
+    SDL_Window* sdl2 = second->sdlWindow();
+    const double density2 = static_cast<double>(SDL_GetWindowPixelDensity(sdl2) > 0.05f ? SDL_GetWindowPixelDensity(sdl2)
+                                                                                        : 1.0f);
+    std::vector<std::pair<int, int>> sizes2;
+    for (int i = 1; i <= 4; ++i)
+        sizes2.emplace_back(300 + i, 220 + i);
+    for (int i = 1; i <= 4; ++i)
+        sizes2.emplace_back(304 + 31 * i, 224 + 19 * i);
+    for (int i = 1; i <= 4; ++i)
+        sizes2.emplace_back(428 - 37 * i, 300 - 23 * i);
+    int missing2 = 0, wrong2 = 0, tooManyTimers = 0, maxTimers = 0;
+    std::string firstBad2;
+    for (const auto& [lw, lh] : sizes2)
+    {
+        const uint32_t framesBefore = second->diagnostics().resizeFrames;
+        int pw0 = 0, ph0 = 0;
+        SDL_GetWindowSizeInPixels(sdl2, &pw0, &ph0);
+        const double s = second->displayScale();
+        SDL_SetWindowSize(sdl2, static_cast<int>(std::lround(lw * s / density2)),
+                          static_cast<int>(std::lround(lh * s / density2)));
+        int timers = 0;
+        for (int i = 0; i < 200; ++i)
+        {
+            SDL_PumpEvents();
+            if (second->diagnostics().resizeFrames != framesBefore)
+                break;
+            int pw = 0, ph = 0;
+            SDL_GetWindowSizeInPixels(sdl2, &pw, &ph);
+            if ((pw != pw0 || ph != ph0) && timers < 8)
+            {
+                // The size has arrived and no frame drew it: a modal loop's timer would send EXPOSED now.
+                SDL_Event e{};
+                e.type = SDL_EVENT_WINDOW_EXPOSED;
+                e.window.windowID = SDL_GetWindowID(sdl2);
+                SDL_PushEvent(&e);
+                ++timers;
+                continue;
+            }
+            SDL_Delay(2);
+        }
+        const std::string at = std::to_string(lw) + "x" + std::to_string(lh);
+        maxTimers = std::max(maxTimers, timers);
+        if (timers > funkgui::detail::kDeferredRebuildFrames + 1)
+            ++tooManyTimers;
+        if (second->diagnostics().resizeFrames == framesBefore)
+        {
+            ++missing2;
+            if (firstBad2.empty())
+                firstBad2 = at + ": no frame from the event watch (" + std::to_string(timers) + " timer events)";
+            continue;
+        }
+        std::string why;
+        if (!showsItsSize(*second, kGround2, why))
+        {
+            ++wrong2;
+            if (firstBad2.empty())
+                firstBad2 = at + ": " + why;
+        }
+    }
+    const auto secondAfter = second->diagnostics();
+    std::printf("NOTE     second window: %zu steps, deferred %d, owed frames %u, most timer events a step %d; first "
+                "problem: %s\n",
+                sizes2.size(), kDeferred ? 1 : 0, secondAfter.pendingFrames - owedBefore, maxTimers,
+                firstBad2.empty() ? "none" : firstBad2.c_str());
+    P.eq("second.watch_drew", missing2, 0);
+    P.eq("second.frame_is_window_and_landmarks", wrong2, 0);
+    P.eq("second.timer_bounded", tooManyTimers, 0);
+    if (kDeferred)
+        P.eq("second.owed_frames", secondAfter.pendingFrames > owedBefore, 1);
+    else
+        P.note("second_owed_frames", "\"macOS: a secondary framebuffer is made at once\"");
+    {
+        std::string why1, why3;
+        const bool firstOk = showsItsSize(*window, kGround, why1);
+        const bool thirdOk = showsItsSize(*third, kGround3, why3);
+        const auto a = window->diagnostics(), c = third->diagnostics();
+        if (!firstOk || !thirdOk)
+            std::printf("NOTE     others: first %s, third %s\n", why1.c_str(), why3.c_str());
+        P.eq("others.untouched", firstOk && thirdOk && a.physW == firstBefore.physW && a.physH == firstBefore.physH
+                                     && c.physW == thirdBefore.physW && c.physH == thirdBefore.physH,
+             1);
+    }
+#if !defined(__APPLE__)
+    funkgui::detail::setDeferredRebuildForTests(false);
+#endif
+    for (int turn = 0; turn < 4 && app.pump(); ++turn)
+    {
+    }
+    third->close();
+    second->close();
     window->close();
     return P.finish();
 }

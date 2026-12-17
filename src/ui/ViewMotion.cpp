@@ -110,9 +110,8 @@ namespace funkgui::ui
                 }
                 else if (T.running && !T.to.motion.active())
                 {
-                    // An element with no transition of its own that is appearing: what changed
-                    // switches at once, and the rest of the appear() goes on with its own clock. (One that had a
-                    // transition and loses it stops moving at once, as before and as CSS cancels a transition.)
+                    // An element with no transition of its own that is appearing: what changed switches at once,
+                    // and the rest of the appear() goes on with its own clock.
                     for (int word = 0; word < 2; ++word)
                         for (uint64_t bits = watch.bits[word]; bits != 0; bits &= bits - 1)
                         {
@@ -122,8 +121,13 @@ namespace funkgui::ui
                         }
                     T.running = !T.props.empty();
                 }
+                else
+                    T.running = false;               // it had a transition and lost it (or timeScale() is 0):
+                                                     // everything stops at once at the new style, as CSS cancels
                 T.to = s;                            // (equal in every watched property otherwise: kept)
             }
+            T.to.motion = s.motion;                  // the last style's own transition, even when nothing watched
+                                                     // changed: the next change asks whether the element still has one
             T.ownMask = ownMask;
             if (!T.running && !s.motion.active())
             {

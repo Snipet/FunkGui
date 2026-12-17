@@ -806,7 +806,8 @@ Panel that draws its own bounds, made for looking at a live resize. A live resiz
 from inside the system's resize loop and, on macOS, shows a frame of another size than the window unscaled from its
 top-left corner; `FUNKGUI_RESIZE_TRACE=1` (the product's `ENV_PREFIX`) prints every resize event and frame, the
 switches `RESIZE_EVERY_STEP=0`, `RESIZE_GRAVITY=resize` and `RESIZE_FIXED_SCALE=0` turn each remedy off for a
-diagnosis (`src/desktop/HostWindow.cpp`, "Live resize"), and every example takes `--resize-sweep <folder>` to resize
+diagnosis (`src/desktop/HostWindow.cpp`, "Live resize"; `RESIZE_COALESCE=1` draws only the latest of the size events
+queued behind a frame, for measuring with the trace), and every example takes `--resize-sweep <folder>` to resize
 its first window through a sweep of sizes and write each frame.
 
 ```sh

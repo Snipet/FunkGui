@@ -20,7 +20,13 @@
 // Returns the gravity's name as Core Animation spells it ("topLeft", "bottomLeft", "resize"), or "" when `layer` is
 // null or not a CAMetalLayer (nothing set). Main thread only (AppKit's rule for a view's layer).
 //
-// Off Apple's platforms the function is not defined, and src/desktop/ does not call it.
+// setMetalLayerBackground: the layer's backgroundColor, opaque, from red, green and blue in 0..1 (sRGB; values outside
+// are clamped): what Core Animation shows in the strip a top-left-anchored frame of a smaller size leaves uncovered,
+// which an opaque layer with no background leaves undefined (black, as a rule). The desktop host gives it the window's
+// clear colour (the theme's ground) when it anchors the layer and whenever the theme changes. Returns false when
+// `layer` is null or not a CAMetalLayer (nothing set). Main thread only.
+//
+// Off Apple's platforms the functions are not defined, and src/desktop/ does not call them.
 
 namespace funkgui::detail
 {
@@ -33,4 +39,5 @@ namespace funkgui::detail
     };
 
     const char* anchorMetalLayer(void* layer, MetalGravity gravity);
+    bool        setMetalLayerBackground(void* layer, float red, float green, float blue);
 }

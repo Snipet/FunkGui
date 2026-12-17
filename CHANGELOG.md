@@ -19,8 +19,9 @@ fingerprints or rasterises from finite input differs, and no shader file that ex
 `fg.ui.fixtext.review`, `fg.media.decode`, `fg.media.picture`,
 `fg.media.robust`, `fg.media.svg`, `fg.media.budget`, `fg.canvas.gradient`, `fg.canvas.gradient_guard`,
 `fg.canvas.guard`, `fg.canvas.shadow`, `fg.canvas.textrun`, `fg.text.fonts`, `fg.text.hostile`, `fg.text.ellipsis`,
-`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options`, `fg.consumer.fixes`, `fg.examples` and
-`fg.examples.resize`; with `FUNKGUI_WITH_DESKTOP` `fg.desktop.app`, `fg.desktop.consumer`, `fg.desktop.resize`,
+`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options`, `fg.consumer.fixes`, `fg.ui.motion.restyle`,
+`fg.examples` and `fg.examples.resize`; with `FUNKGUI_WITH_DESKTOP` `fg.desktop.app`, `fg.desktop.consumer`,
+`fg.desktop.resize`, `fg.desktop.resize.switches`,
 `fg.desktop.gradient`, `fg.desktop.gradient_batch`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
 `fg.ui.desktop` and `fg.examples.run.<name>`; with JUCE and bgfx `fg.ui.editorhost` and `fg.editorhost.keys`; under
 Emscripten the page `fg.web.view` (label `live`). `fg.desktop.menu`'s 40 golden rows are still candidates from v0.28.0
@@ -219,6 +220,16 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   only into `FunkGui::desktop` on Apple's platforms. `fg.desktop.resize` resizes a window through the event watch and
   checks every frame's size and corner landmarks; `fg.examples.resize` sweeps the Notes and flexbox layouts one px at
   a time (no lag, no flicker, no history).
+- **After an independent review of the live resize and the transitions**: on Windows a secondary window resized
+  inside the system's modal size loop showed nothing new until the drag ended (its framebuffer is made two bgfx frames
+  after the old one goes, and no frame ran while it could not submit): the event watch now runs the frames bgfx owes
+  and draws into the new framebuffer at once, and the loop does not sleep while they are owed (`fg.desktop.resize`
+  drives that path on Linux through a test switch, `Diagnostics::pendingFrames`); an element that had a transition
+  and loses it, or keeps it under a time scale of 0, stops at once again (`fg.ui.motion.restyle`); a Panel its limits
+  clamp takes the pointer at the scale it is drawn at; on macOS the Metal layer's background is the theme's ground
+  (the strip a smaller stale frame leaves uncovered); `RESIZE_TRACE` gives each frame's `bgfx::frame()` time and the
+  size events queued behind it, and `RESIZE_COALESCE=1` (off by default) draws only the latest of those
+  (`Diagnostics::resizeCoalesced`, `fg.desktop.resize.switches`).
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
 24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;

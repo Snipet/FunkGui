@@ -206,6 +206,12 @@ namespace funkgui::desktop
             // already drawn within the last 4 ms, or a frame that drew nothing).
             uint32_t resizeFrames = 0;
             uint32_t resizeSkipped = 0;
+            // v0.29.0: resizeCoalesced, size events RESIZE_COALESCE=1 left for a later frame (HostWindow.cpp, "Live
+            // resize"; 0 while it is off); pendingFrames, bgfx::frame() calls the event watch ran with nothing of its
+            // window in them because bgfx had work waiting (gpu/BgfxContext.h framePending(): on Windows a resized
+            // secondary window's framebuffer, made two frames after its old one went; a closed window's view).
+            uint32_t resizeCoalesced = 0;
+            uint32_t pendingFrames = 0;
         };
         Diagnostics diagnostics() const;
 
