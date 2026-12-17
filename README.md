@@ -1064,8 +1064,8 @@ void drawCard(funkgui::Canvas& c, const funkgui::Theme& th)
 
 **Draw calls.** `BgfxSink` draws a frame's primitives as instances of one shared quad (80 bytes each), in one draw
 call. Each shader rectangle and picture is a draw call of its own, in recording order, and the primitives recorded
-after it start a new run (one more draw call). Gradients draw one call each by default, the same calls as before gradient runs existed. A
-sink can opt in to batching: `setGradientBatching(GradientBatching::automatic)`, or `FUNKGUI_GRADIENT_BATCH=1` for every
+after it start a new run (one more draw call). Gradients draw one call each by default, the same calls as before
+gradient runs existed. A sink can opt in to batching: `setGradientBatching(GradientBatching::automatic)`, or `FUNKGUI_GRADIENT_BATCH=1` for every
 sink of a process. Gradients recorded one after another, with nothing between them, then draw as one instanced call per
 256 (runs of at least 4, or 8 on WebGL; 60 in a row: 1 call), and order is still kept. It is off by default because
 each batched pixel reads its numbers from a table texture: on the software renderers measured, that cost more than the
@@ -1587,23 +1587,37 @@ python3 -m http.server 8138 --bind 127.0.0.1 --directory build-web/tools/Gallery
 **v0.29.0** (2026-12-16). Everything was built and run on one Linux x86-64 cloud container (Ubuntu 24.04, Clang 18,
 Xvfb with openbox, Mesa's lavapipe as the Vulkan driver, Emscripten 7.0.5 for `web`, node 22). No machine of
 FunkGui's own had a GPU or a screen. **macOS and Windows are proved only by GitHub's runners in the `Desktop`
-workflow, and nothing of this release was run on a person's machine.**
+workflow.** One thing of this release was run on a person's machine: the repository's owner ran the Notes example on
+a Mac and reported that its picture shook while the window was resized by a drag. The fix that followed (a frame for
+every resize step, a stale Metal frame anchored instead of stretched, a steady scale: [Windows](#windows)) was
+reasoned from SDL's and bgfx's sources and **has not yet been seen on a Mac**.
 
 | Preset | Where | Commit | Result |
 | --- | --- | --- | --- |
-| `nojuce` | the container | `acd2f11` | 104/104 |
-| `desktop` | the container (hidden windows on Xvfb, lavapipe) | `4a6b2bb` | 126 tests, 0 blocking; 1 MISSING group: `fg.desktop.menu`'s candidates from v0.28.0 |
-| `web` (wasm32 under node) | the container | the tree merged as `acd2f11` | 104/104 |
-| browser pages (headless Chromium, SwiftShader) | the container | the tree merged as `3da30c0`; `fg.web.view` on the one merged as `2f467da` | `fg.web.page`, `fg.web.host`, `fg.web.services` pass; `fg.web.view`: the numbers below |
-| `agent-gui` (JUCE with bgfx) | the container | the tree merged as `508fcc2` | 118 of 119; the failure is `fg.presets.store` (below) |
-| `desktop` on `macos-15`, `windows-latest`, `ubuntu-24.04` | GitHub's `Desktop` workflow | `20804bb` (run 49815931457) | green, every example run, the examples' package kept |
+| `nojuce` | the container | `a46054b` | 109/109 |
+| `desktop` | the container (hidden windows on Xvfb, lavapipe) | `897c4c0` | 137 tests, 0 blocking; 1 MISSING group: `fg.desktop.menu`'s candidates from v0.28.0 |
+| `web` (wasm32 under node) | the container | `a46054b` | 109/109 |
+| browser pages (headless Chromium, SwiftShader) | the container | `a46054b` | `fg.web.page`, `fg.web.host` and `fg.web.view` pass; `fg.web.services` failed once and passed three times alone (below) |
+| `agent` (JUCE, no GPU) | the container | `897c4c0` | 119 of 120; the failure is `fg.presets.store` (below) |
+| `agent-gui` (JUCE with bgfx) | the container | `897c4c0` | 133 of 134; the same one |
+| `desktop` on `macos-15`, `windows-latest`, `ubuntu-24.04` | GitHub's `Desktop` workflow | `897c4c0` (run 50049422966) | green, every example run, the examples' package kept |
 
+- `897c4c0` differs from `a46054b` in the desktop host, one desktop test and the changelog only, which `nojuce` and
+  `web` do not compile.
 - `fg.presets.store` fails ten rows that expect a read-only folder to be refused, in every JUCE preset here, and fails
   the same way on the untouched v0.28.0 tree built in this container: the container runs as root.
+- `fg.web.services` (a page from v0.12.0) failed once, at its wait for the bundled face to become a `FontFace` of the
+  document, in a run that shared the machine's four cores with another build and test run; run alone it passed three
+  times of three. It is sensitive to load; nothing in this release touches what it checks.
 - A JUCE build compiles what it compiled: with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, every compile command of
   v0.28.0's `agent` (2,342) and `agent-gui` (3,244) is still there with the same source, object, flags and definitions
-  on `3c34b41` (the version string aside); the additions are the new test targets and, in each existing target, the
-  20 (22 with bgfx) new library sources.
+  on `897c4c0` (the version string aside); the additions are 43 new test targets (45 with bgfx) and, in each existing
+  target, the 22 (24 with bgfx) new library sources.
+- On the runners the workflow proves, beyond the build and the tests: the new Objective-C++ file compiles and the
+  resize tests pass on Metal; gradient runs, when turned on, pass `fg.desktop.gradient_batch` on Metal and Direct3D
+  11 (it requires the batched program wherever the device reports instancing and RGBA32F textures, and only notes a
+  device that does not); a second window resized with only the system's events pumped draws
+  each size on Direct3D 11. What a runner cannot show is a person's drag: the compositor between two presents.
 - Measured on the container (a busy machine): the flexbox engine matches Chromium's `getBoundingClientRect` on 388 of
   389 generated trees; gradients on lavapipe differ from `SoftRaster` in 0.0625 % of samples by 5 or more (conic hard
   edges through pixel centres); loaded-face text by 5 at most in a channel; a `ui::View` in a hidden window in 0.0000 %
@@ -1612,8 +1626,8 @@ workflow, and nothing of this release was run on a person's machine.**
   decoders' budgets, 220,000 structure-aware font mutations, and every `fg.ui.*` test ran clean under ASan and UBSan.
 - A `ui::View` as a JUCE plug-in's editor: the Standalone ran on Xvfb and was driven with xdotool
   ([Plug-ins](#plug-ins-juce)).
-- **Not run:** anything on a person's machine; a DAW; FCompressor, HardwareReverb and TestingPlayground against this
-  release. What waits for a person: [Windows](#windows) lists it (vsync with several windows, modal and always-on-top
+- **Not run:** anything on a person's machine but the one report above; a DAW; FCompressor, HardwareReverb and
+  TestingPlayground against this release. What waits for a person: [Windows](#windows) lists it (vsync with several windows, modal and always-on-top
   windows, an input method, drag and drop, icons and opacity, positions, closing the first window on Metal and
   Direct3D 11), real keyboards under `EditorHost` on macOS and Windows, and everything v0.28.0 left waiting below.
 

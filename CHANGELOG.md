@@ -233,16 +233,19 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   event counts as queued, 1 ms by default).
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
-24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;
-`desktop` 126 tests, 0 blocking, on `4a6b2bb` (the one MISSING group is `fg.desktop.menu`'s); `web` 104/104 as wasm32
-on FIX-UI-C's tree (merged as `acd2f11`); the browser pages in headless Chromium (SwiftShader); `agent-gui` 118 of 119
-on DESKTOP-2's tree. The one JUCE failure, `fg.presets.store` (ten rows that expect a read-only folder to be
-refused), fails the same way on the untouched v0.28.0 tree in this container: it runs as root. A JUCE build compiles
-what it compiled (every compile command of v0.28.0's `agent` and `agent-gui` unchanged on `3c34b41`; the additions are
-the new tests and the new library sources above). **macOS and Windows are proved only by GitHub's `Desktop` workflow**
-(run 49815931457 on `20804bb`: green on `macos-15`, `windows-latest` and `ubuntu-24.04`, every example run, the
-package kept). **Not run:** anything on a person's machine; a DAW; FCompressor, HardwareReverb and TestingPlayground
-against this release.
+24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 109/109 and `web`
+109/109 as wasm32 on `a46054b`; `desktop` 137 tests, 0 blocking, on `897c4c0` (the one MISSING group is
+`fg.desktop.menu`'s; that commit differs from `a46054b` in the desktop host and one desktop test only); the four
+browser pages in headless Chromium (SwiftShader), of which `fg.web.services` failed once on a busy machine and passed
+three times alone; `agent` 119 of 120 and `agent-gui` 133 of 134 on `897c4c0`. The one JUCE failure,
+`fg.presets.store` (ten rows that expect a read-only folder to be refused), fails the same way on the untouched
+v0.28.0 tree in this container: it runs as root. A JUCE build compiles what it compiled (every compile command of
+v0.28.0's `agent`, 2,342, and `agent-gui`, 3,244, unchanged on `897c4c0`; the additions are the new tests and the
+new library sources above). **macOS and Windows are proved only by GitHub's `Desktop` workflow** (run 50049422966 on
+`897c4c0`: green on `macos-15`, `windows-latest` and `ubuntu-24.04`, every example run, the package kept). **On a
+person's machine:** the owner ran the Notes example on a Mac and reported the picture shaking during a live resize;
+the fix above has not yet been seen on a Mac. **Not run:** anything else on a person's machine; a DAW; FCompressor,
+HardwareReverb and TestingPlayground against this release.
 
 Not in this release, each listed in the README: per-pixel window transparency, fullscreen and maximise for a
 fixed-size Panel, popup windows that leave their window, the system menu bar, accessibility on the desktop, native
