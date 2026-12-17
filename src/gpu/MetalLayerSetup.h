@@ -1,6 +1,6 @@
 #pragma once
 
-// The one Objective-C call of FunkGui::desktop (v0.29.0, MAC-RESIZE): src/desktop/ is plain C++ (CLAUDE.md), so the
+// The one Objective-C call of FunkGui::desktop (v0.29.0): src/desktop/ is plain C++ (CLAUDE.md), so the
 // CAMetalLayer SDL makes for a window (SDL_Metal_CreateView, SDL_Metal_GetLayer) is set up here, in
 // src/gpu/MetalLayerSetup.mm, which cmake/FunkGuiTargets.cmake compiles only into FunkGui::desktop on Apple's
 // platforms (never into a JUCE build's FunkGui::gpu). No Objective-C type in this header.

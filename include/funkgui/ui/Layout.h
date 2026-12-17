@@ -66,7 +66,7 @@
 // question reuses that answer, so the function must be consistent: measured exactly at a width it chose itself, the
 // content takes the same height. measureCalls() counts the calls of the last compute().
 //
-// Robustness (FIX-UI-A): no input makes the engine loop, recurse without bound or answer a non-finite number.
+// Robustness: no input makes the engine loop, recurse without bound or answer a non-finite number.
 // - Numbers are sanitised as add()/setStyle() copy them (the Style itself keeps what was set): a non-finite or negative
 //   flex-grow/flex-shrink is 0 and a finite one at most 1e7; a non-finite or non-positive aspect ratio is none, others
 //   are clamped to 1e-6..1e6; a length whose value is not finite takes the property's initial value (width, height,

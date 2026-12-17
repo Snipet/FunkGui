@@ -1,4 +1,4 @@
-// TEXTAREA: ui::textArea, a multi-line text field for prose (include/funkgui/ui/TextArea.h).
+// ui::textArea, a multi-line text field for prose (include/funkgui/ui/TextArea.h).
 //
 // One canvas() leaf: its measure function answers layout from the wrapped layout, its paint callback draws the visible
 // lines, the selection, the composition, the caret and the scrollbars, and its handlers edit the document. State per
@@ -88,7 +88,7 @@ namespace funkgui::ui
             bool     stop = true;                    // a caret stop
         };
 
-        // FIX-TEXT (REVIEW-E F8): a line at least this long keeps its stops between calls (a long line without
+        // A line at least this long keeps its stops between calls (a long line without
         // wrapping: one measure per edit, not one per caret move, frame and question), and is painted from its
         // visible part only. Shorter lines are measured each time, as before.
         constexpr size_t kLongLine = 256;            // bytes
@@ -167,7 +167,7 @@ namespace funkgui::ui
 
             // Bytes [from, oldTo) of the text were replaced and are now [from, newTo): re-wraps the paragraphs the
             // edit touched and moves the ones after it.
-            // FIX-TEXT (REVIEW-E F1): a range that does not describe this text and this layout drops the layout (the
+            // A range that does not describe this text and this layout drops the layout (the
             // next question lays it out whole) rather than reading outside the text.
             void edit(const std::string& text, size_t from, size_t oldTo, size_t newTo)
             {
@@ -697,7 +697,7 @@ namespace funkgui::ui
             }
 
             // A new document: no undo step, undo and redo cleared, the selection clamped, a press in progress ended.
-            // FIX-TEXT (REVIEW-E F10): the layout re-wraps only the paragraphs between the common prefix and suffix
+            // The layout re-wraps only the paragraphs between the common prefix and suffix
             // of the old text and the new one (an edit in the other window of the same document costs this one about
             // what the edit cost there).
             static void adopt(Doc& d, std::string_view value)
@@ -730,7 +730,7 @@ namespace funkgui::ui
                 endPress(d);
             }
 
-            // FIX-TEXT (REVIEW-E F1): the text changed under a press (an edit, an undo, a new value): the word or
+            // The text changed under a press (an edit, an undo, a new value): the word or
             // paragraph it selected no longer describes the text, so the press ends (a drag selects again after the
             // next press). A scrollbar drag goes on: it holds no offset.
             static void endPress(Doc& d)
@@ -741,7 +741,7 @@ namespace funkgui::ui
                 d.gA = d.gB = 0;
             }
 
-            // FIX-TEXT (F1): every stored offset back on a code-point boundary inside the text (a no-op when the
+            // Every stored offset back on a code-point boundary inside the text (a no-op when the
             // edits kept them there, as they do): run before an event's handler uses them.
             static void checkOffsets(Doc& d)
             {
@@ -1057,7 +1057,7 @@ namespace funkgui::ui
                     return false;
                 Doc& d = doc();
                 checkOffsets(d);
-                to = boundary(d.text, to);           // F1: a range inside the text, on code-point boundaries
+                to = boundary(d.text, to);           // a range inside the text, on code-point boundaries
                 from = boundary(d.text, std::min(from, to));
                 const size_t removedCps = cpCount(std::string_view(d.text).substr(from, to - from));
                 if (opt.maxLength > 0)
@@ -1095,7 +1095,7 @@ namespace funkgui::ui
                 if (opt.readOnly)
                     return false;
                 checkOffsets(d);
-                // F1: a step that does not describe the text (it never should) drops the history, not the bytes
+                // A step that does not describe the text (it never should) drops the history, not the bytes
                 const auto fits = [&d](const Step& s, const std::string& now)
                 {
                     return s.at <= d.text.size() && now.size() <= d.text.size() - s.at
@@ -1963,7 +1963,7 @@ namespace funkgui::ui
             e.focusable();
         else
             e.textInput();
-        e.a11yReadOnly(ctl.opt.readOnly);            // FIX-UI-D (REVIEW-E F7): announced as not editable
+        e.a11yReadOnly(ctl.opt.readOnly);            // announced as not editable
         e.label(!ctl.opt.label.empty() ? ctl.opt.label : ctl.opt.placeholder);
         e.a11yValueFn([cp] { return cp->doc().text; });   // read when accessibility asks, not copied per build
         e.measure([cp](float availW, MeasureMode mode) { return cp->measure(availW, mode); });

@@ -43,13 +43,13 @@
 // - Inherited (CSS's list): color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace,
 //   tabularNums, cursor, pointerEvents, visibility. textOverflow is not inherited (as CSS).
 // - boxShadow is up to kMaxShadows shadows (outer only), painted first to last.
-// - outline (UI-CORE addition): a ring outside the border box, outlineOffset px away from it (negative: inside), of
+// - outline: a ring outside the border box, outlineOffset px away from it (negative: inside), of
 //   outlineWidth px in outlineColor, following the corner radii (each grown by the offset); width 0 (the default) is
 //   none. It takes no space and is paint-only. ui::View draws its default keyboard-focus indication with it (a
 //   `:focus-visible` rule below every sheet), so outlineNone() in any rule or refinement removes that.
-// - translate (UI-COMPONENTS addition, CSS's `translate`): moves the element's box and its whole subtree by (x, y)
+// - translate (CSS's `translate`): moves the element's box and its whole subtree by (x, y)
 //   logical px when painted and hit-tested, after layout; it takes no space (paint-only), as CSS's transforms.
-// - transition (UI-COMPONENTS addition; the field `motion`, as the setter is transition()): the TransitionSpec of
+// - transition (the field `motion`, as the setter is transition()): the TransitionSpec of
 //   ui/Transition.h that paint changes of this element animate with; not inherited, paint-only. Style::transitions(P) lists what is interpolated.
 
 #include <funkgui/canvas/Gradient.h>
@@ -136,7 +136,7 @@ namespace funkgui::ui
         float         outlineWidth = 0.0f;                     // px; 0: no outline
         float         outlineOffset = 0.0f;                    // px outside the border box (negative: inside)
         Col           outlineColor{ 0, 0, 0, 0 };
-        float         translateX = 0.0f, translateY = 0.0f;   // px, paint-only (UI-COMPONENTS)
+        float         translateX = 0.0f, translateY = 0.0f;   // px, paint-only
     };
 
     struct TextProps
@@ -171,7 +171,7 @@ namespace funkgui::ui
         outlineWidth, outlineOffset, outlineColor,
         color, fontSize, fontWeight, fontId, letterSpacing, lineHeight, textAlign, whiteSpace, textOverflow,
         tabularNums,
-        translateX, translateY, transition,          // UI-COMPONENTS: paint-only, not inherited
+        translateX, translateY, transition,          // paint-only, not inherited
         count
     };
 
@@ -472,7 +472,7 @@ namespace funkgui::ui
         VisualProps visual{};
         TextProps   text{};
         PropSet     setMask{};
-        TransitionSpec motion{};                                // UI-COMPONENTS: the transition (Prop::transition)
+        TransitionSpec motion{};                                // the transition (Prop::transition)
 
         Style& styleRef() noexcept { return *this; }
         const Style& styleRef() const noexcept { return *this; }
@@ -534,7 +534,7 @@ namespace funkgui::ui
     // The result's set mask is the union of a's and b's.
     Style lerp(const Style& a, const Style& b, float t) noexcept;
 
-    // A transition's frame (UI-COMPONENTS): `to`, with each property in `props` that Style::transitions() names taken
+    // A transition's frame: `to`, with each property in `props` that Style::transitions() names taken
     // from lerp(from, to, t). Everything else (layout, discrete paint properties, the rest) is `to`'s at once.
     Style transitionLerp(const Style& from, const Style& to, float t, const PropSet& props) noexcept;
 }

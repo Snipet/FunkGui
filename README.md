@@ -1592,9 +1592,9 @@ workflow, and nothing of this release was run on a person's machine.**
 | --- | --- | --- | --- |
 | `nojuce` | the container | `acd2f11` | 104/104 |
 | `desktop` | the container (hidden windows on Xvfb, lavapipe) | `4a6b2bb` | 126 tests, 0 blocking; 1 MISSING group: `fg.desktop.menu`'s candidates from v0.28.0 |
-| `web` (wasm32 under node) | the container | FIX-UI-C's tree (merged as `acd2f11`) | 104/104 |
-| browser pages (headless Chromium, SwiftShader) | the container | POLISH's tree; `fg.web.view` on WEB-VIEW's | `fg.web.page`, `fg.web.host`, `fg.web.services` pass; `fg.web.view`: the numbers below |
-| `agent-gui` (JUCE with bgfx) | the container | DESKTOP-2's tree | 118 of 119; the failure is `fg.presets.store` (below) |
+| `web` (wasm32 under node) | the container | the tree merged as `acd2f11` | 104/104 |
+| browser pages (headless Chromium, SwiftShader) | the container | the tree merged as `3da30c0`; `fg.web.view` on the one merged as `2f467da` | `fg.web.page`, `fg.web.host`, `fg.web.services` pass; `fg.web.view`: the numbers below |
+| `agent-gui` (JUCE with bgfx) | the container | the tree merged as `508fcc2` | 118 of 119; the failure is `fg.presets.store` (below) |
 | `desktop` on `macos-15`, `windows-latest`, `ubuntu-24.04` | GitHub's `Desktop` workflow | `20804bb` (run 49815931457) | green, every example run, the examples' package kept |
 
 - `fg.presets.store` fails ten rows that expect a read-only folder to be refused, in every JUCE preset here, and fails

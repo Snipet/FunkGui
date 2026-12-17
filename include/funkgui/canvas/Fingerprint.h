@@ -4,7 +4,7 @@
 // every float quantised, so a probe can pin a frame's layout as golden rows. A live capture and a headless frame of the
 // same state give equal hashes (C G1).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G3 (src/canvas/Fingerprint.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.3.0 (src/canvas/Fingerprint.cpp).
 
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/canvas/Tags.h>

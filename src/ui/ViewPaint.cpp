@@ -65,7 +65,7 @@ namespace funkgui::ui
 
     namespace
     {
-        // FIX-UI-B (whiteSpace pre): t[start, start + len) with each tab replaced by the spaces that reach the next tab
+        // whiteSpace pre: t[start, start + len) with each tab replaced by the spaces that reach the next tab
         // stop (stops every kTabSpaces space advances from the line's start, CSS's tab-size 8), '\r' dropped. Measuring
         // and painting both use this, so they agree.
         constexpr int kTabSpaces = 8;
@@ -247,7 +247,7 @@ namespace funkgui::ui
         const Style& s = n.computed;
         const TextStyle ts = s.textStyle();
         if (!std::isfinite(ts.px) || !(ts.px > 0.0f) || !std::isfinite(n.lineH))
-            return;                                  // FIX-UI-B (#9)
+            return;
         const FontMetrics fm = fontMetrics(ts);
         const Col col = faded(s.text.color, n.opacity);
         if (col.a == 0)
@@ -313,7 +313,7 @@ namespace funkgui::ui
         }
     }
 
-    // FIX-UI-B (#9): every number handed to the Canvas is finite: a non-finite radius or border width counts as 0, a
+    // Every number handed to the Canvas is finite: a non-finite radius or border width counts as 0, a
     // shadow or outline with one is left out.
     void View::Impl::paintBox(Canvas& c, const Node& n, const Rect& r, bool withOutline)
     {
@@ -389,7 +389,7 @@ namespace funkgui::ui
 
     void View::Impl::paintImage(Canvas& c, const Node& n, const Rect& content)
     {
-        const uint32_t id = n.mediaId;               // FIX-UI-B (#5): read at placement, never from the picture here
+        const uint32_t id = n.mediaId;               // read at placement, never from the picture here
         const float iw = static_cast<float>(images::width(id)), ih = static_cast<float>(images::height(id));
         if (!(iw > 0.0f) || !(ih > 0.0f) || content.isEmpty())
             return;
@@ -438,7 +438,7 @@ namespace funkgui::ui
     {
         bool playing = false, moved = false;
         mediaSeen.clear();
-        for (uint32_t i : mediaNodes)                // FIX-UI-B (#14): the media nodes only, no allocation
+        for (uint32_t i : mediaNodes)                // the media nodes only, no allocation
         {
             const Node& n = nodes[i];
             media::AnimatedPicture* a = n.el->anim;
@@ -480,7 +480,7 @@ namespace funkgui::ui
 
     // ---- the tree ------------------------------------------------------------------------------------------------
 
-    // FIX-UI-B (#14): a subtree whose bounds (sub) miss the clip it is seen through, or the view, records nothing (the
+    // A subtree whose bounds (sub) miss the clip it is seen through, or the view, records nothing (the
     // Canvas would drop it all: the frame is the same).
     void View::Impl::paint(Canvas& c, const Theme& th, uint32_t i, int clipDepth)
     {
@@ -519,7 +519,7 @@ namespace funkgui::ui
                     paintSvg(c, n, content);
                     break;
                 case ElementKind::canvas:
-                    // FIX-UI-D (#1): not while a rebuild the application asked for from outside is pending (its model
+                    // Not while a rebuild the application asked for from outside is pending (its model
                     // may have dropped what the callback captures); draw() then leaves needsDraw() true
                     if (n.el->paint && !staleTree)
                     {
@@ -562,7 +562,7 @@ namespace funkgui::ui
             paintScrollbars(c, th, i);
     }
 
-    // FIX-UI-B: the focused element's outline is painted after its layer (the tree, or its overlay), outside the
+    // The focused element's outline is painted after its layer (the tree, or its overlay), outside the
     // clips of its ancestors but inside the nearest one grown by the outline's reach, so a ring at a clip's edge shows
     // whole and one scrolled far out of view does not.
     void View::Impl::paintFocusOutline(Canvas& c, uint16_t layer)
@@ -604,7 +604,7 @@ namespace funkgui::ui
         im.stats.culled = 0;
         if (im.nodes.empty())
             return;
-        ++im.dispatchDepth;                          // FIX-UI-B (#1): a canvas() callback cannot rebuild under draw()
+        ++im.dispatchDepth;                          // a canvas() callback cannot rebuild under draw()
         const uint32_t f = im.nodeByIdent(im.focusIdent);
         im.focusOutlineNode = f != kNone && im.nodes[f].computed.visual.outlineWidth > 0.0f ? f : kNone;
         im.paint(c, th, 0, c.clipDepth());
@@ -617,6 +617,6 @@ namespace funkgui::ui
             }
         --im.dispatchDepth;
         if (im.staleTree)
-            im.paintDirty = true;                    // FIX-UI-D: drawn again (whole) after the rebuild
+            im.paintDirty = true;                    // drawn again (whole) after the rebuild
     }
 }

@@ -80,7 +80,7 @@ namespace funkgui::media
 namespace funkgui::ui
 {
     // ---- tokens --------------------------------------------------------------------------------------------------
-    // FIX-UI-C (B2a #3): `t` with every derived component token it does not set filled in (surface, surfaceHover,
+    // `t` with every derived component token it does not set filled in (surface, surfaceHover,
     // surfaceActive, border, borderHover, accentHover, onAccent, danger, dangerHover, onDanger, inputBg, popoverBg,
     // scrim, caret, selection, selectionInactive, placeholder; radius, controlHeight, tooltipDelay), each computed from
     // the theme's tokens as the default rules compute it: the one definition. View::tokens() already includes them.
@@ -112,7 +112,7 @@ namespace funkgui::ui
     Element radioGroup(BuildContext& cx, std::string_view id, int value, const std::vector<std::string>& labels,
                        std::function<void(int)> onChange);
     // The same over an enum (or any value type comparable with ==): the options in order. E is deduced from `value`
-    // alone, so onChange may be a lambda (FIX-UI-C, REVIEW-C #10).
+    // alone, so onChange may be a lambda.
     template <class E>
     Element radioGroup(BuildContext& cx, std::string_view id, E value,
                        std::initializer_list<std::pair<E, std::string>> options,
@@ -173,18 +173,18 @@ namespace funkgui::ui
     //   the filter below), Cmd-Z undoes (typing and
     //   deleting coalesce), Cmd-Shift-Z and Cmd-Y redo; Enter calls onSubmit. Typed text arrives through onTextInput
     //   (it replaces the selection). Focus by Tab selects the whole text.
-    // - Bytes in (FIX-TEXT): one filter for every way text enters the field (typed, pasted, composed by an input
+    // - Bytes in: one filter for every way text enters the field (typed, pasted, composed by an input
     //   method, the application's value): "\r\n", '\r', '\n' and '\t' become a space, every other C0 control and DEL
     //   is dropped, and each invalid UTF-8 sequence becomes U+FFFD. The field's text is therefore always valid UTF-8
     //   on one line. A value the filter changes is shown filtered, reported filtered at the next edit, and not
     //   adopted again while the application passes the same value.
-    // - Undo keeps what each edit removed and inserted (FIX-UI-C): at most 100 steps and 4 MiB of their text. A value
+    // - Undo keeps what each edit removed and inserted: at most 100 steps and 4 MiB of their text. A value
     //   the application passes that differs from the field's text is one undoable step; a value equal to the text
     //   before the last edit (the application refused it) drops that edit from the history. The application's answer
     //   to an edit in the build after it (a filtering onChange: a length cap, upper-casing, digits only) becomes that
     //   edit's step instead (from the text before the edit to the value), and its answer to an undo or redo is taken
-    //   without a step (the redo steps are dropped), so undo always gets past such a filter (FIX-TEXT).
-    // - Long text (FIX-UI-C): a build measures the text once (text::positions); a shown text over 512 bytes is painted
+    //   without a step (the redo steps are dropped), so undo always gets past such a filter.
+    // - Long text: a build measures the text once (text::positions); a shown text over 512 bytes is painted
     //   from the code points in view only, so a repaint costs what the field shows.
     // - Colours: the text in the element's text colour, the caret in the `caret` token (else `accent`), the selection
     //   in `selection` (else `accentDim`); the selection shows only while the field has the focus (it is kept, and
@@ -226,7 +226,7 @@ namespace funkgui::ui
     // A segmented control (there is no other) is tabs() with an empty panel: tabs(cx, "filter", i, labels, cb, div()).
     Element tabs(BuildContext& cx, std::string_view id, int active, const std::vector<std::string>& labels,
                  std::function<void(int)> onChange, Element panel);
-    // FIX-UI-C: every tab's panel (panels[i] for labels[i]), all kept in the tree: each in its own `tabpanel` keyed by
+    // Every tab's panel (panels[i] for labels[i]), all kept in the tree: each in its own `tabpanel` keyed by
     // its index, the inactive ones display: none (not laid out, painted, hit-tested, in the Tab order or listed for
     // accessibility). Every panel's retained state survives a switch (a text field's caret, selection and undo, scroll
     // offsets, cx.state), at the price of building every panel at each rebuild.
@@ -241,7 +241,7 @@ namespace funkgui::ui
     // Root type `virtuallist`, id `id`, overflowYScroll (give it a height: h(), flex1()); its child (class
     // `virtuallist-content`) is itemCount * itemHeight tall (at most kVirtualListMaxPx); the rows built are in one
     // block inside it (class `virtuallist-rows`), each keyed by its index (its retained state follows the index), full width,
-    // itemHeight tall, placed relative to the first row built (FIX-UI-C: so rows stay exact far down a long list).
+    // itemHeight tall, placed relative to the first row built (so rows stay exact far down a long list).
     // Scrolling rebuilds the View (an onScroll handler) so the rows that come into view are built. Until the list has
     // been laid out once, the View's height stands for its viewport.
     // appear() on a row (v0.29.0): a row is new to the tree each time it scrolls into view, so the list turns a row's
@@ -250,7 +250,7 @@ namespace funkgui::ui
     // end) play it. An appear() on an element inside a row still replays as the row scrolls in, and rows are keyed by
     // index, so an item inserted above others does not appear: animate an addition from the model (cx.tween).
     // A row's own key() is replaced by its index; an id() inside a row must be unique among the rows built.
-    // Long lists (FIX-UI-C, REVIEW-C #7): positions are computed in double. When itemCount * itemHeight exceeds
+    // Long lists: positions are computed in double. When itemCount * itemHeight exceeds
     // kVirtualListMaxPx the content stays that tall and the list keeps its place as a position in its rows (in its
     // state): the scrollbar's thumb spans the whole list (offsets map linearly onto the rows), the wheel moves the
     // rows by its usual distance, and rows stay exact up to itemCount = INT_MAX.

@@ -2,11 +2,11 @@
 
 // The CPU recorder (02 §3.3): every draw call appends Prims to a PrimList; nothing here touches a GPU. The HR
 // primitives keep SdfCanvas.cpp's maths byte for byte, so BgfxSink's expansion of the list is bit-identical to what HR
-// submitted for the same calls (the recorder-parity spike, G3). The canvas is a member of its host, never constructed
+// submitted for the same calls (the recorder-parity spike, v0.3.0). The canvas is a member of its host, never constructed
 // per frame, so the list keeps its capacity (A §2.1). Text needs only atlas.baked() (C §3.1), no texture.
 //
-// Declared in G2 (v0.2.0, frozen at FZ1). Implemented by G3 (src/canvas/Canvas.cpp: the HR primitives, begin/end,
-// tags, text) and G4 (src/canvas/CanvasShapes.cpp: area, areaStrip, polyline, disc, dotted, axis); both append through
+// Declared in v0.2.0 (frozen since). Implemented in v0.3.0 (src/canvas/Canvas.cpp: the HR primitives, begin/end,
+// tags, text), v0.4.0 (src/canvas/CanvasShapes.cpp: area, areaStrip, polyline, disc, dotted, axis); both append through
 // emit(), which stamps the current tag and live flag.
 
 #include <funkgui/canvas/Axis.h>
@@ -14,7 +14,7 @@
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/core/Col.h>
-#include <funkgui/core/Flatten.h>                    // FSynth G1: the curves' default tolerances
+#include <funkgui/core/Flatten.h>                    // v0.15.0: the curves' default tolerances
 #include <funkgui/core/Geometry.h>
 #include <funkgui/text/FontAtlasSdf.h>
 #include <funkgui/text/TextStyle.h>
@@ -118,7 +118,7 @@ namespace funkgui
         float dpi() const;
         int   missingGlyphs() const;                   // this frame's codepoints not in the atlas
 
-        // ---- FSynth G1 additions: curves as runs of capsule segments (src/canvas/CanvasCurves.cpp) ------------------
+        // ---- v0.15.0 additions: curves as runs of capsule segments (src/canvas/CanvasCurves.cpp) --------------------
         // Flattened with geom:: (core/Flatten.h) at the frame's dpi() and recorded through polyline(), so there is no
         // new primitive kind, shader, dump field or SoftRaster branch, and BgfxSink and WebGlSink draw them as they
         // draw any segment. The colour must be opaque (premix() it over the ground): translucent capsules bead where
@@ -238,8 +238,8 @@ namespace funkgui
         uint32_t rejected() const noexcept;            // this frame's refused calls (PrimList::rejected)
 
     protected:
-        // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind (K3 #16): the HR
-        // primitives (Canvas.cpp, G3) and the new ones (CanvasShapes.cpp, G4) both append through it.
+        // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind: the HR
+        // primitives (Canvas.cpp, v0.3.0) and the new ones (CanvasShapes.cpp, v0.4.0) both append through it.
         Prim& emit(PrimKind);
 
     private:
@@ -266,7 +266,7 @@ namespace funkgui
         };
         void reject() noexcept;                        // inside a Call: refuse it whole; outside: count one
 
-        // Private state: completed by the implementing card (G3); not part of the frozen API.
+        // Private state: not part of the frozen API.
         const FontAtlasSdf& atlas_;
         PrimList list_;
         Tag      tag_ = 0;

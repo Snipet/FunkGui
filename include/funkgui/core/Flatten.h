@@ -1,7 +1,7 @@
 #pragma once
 
 // Curve flattening and hit testing for the recorder and for products that cache flattened curves (a patch cable is
-// flattened once per edge and redrawn from the cache). FSynth G1.
+// flattened once per edge and redrawn from the cache). v0.15.0.
 //
 // Pure functions of their arguments: no state, no allocation. Angles are radians, 0 = +x, increasing clockwise on
 // screen (y grows down). Tolerances are device px, turned into logical px by the frame's dpi, so a curve is exactly as
@@ -21,7 +21,7 @@ namespace funkgui::geom
 {
     inline constexpr float kFlattenDevicePx = 0.6f;   // the largest chord error of a flattened curve, in device px
     inline constexpr int   kMaxCurvePoints  = 129;    // a flattened curve never exceeds 128 pieces
-    // The default tolerance of Canvas::arc, in device px (FSynth G1). A ring is small and its corners show, so it is
+    // The default tolerance of Canvas::arc, in device px (v0.15.0). A ring is small and its corners show, so it is
     // drawn finer than a cable: FSynth research note H §2 "Rings" takes 0.1 px, 22 pieces for 270 degrees at r 16 and
     // dpi 1 (29 at r 15 and dpi 2). The functions below keep kFlattenDevicePx as their default; pass kArcDevicePx to
     // count, cache or hit-test what Canvas::arc records with its default.

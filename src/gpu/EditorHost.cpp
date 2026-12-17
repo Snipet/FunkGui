@@ -58,7 +58,7 @@
 // - File drags: enter, move and exit reach the Panel like the drop, as its plain types (paths as UTF-8, positions as
 //   float logical px), each followed by a full-rate nudge.
 //
-// G7c (v0.8.0), additive (the UI zoom, EditorHost.h "Zoom"; FCompressor ADR-68). Choices where the card is silent:
+// v0.8.0, additive (the UI zoom, EditorHost.h "Zoom"; FCompressor ADR-68). Choices the design leaves open:
 // - Steps outside 25..400 % are dropped, the rest sorted and de-duplicated (a Debug assertion flags a config that
 //   needed it). A default that is not listed becomes the nearest listed step (the smaller on a tie).
 // - The preference is read with UiPreferences::getInt over the whole int range and taken only when it is a listed
@@ -79,9 +79,9 @@
 //   editor's actual size).
 // - The fallback screen draws at the logical size, scaled by the zoom. GPU_LOG logs every zoom change.
 //
-// Web Sprint B (v0.12.0), additive (the services of HostServices.h; FCompressor ADR-93): the menu, the file chooser and
+// v0.12.0, additive (the services of HostServices.h; FCompressor ADR-93): the menu, the file chooser and
 // the clipboard are HostServicesJuce's (src/gpu/HostServicesJuce.cpp), which does them as FCompressor's views did with
-// ownerComponent(). Choices where the card is silent:
+// ownerComponent(). Choices the design leaves open:
 // - The anchor's scale is the views' own: the editor's width over the Panel's (the applied zoom, as the editor is
 //   sized), not zoomPercent(), which answers a zoom the next frame has yet to apply.
 // - "The host lets go of the Panel" (HostServices' rule) is ~EditorHost, first thing, and an editor that has left its
@@ -204,7 +204,7 @@ namespace funkgui
            #endif
         }
 
-        // F1: the button of a press, its drags and its release (JUCE's mouseUp carries the buttons as they were just
+        // The button of a press, its drags and its release (JUCE's mouseUp carries the buttons as they were just
         // before the release). Left when none is down (a move) and when several are: the left one first, then the
         // right, then the middle.
         Button buttonFrom(const juce::ModifierKeys& m)
@@ -873,7 +873,7 @@ namespace funkgui
         p.mods = modsFrom(e.mods);
         p.clicks = e.getNumberOfClicks();
         p.popup = e.mods.isPopupMenu();              // right-click or ctrl-click: the host menu, never a write
-        p.button = buttonFrom(e.mods);               // F1: a middle press was (and is) a press; now it says so
+        p.button = buttonFrom(e.mods);               // a middle press was (and is) a press; now it says so
         return p;
     }
 
@@ -974,7 +974,7 @@ namespace funkgui
             juce::Component::mouseWheelMove(e, wheel);
     }
 
-    // F1: a trackpad's pinch. Like the wheel, one the Panel does not use goes to the parent.
+    // A trackpad's pinch. Like the wheel, one the Panel does not use goes to the parent.
     void EditorHost::mouseMagnify(const juce::MouseEvent& e, float scaleFactor)
     {
         MagnifyEvent g;

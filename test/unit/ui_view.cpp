@@ -141,7 +141,7 @@ int main(int argc, char** argv)
         P.eq("resize.relayout", uitest::same(v.bounds("btn"), { 0, 40, 160, 40 }), 1);
         StyleSheet::global().rule("#plain").mt(10);
         host.tick(1);
-        // FIX-UI-B (REVIEW-A #13c): a rule edit restyles, it does not rebuild (the header always said so)
+        // A rule edit restyles, it does not rebuild (the header always said so)
         P.eq("sheet.edit_restyles", v.builds, 5);
         P.eq("sheet.edit_applies", uitest::same(v.bounds("btn"), { 0, 50, 160, 40 }), 1);
         StyleSheet::global().clear();
@@ -233,7 +233,7 @@ int main(int argc, char** argv)
         v.flush();
         const funkgui::PrimList& l2 = host.draw();
         const auto h2 = uitest::rrects(l2, kHover);
-        // FIX-UI-B (REVIEW-A #12): after the rebuild the hover is hit-tested again at the pointer, so the square now
+        // After the rebuild the hover is hit-tested again at the pointer, so the square now
         // under it (key 3) is hovered; identity still follows key 1 (state, scroll, focus), the pointer does not
         P.eq("keyed.hover_is_under_pointer", h2.size() == 1 && uitest::same(h2[0], { k.x, k.y, 20, 20 }), 1);
     }

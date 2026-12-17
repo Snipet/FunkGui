@@ -1,6 +1,6 @@
 #pragma once
 
-// The live host of a Panel in a browser (v0.13.0; FunkGui::web, Emscripten only; FCompressor ADR-93, web Sprint C):
+// The live host of a Panel in a browser (v0.13.0; FunkGui::web, Emscripten only; FCompressor ADR-93):
 // EditorHost's counterpart (gpu/EditorHost.h) over a canvas element. It owns the canvas's one WebGlSink, sizes the
 // canvas, runs the frame clock on requestAnimationFrame, records each frame with a member Canvas and submits it
 // through the sink, converts the browser's pointer, wheel and key events into the Panel's plain input structs, and

@@ -1,7 +1,7 @@
 // FUNKGUI_TEST name=fg.ui.fixc.review timeout=300 gpu=0
 //
-// fg.ui.fixc.review (FIX-UI-C): the REVIEW-C findings in the components, overlays and transitions, one block each,
-// built from the reviewer's reproducers (/scratchpad/review-c/r1.cpp, r4.cpp, r3.cpp, enumrg.cpp) and turned into spec
+// fg.ui.fixc.review: a review's findings in the components, overlays and transitions (v0.29.0), one block each,
+// built from the reviewer's reproducers and turned into spec
 // rows: #2 an overlay anchored inside another overlay; #3 a press in a nested popover; #4 springs (damping 0, large
 // damping and stiffness, the lifetime cap); #5 disabled inherited by descendants; #6 a long single line in textInput
 // (painted from its visible part, delta undo); #7 virtualList at 10^7 and INT_MAX rows; #8 out-of-range indices; #10
@@ -46,7 +46,7 @@ namespace
 
     enum class Mode { a, b, c };
 
-    // #10: this compiles only with the deduction fix (REVIEW-C enumrg.cpp)
+    // #10: this compiles only with the deduction fix
     Element modeGroup(BuildContext& cx, Mode m, Mode& out)
     {
         return radioGroup(cx, "mode", m, { { Mode::a, "A" }, { Mode::b, "B" }, { Mode::c, "C" } },
@@ -236,7 +236,7 @@ int main(int argc, char** argv)
         P.in("long.glyphs_in_view_only", glyphs, 10, 120);   // a 200 px field shows a few dozen (was 10^6 recorded)
         const double drawMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
         std::printf("NOTE     a draw at 10^6 bytes: %.3f ms, %d glyphs\n", drawMs, glyphs);
-        P.le("long.draw_generous_ms", drawMs, 30.0);        // was 92.6 ms (REVIEW-C r3.cpp); measured well under 1
+        P.le("long.draw_generous_ms", drawMs, 30.0);        // was 92.6 ms (the reviewer's run); measured well under 1
         // undo as deltas: 100 non-coalesced edits, then undo back to the paste, then before it
         for (int i = 0; i < 40; ++i)
             host.keys(i % 2 ? "left,b" : "backspace");

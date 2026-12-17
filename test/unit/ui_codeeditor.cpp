@@ -1,7 +1,7 @@
 // FUNKGUI_TEST name=fg.ui.codeeditor timeout=60 gpu=0
 //
 // fg.ui.codeeditor: ui::codeEditor (ui/CodeEditor.h) through HeadlessHost. Options applied on every build that changes
-// them (REVIEW-C #11: readOnly toggled after creation, line numbers); the caret blink on the View's clock (repaints at
+// them (readOnly toggled after creation, line numbers); the caret blink on the View's clock (repaints at
 // the half periods, never full rate); the highlighting palette (the token-derived default, code* tokens, an override);
 // colours from the View's tokens (a token swap restyles the frame and the caret); editor.frame = false; a value adopted
 // from the application is not an undo step (the caret kept); the codeeditor default rules. Spec rows only.
@@ -59,7 +59,7 @@ int main(int argc, char** argv)
 {
     T::Probe P("fg.ui.codeeditor", "", argc, argv);
 
-    // ---- options re-applied (REVIEW-C #11, r6.cpp) ----------------------------------------------------------------
+    // ---- options re-applied ---------------------------------------------------------------------------------------
     {
         std::string text = "locked";
         bool ro = false, numbers = true;

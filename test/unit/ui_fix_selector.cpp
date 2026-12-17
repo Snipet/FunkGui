@@ -1,6 +1,6 @@
 // FUNKGUI_TEST name=fg.ui.fix.selector timeout=300 gpu=0
 //
-// fg.ui.fix.selector (FIX-UI-B, REVIEW-A #11): StyleSheet's selector matching is greedy (each child-combined run of
+// fg.ui.fix.selector (v0.29.0): StyleSheet's selector matching is greedy (each child-combined run of
 // compounds at the nearest ancestor where it matches) instead of backtracking. Proved equal to the backtracking
 // matcher it replaced, kept here as the reference, on 10,000 random selector/tree pairs (types, classes, :hover,
 // descendant and child combinators) through a View's computed styles; and the exponential case of the review
@@ -60,7 +60,7 @@ namespace
         return (c.type < 0 || c.type == n.type) && (c.classes & n.classes) == c.classes && (!c.hover || n.hover);
     }
 
-    // The backtracking matcher StyleSheet.cpp had before FIX-UI-B (the reference).
+    // The backtracking matcher StyleSheet.cpp had before (the reference).
     bool matchFrom(const TSelector& s, size_t k, const std::vector<TNode>& t, int n)
     {
         if (!compoundOk(s.parts[k], t[static_cast<size_t>(n)]))

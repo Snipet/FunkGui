@@ -7,8 +7,8 @@
 # funkgui_add_tool. Added in v0.12.0: FunkGuiShaderText (every configuration) and FunkGui::web (FunkGuiWeb, Emscripten).
 # Added in v0.29.0: the function funkgui_add_fragment_shader (configurations with bgfx).
 #
-# Every source list is a per-directory glob with CONFIGURE_DEPENDS, so later cards add files, never CMake edits
-# (03 §1.1, K3 #2):
+# Every source list is a per-directory glob with CONFIGURE_DEPENDS, so new sources are added as files, never CMake
+# edits (03 §1.1):
 #   src/{core,text,canvas,panel,params,widgets,a11y,live,prefs,media,ui,juce}/**   -> FunkGuiCore  (C++ only, no bgfx,
 #                                                                              no ObjC)
 #     FUNKGUI_WITH_JUCE=OFF (v0.12.0): src/nojuce/** in place of src/juce/**. Everything in core that includes JUCE
@@ -245,7 +245,7 @@ endfunction()
 # configure time; in every configuration with FunkGui::core (v0.29.0), stb-LICENSE.txt (stb_image, stb_truetype) and
 # nanosvg-LICENSE.txt from third_party/, which core compiles in. They are MACOSX_PACKAGE_LOCATION sources of each of
 # <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app bundle
-# (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HR
+# (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HardwareReverb's
 # CMakeLists.txt:379-400). v0.29.0: a configuration without bgfx bundles them too (FunkGui::core holds the bundled face
 # and the vendored decoders there as well; before, the call did nothing without bgfx); only a FUNKGUI_HARNESS_ONLY one,
 # which has no core and so nothing to credit, does nothing.
@@ -352,8 +352,8 @@ function(funkgui_add_font target)
 endfunction()
 
 # Internal: FunkGui's own tools and tests. They link the JUCE modules precompiled once into FunkGuiJuce (below)
-# instead of compiling every module again per executable; they build with -ffp-contract=off (arch-neutral goldens,
-# K2 #26g) and FunkGui's own sources, including SOURCES given here, get FUNKGUI_STRICT_WARNINGS.
+# instead of compiling every module again per executable; they build with -ffp-contract=off (arch-neutral goldens)
+# and FunkGui's own sources, including SOURCES given here, get FUNKGUI_STRICT_WARNINGS.
 function(_funkgui_internal_target target)
   set_target_properties(${target} PROPERTIES FUNKGUI_PRECOMPILED_JUCE ON)
   get_property(_fp GLOBAL PROPERTY FUNKGUI_FP_CONTRACT_OFF)
@@ -516,7 +516,7 @@ foreach(_m IN LISTS _fg_core_modules _fg_other_modules)
   if(NOT WIN32)
     list(FILTER _cpp EXCLUDE REGEX "/src/${_m}/win/")
   endif()
-  # v0.29.0 (MAC-RESIZE): src/gpu/MetalLayerSetup.mm is FunkGui::desktop's one Objective-C file (the window's
+  # v0.29.0: src/gpu/MetalLayerSetup.mm is FunkGui::desktop's one Objective-C file (the window's
   # CAMetalLayer; src/gpu/MetalLayerSetup.h). It lives under src/gpu/ (where Objective-C may) but compiles only into
   # the desktop target on Apple's platforms, never into FunkGui::gpu (a JUCE build compiles what it did before).
   if(_m STREQUAL "gpu")
@@ -598,8 +598,8 @@ else()
   target_compile_features(FunkGuiFonts PRIVATE cxx_std_20)
 endif()
 # juce_add_binary_data makes a STATIC library with default visibility; linked into a plug-in, its funkguifonts::
-# symbols (the font arrays, getNamedResource, ...) would be exported, and release.sh's `nm -gU` check (03 §5, K2 #26f)
-# would fail. Hidden, like bgfx, bx and bimg (S0 review R-G1 #2).
+# symbols (the font arrays, getNamedResource, ...) would be exported, and release.sh's `nm -gU` check (03 §5)
+# would fail. Hidden, like bgfx, bx and bimg.
 set_target_properties(FunkGuiFonts PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 #=======================================================================================================================
@@ -637,7 +637,7 @@ if(FUNKGUI_WITH_JUCE)
 else()
   target_compile_definitions(FunkGuiCore INTERFACE FUNKGUI_HAS_JUCE=0)
 endif()
-# F1: funkgui::version() (core/Version.h) answers project(FunkGui VERSION ...), which src/core/Version.cpp reads from
+# funkgui::version() (core/Version.h) answers project(FunkGui VERSION ...), which src/core/Version.cpp reads from
 # FUNKGUI_VERSION_STRING.
 target_compile_definitions(FunkGuiCore INTERFACE "FUNKGUI_VERSION_STRING=\"${FUNKGUI_VERSION}\"")
 
@@ -671,7 +671,7 @@ if(FUNKGUI_WITH_BGFX)
     set(_fg_shaderc "$<TARGET_FILE:shaderc>")
     set(_fg_shaderc_dep shaderc)
   endif()
-  # HR's hrvb_compile_shader (HR CMakeLists.txt:328-344), generalised, embedded with --bin2c as <name>.<ext>.h holding
+  # HardwareReverb's hrvb_compile_shader (its CMakeLists.txt:328-344), generalised, embedded with --bin2c as <name>.<ext>.h holding
   # <name>_<ext>. Every profile on every host (v0.11.0): shaderc's output depends on the pinned bgfx only, not on the
   # host (the Metal pair compiled on Linux is byte for byte the pair compiled on macOS), so fg.shader.hash has one set
   # of golden rows everywhere. BgfxContext.cpp includes its platform's pair: Metal on macOS, SPIR-V (Vulkan) on Linux,
@@ -778,7 +778,7 @@ if(FUNKGUI_WITH_BGFX)
 
   # <funkgui/shaders/shaderc_stamp.h>: the stamp of the shaderc in use (cmake/FunkGuiDeps.cmake) and the one the pin
   # requires, which fg.shader.hash compares in a spec row: a shaderc from another bgfx fails that test instead of
-  # showing as a hash DRIFT candidate (03 §2.5; R-G1 #9). Rewritten only when its content changes.
+  # showing as a hash DRIFT candidate (03 §2.5). Rewritten only when its content changes.
   string(REPLACE "\\" "\\\\" _fg_stamp_c "${FUNKGUI_SHADERC_STAMP}")
   string(REPLACE "\"" "\\\"" _fg_stamp_c "${_fg_stamp_c}")
   file(CONFIGURE OUTPUT ${_fg_out}/shaderc_stamp.h CONTENT [=[
@@ -788,7 +788,7 @@ if(FUNKGUI_WITH_BGFX)
 #define FUNKGUI_SHADERC_PIN_STAMP "bgfx.cmake @FUNKGUI_BGFX_SHA@"
 ]=] @ONLY)
 
-  # Third-party licences, staged from the bgfx sources in use (never copied from HR; K1 #16). They come first in
+  # Third-party licences, staged from the bgfx sources in use (never copied from HardwareReverb). They come first in
   # FUNKGUI_LICENCE_FILES, then the vendored ones of FunkGui::core (_fg_core_licences, above).
   set(_fg_licences "")
   foreach(_pair bgfx=bgfx/LICENSE bx=bx/LICENSE bimg=bimg/LICENSE bgfx.cmake=LICENSE)
@@ -815,7 +815,7 @@ if(FUNKGUI_WITH_BGFX)
 endif()
 
 #=======================================================================================================================
-# FunkPresets (FunkGui::presets): the placeholder until src/presets/ has sources (G8), then the real target, the only
+# FunkPresets (FunkGui::presets): the placeholder until src/presets/ has sources, then the real target, the only
 # one that links SQLite (02 §1.2)
 #=======================================================================================================================
 if(FUNKGUI_WITH_PRESETS)
@@ -827,7 +827,7 @@ if(FUNKGUI_WITH_PRESETS)
     target_compile_features(FunkPresets INTERFACE cxx_std_20)
     _funkgui_link_juce(FunkPresets juce_audio_processors juce_data_structures)
     if(WIN32)
-      # Windows' own SQLite (winsqlite3) and Normaliz, as HR's preset layer used; Sqlite.h switches on FUNKGUI_WINSQLITE
+      # Windows' own SQLite (winsqlite3) and Normaliz, as HardwareReverb's preset layer used; Sqlite.h switches on FUNKGUI_WINSQLITE
       # (v0.8.1; untested on Windows by FunkGui's own CI, which is macOS-only).
       target_link_libraries(FunkPresets INTERFACE winsqlite3 Normaliz)
       target_compile_definitions(FunkPresets INTERFACE FUNKGUI_WINSQLITE=1)
@@ -911,7 +911,7 @@ if(PROJECT_IS_TOP_LEVEL AND NOT FUNKGUI_WITH_JUCE)
 endif()
 
 #=======================================================================================================================
-# Tools (02 §1.2; K2 #26d): every tools/*.cpp is a tool target, every tools/*/CMakeLists.txt a subdirectory
+# Tools (02 §1.2): every tools/*.cpp is a tool target, every tools/*/CMakeLists.txt a subdirectory
 #=======================================================================================================================
 if(FUNKGUI_BUILD_TOOLS)
   file(GLOB _fg_tool_sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tools/*.cpp)
@@ -923,7 +923,7 @@ if(FUNKGUI_BUILD_TOOLS)
       set(_tool FunkGui${_stem})
     endif()
     set(_extra "")
-    if(_stem STREQUAL "GalleryProbe")                       # the gallery sections live under test/gallery (G3)
+    if(_stem STREQUAL "GalleryProbe")                       # the gallery sections live under test/gallery
       file(GLOB _extra CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/test/gallery/*.cpp)
     endif()
     # Windows (v0.28.0, FunkGui's own build there): a tool whose source calls POSIX's open_memstream, which Windows'

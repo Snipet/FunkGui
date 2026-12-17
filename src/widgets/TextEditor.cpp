@@ -35,7 +35,7 @@ namespace funkgui
     {
         constexpr float kBorder = 1.0f, kRadius = 2.0f;
         constexpr float kCaretW = 1.5f;
-        using scroll::kBarW;                             // F1: the wheel rule and the bars are widgets/Scroll.h's
+        using scroll::kBarW;                             // the wheel rule and the bars are widgets/Scroll.h's
         using scroll::kBarInset;
         constexpr float kGutterPad = 6.0f;
         constexpr float kWrapSlack = 2.0f;               // a wrapped row leaves this much room for the caret

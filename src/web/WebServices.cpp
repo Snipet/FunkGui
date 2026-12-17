@@ -19,7 +19,7 @@
 // item elements keep their click handlers after the menu has left the document, so an item of a replaced, dismissed or
 // let-go menu that is clicked later (a page script still holds it) reports a serial nothing is open under.
 //
-// Choices where the card is silent:
+// Choices the design leaves open:
 //
 // - JavaScript calls C++ with two numbers, the serial and the id, never with a pointer: the open request is looked up
 //   among the live objects (a list through Impl), so an event that arrives after its object was destroyed finds
@@ -30,8 +30,8 @@
 //   page that clicks an item when the menu takes the focus), it is posted to a timer instead (HostServices' rule:
 //   never from inside the call that took it).
 // - The look is funkgui::MenuLook's on JUCE's LookAndFeel_V4 as it was before 0.25.0 (0.25.0 draws the native menu
-//   itself, juce/MenuLook.h; this one keeps the older look), reproduced in CSS px: the native menu's metrics (the
-//   lead's decision at the review of this card; the manifest said a 14 px em). Where each number comes from:
+//   itself, juce/MenuLook.h; this one keeps the older look), reproduced in CSS px: the native menu's metrics (decided
+//   at review; the first plan said a 14 px em). Where each number comes from:
 //     colours     MenuLook: ground, ink100 text, the highlighted row ink16; V4 draws a disabled item at half alpha.
 //     14          MenuLook::kMenuPx. It is a JUCE font height, the face's ascent plus descent, not its em.
 //     1.32        that height in em for the bundled face: hhea ascender 1020 and descender 300 over 1000 units per

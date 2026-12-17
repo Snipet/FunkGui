@@ -1,4 +1,4 @@
-// UI-COMPONENTS: buttons, choices, slider, progress, select, context menus, tabs, separator, badge, virtualList and
+// Buttons, choices, slider, progress, select, context menus, tabs, separator, badge, virtualList and
 // the overlays (include/funkgui/ui/Components.h). Text fields are ComponentText.cpp, default styles
 // ComponentStyles.cpp.
 
@@ -42,7 +42,7 @@ namespace funkgui::ui
             return s;
         }
 
-        float clampf(float v, float lo, float hi) noexcept { return clampSafe(v, lo, hi); }   // NaN-safe (REVIEW-C #9)
+        float clampf(float v, float lo, float hi) noexcept { return clampSafe(v, lo, hi); }   // NaN-safe
 
         // A chain on a temporary (div().cls(…)) yields Element&: take() moves it on instead of copying the subtree.
         template <class E> Element take(E&& e) { return std::move(e); }   // binds a chain on a temporary before and after the rvalue-qualified setters
@@ -142,7 +142,7 @@ namespace funkgui::ui
         }
         View* v = &cx.view();
         const std::string gid(id);
-        const int cur = value >= 0 && value < n ? value : -1;   // FIX-UI-C (REVIEW-C #8): out of range: none
+        const int cur = value >= 0 && value < n ? value : -1;   // out of range: none
         g.onKeyDown([v, gid, cb, cur, n](const KeyboardEvent& e)
         {
             if (n <= 0 || e.disabled)
@@ -175,7 +175,7 @@ namespace funkgui::ui
         auto set = [lo, hi, v, range, cb = std::move(onChange)](float x)
         {
             if (!std::isfinite(x))
-                return;                              // FIX-UI-B (REVIEW-C #9): never onChange(NaN)
+                return;                              // never onChange(NaN)
             float to = clampf(x, lo, hi);
             if (range.step > 0.0f)
                 to = clampf(lo + std::round((to - lo) / range.step) * range.step, lo, hi);
@@ -223,7 +223,7 @@ namespace funkgui::ui
                 return;
             w.preventDefault();
             w.stopPropagation();
-            // FIX-UI-C (REVIEW-C #12): a notched wheel steps once per event (as before); smooth deltas are summed by
+            // A notched wheel steps once per event (as before); smooth deltas are summed by
             // the View into notch-equivalents, one step each
             const int k = !w.smooth ? (d > 0.0f ? 1 : -1) : (w.dy != 0.0f ? w.notches : -w.notchesX);
             if (k != 0)
@@ -304,7 +304,7 @@ namespace funkgui::ui
             req.selectedId = value >= 0 ? value + 1 : 0;
             req.minWidth = anchor.w;
             // The choice is an index into the options this menu showed, given to the onChange of the build that
-            // opened it (both captured together: FIX-UI-C), and only when it is one of them.
+            // opened it (both captured together), and only when it is one of them.
             const int count = static_cast<int>(opts->size());
             h->showMenu(req, [v, cb, count](int id)
             {
@@ -320,7 +320,7 @@ namespace funkgui::ui
         e.label(current);
         e.a11yValue(current);
         e.onClick([open](const ClickEvent& c) { open(c.bounds); });
-        const int cur = value >= 0 && value < n ? value : -1;   // FIX-UI-C (REVIEW-C #8)
+        const int cur = value >= 0 && value < n ? value : -1;
         e.onKeyDown([cb, cur, n](const KeyboardEvent& k)
         {
             int to = -1;
@@ -337,7 +337,7 @@ namespace funkgui::ui
             if (to >= 0 && *cb)
                 (*cb)(to);
         });
-        // (an assistive technology's showMenu clicks it: the menu opens at its box; FIX-UI-C)
+        // (an assistive technology's showMenu clicks it: the menu opens at its box)
         e.child(take(ui::text(current).cls("select-value")));
         e.child(take(canvas(&paintChevron).cls("select-chevron")));
         return e;
@@ -394,7 +394,7 @@ namespace funkgui::ui
         }
         View* v = &cx.view();
         const std::string tid(id);
-        const int cur = active >= 0 && active < n ? active : -1;   // FIX-UI-C (REVIEW-C #8)
+        const int cur = active >= 0 && active < n ? active : -1;
         bar.onKeyDown([v, tid, cb, cur, n](const KeyboardEvent& e)
         {
             if (n <= 0 || e.disabled)
@@ -465,13 +465,13 @@ namespace funkgui::ui
 
     namespace
     {
-        // FIX-UI-C (REVIEW-C #7): a list's place as a position in its rows (px from the first row's top, in double),
+        // A list's place as a position in its rows (px from the first row's top, in double),
         // kept across builds; `shown` is the scroll offset it was last mapped to.
         struct ListState
         {
             double pos = 0.0;
             float  shown = -1.0f;
-            // CONSUMER-FIX: the rows the last build made ([first, last)) and the item count then (-1: no build yet)
+            // The rows the last build made ([first, last)) and the item count then (-1: no build yet)
             int    builtFirst = 0, builtLast = 0, builtCount = -1;
         };
     }
@@ -517,7 +517,7 @@ namespace funkgui::ui
                 Element r = row(i);
                 r.key(static_cast<int64_t>(i)).absolute().left(0).right(0)
                     .top(static_cast<float>(static_cast<double>(i - first) * ih)).h(ihf);
-                // CONSUMER-FIX: a row the list already held (an index under the last build's count) that is new to
+                // A row the list already held (an index under the last build's count) that is new to
                 // the tree only because it scrolled into view does not play its appear(); the list's first rows and
                 // rows added to the model (indices at or past the last count) still do. Only the row's own appear():
                 // an element inside it with one plays it, as before.

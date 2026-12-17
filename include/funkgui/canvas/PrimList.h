@@ -1,8 +1,8 @@
 #pragma once
 
 // A recorded frame (02 §3.2): what Canvas::end() returns, what BgfxSink submits, what the dump (§3.8) writes and parses
-// and what the fingerprint (§3.9) hashes. Declared in G2 (v0.2.0, frozen at FZ1); clear(), writeText() and parseText()
-// are implemented with the recorder (G3).
+// and what the fingerprint (§3.9) hashes. Declared in v0.2.0 (frozen since); clear(), writeText() and parseText()
+// are implemented with the recorder (v0.3.0).
 
 #include <funkgui/canvas/Axis.h>
 #include <funkgui/canvas/Gradient.h>
@@ -30,7 +30,7 @@ namespace funkgui
         uint32_t frame = 0;
         float    dt = 0.0f;
         bool     fixedClock = false;          // dump "clock fixed": a HeadlessHost or a FIXED_DT capture
-        // G2 additions for the dump's view line and overflow count (02 §3.8, §4.5), which FrameInfo did not carry:
+        // v0.2.0 additions for the dump's view line and overflow count (02 §3.8, §4.5), which FrameInfo did not carry:
         bool     displayLinked = false;       // "clock displaylink" (else "timer") when not fixedClock
         float    fps = 0.0f;                  // measured frame rate ("fps 0.0" for a fixed clock)
         bool     fullRate = false;            // "rate full" / "rate idle"

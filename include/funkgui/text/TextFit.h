@@ -8,7 +8,7 @@
 // widest digit's advance for digits of a tabular style, and no tracking after the last glyph. A codepoint the atlas
 // does not hold adds nothing (it would draw nothing: HR skips it; the recorder counts it as a missing glyph).
 //
-// Typed text (preset names) is made printable by text::printable in text/LineEdit.h, with LineEdit (G6).
+// Typed text (preset names) is made printable by text::printable in text/LineEdit.h, with LineEdit (v0.6.0).
 
 #include <funkgui/text/FontAtlasSdf.h>
 #include <funkgui/text/TextStyle.h>

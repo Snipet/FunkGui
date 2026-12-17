@@ -10,7 +10,7 @@
 //
 // The root element is ProductConfig::xmlRoot and plugin="…" its productName. A file carries identity, metadata, the
 // attributes and the parameter values; never tags (personal) and never timestamps (the importing store assigns its
-// own). (HardwareReverb Source/presets/PresetFile.h; G8: the product literals come from ProductConfig, and the
+// own). (HardwareReverb Source/presets/PresetFile.h; v0.8.0: the product literals come from ProductConfig, and the
 // attributes are ATTR children.)
 
 #include <funkgui/presets/PresetTypes.h>

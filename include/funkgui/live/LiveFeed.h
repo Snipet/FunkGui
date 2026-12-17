@@ -6,7 +6,7 @@
 // keep failing (a torn seqlock read), age it, and after `staleAfter` seconds (0.5 s) it is stale, so the display falls
 // back to what the parameters alone say instead of freezing on the last frame (02 §6.5, §9.1).
 //
-// G6 (the design gives the interface; the rules are HR's, made exact):
+// v0.6.0 (the design gives the interface; the rules are HR's, made exact):
 // - poll(read, dt) calls read(frame) once. read returns true when it produced a consistent frame. A consistent frame
 //   whose publishCount differs from the last new one is new: the age drops to 0 and the feed is live. Anything else (a
 //   failed read, the same count again) adds dt to the age (dt <= 0 or NaN adds nothing). Counts are compared for
@@ -27,7 +27,7 @@
 
 namespace funkgui
 {
-    // The staleness rule without the frame (G6 addition): what LiveFeed<Frame> uses, testable on its own.
+    // The staleness rule without the frame (v0.6.0 addition): what LiveFeed<Frame> uses, testable on its own.
     class LiveState
     {
     public:
@@ -68,7 +68,7 @@ namespace funkgui
         float staleSeconds() const { return state_.staleSeconds(); }
         const Frame& frame() const { return frame_; }
 
-        const LiveState& state() const noexcept { return state_; }   // G6 addition
+        const LiveState& state() const noexcept { return state_; }   // v0.6.0 addition
 
     private:
         LiveState state_;

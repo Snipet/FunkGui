@@ -4,7 +4,7 @@
 # Consumed (FetchContent from FCompressor): FunkGui never fetches JUCE. It checks that the consumer made the JUCE
 # targets available and that they are 8.0.4. In a GPU configuration it uses the consumer's bgfx when a `bgfx` target
 # exists and otherwise fetches it itself (the guarded fallback, with NORMAL variables only: a CACHE … FORCE write would
-# outlive this file in the consumer's cache, K2 #17). The shaderc check accepts either a prebuilt FUNKGUI_SHADERC or a
+# outlive this file in the consumer's cache). The shaderc check accepts either a prebuilt FUNKGUI_SHADERC or a
 # `shaderc` target. A prebuilt FUNKGUI_SHADERC must carry a shaderc.stamp naming the pinned bgfx.cmake SHA (FATAL at
 # top level, a WARNING in a consumer, which checks its own pin).
 #
@@ -13,7 +13,7 @@
 #
 # Output for FunkGuiTargets.cmake: FUNKGUI_SHADERC_STAMP, the stamp line of the shaderc that compiles the shaders (the
 # prebuilt one's shaderc.stamp, or "bgfx.cmake <HEAD>" of the sources a shaderc target is built from); fg.shader.hash
-# asserts it against the pin with a spec row (S0 review R-G1 #9).
+# asserts it against the pin with a spec row.
 #
 # FUNKGUI_WITH_JUCE=OFF (v0.12.0): JUCE is neither fetched, nor looked for, nor version-checked. _fg_juce below is "this
 # configuration has JUCE". bgfx is fetched and checked with or without it (v0.28.0; before, bgfx went with JUCE).
@@ -113,7 +113,7 @@ endfunction()
 
 # ---- A given prebuilt shaderc fails first, before JUCE or bgfx is configured (02 §1.4, 03 §2.5) ---------------------
 # It must exist, and its stamp must name the pinned bgfx.cmake: a shaderc built from another bgfx would otherwise show
-# only as a DRIFT row of fg.shader.hash, which passes CTest (R-G1 #9).
+# only as a DRIFT row of fg.shader.hash, which passes CTest.
 if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY AND FUNKGUI_SHADERC)
   if(NOT EXISTS "${FUNKGUI_SHADERC}")
     message(FATAL_ERROR "FunkGui: FUNKGUI_SHADERC=${FUNKGUI_SHADERC} does not exist")
@@ -167,7 +167,7 @@ if(PROJECT_IS_TOP_LEVEL)
       _funkgui_default_source_dir(SDL3 SDL-${FUNKGUI_SDL_TAG})
     endif()
     # The prebuilt shaderc (03 §2.5): used only when its stamp names the pinned bgfx.cmake SHA; otherwise the guarded
-    # fetch below builds shaderc from the pinned sources (HR's tool settings).
+    # fetch below builds shaderc from the pinned sources (HardwareReverb's tool settings).
     if(NOT FUNKGUI_SHADERC)
       set(_fg_prebuilt "${FUNKGUI_DEPS_DIR}/tools/shaderc-${FUNKGUI_BGFX_TAG}/shaderc")
       if(CMAKE_HOST_WIN32)                             # v0.28.0: FunkGui's own build on Windows
@@ -225,8 +225,8 @@ if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY)
                         "child window) or Windows (Direct3D 11 on a child window); this is ${CMAKE_SYSTEM_NAME}")
   endif()
   if(NOT TARGET bgfx)
-    # HR CMakeLists.txt:307-313 settings as NORMAL variables (CMP0077; bgfx.cmake requires CMake 3.20, so its
-    # option() calls honour them). With a prebuilt shaderc the tool chain (tint, spirv-*, glslang: ~97 % of a cold
+    # HardwareReverb's CMakeLists.txt:307-313 settings as NORMAL variables (CMP0077; bgfx.cmake requires CMake 3.20,
+    # so its option() calls honour them). With a prebuilt shaderc the tool chain (tint, spirv-*, glslang: ~97 % of a cold
     # bgfx build, 03 §2.5) is not configured at all.
     if(FUNKGUI_SHADERC)
       set(BGFX_BUILD_TOOLS OFF)
@@ -247,7 +247,7 @@ if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY)
     FetchContent_Declare(bgfx GIT_REPOSITORY https://github.com/bkaradzic/bgfx.cmake.git GIT_TAG ${FUNKGUI_BGFX_TAG}
                               GIT_SHALLOW TRUE SYSTEM EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(bgfx)
-    foreach(_t bgfx bx bimg)                                            # hidden symbols (K2 #26f)
+    foreach(_t bgfx bx bimg)                                            # hidden symbols
       set_target_properties(${_t} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     endforeach()
     # Linux (v0.11.0): the pinned bgfx warns under Clang 22 in its own sources (renderer_gl.cpp's
@@ -276,7 +276,7 @@ if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY)
   if(NOT EXISTS "${_fg_bgfx_src}/bgfx/include/bgfx/defines.h")
     message(FATAL_ERROR "FunkGui: cannot find bgfx's sources (bgfx_SOURCE_DIR='${_fg_bgfx_src}')")
   endif()
-  # FETCHCONTENT_SOURCE_DIR_BGFX bypasses GIT_TAG (B §7.2), so the API version is checked on every configure.
+  # FETCHCONTENT_SOURCE_DIR_BGFX bypasses GIT_TAG, so the API version is checked on every configure.
   file(STRINGS "${_fg_bgfx_src}/bgfx/include/bgfx/defines.h" _fg_api
        REGEX "define BGFX_API_VERSION UINT32_C\\(${FUNKGUI_BGFX_API}\\)")
   if(NOT _fg_api)

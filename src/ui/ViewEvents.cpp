@@ -88,7 +88,7 @@ namespace funkgui::ui
 
     // ---- dispatch -----------------------------------------------------------------------------------------------
 
-    // FIX-UI-D (#1): an event (input, a command, an a11y action) that starts while a rebuild the application asked for
+    // An event (input, a command, an a11y action) that starts while a rebuild the application asked for
     // from outside is pending rebuilds first, so its handlers, hit test and overlays are the current tree's.
     void View::Impl::beginDispatch()
     {
@@ -139,7 +139,7 @@ namespace funkgui::ui
         const auto hit = [&](auto& self_, uint32_t n) -> uint32_t
         {
             const Node& d = nodes[n];
-            if (!d.displayed || !d.sub.contains(x, y))   // FIX-UI-B (#14): culled like paint; empty when not finite
+            if (!d.displayed || !d.sub.contains(x, y))   // culled like paint; empty when not finite
                 return kNone;
             if (d.clipped && !d.clip.contains(p))
                 return kNone;
@@ -255,7 +255,7 @@ namespace funkgui::ui
         for (uint32_t k = target; k != kNone; k = nodes[k].parent)
             newChain.push_back(k);
         hoverIdent = ident;
-        for (uint32_t k : oldChain)                  // FIX-UI-B (#14): restyle the two chains only
+        for (uint32_t k : oldChain)                  // restyle the two chains only
             styleQueue.push_back(k);
         for (uint32_t k : newChain)
             styleQueue.push_back(k);
@@ -331,7 +331,7 @@ namespace funkgui::ui
         if (n != kNone)
             styleQueue.push_back(n);
         paintDirty = true;
-        // FIX-UI-D (#5): a focus()/blur() a blur or focus handler gives waits until this change has fired both events,
+        // A focus()/blur() a blur or focus handler gives waits until this change has fired both events,
         // then runs (in order, through runCommands' bounded rounds), so the events never cross
         ++focusDepth;
         struct Depth
@@ -359,7 +359,7 @@ namespace funkgui::ui
             runCommands();                           // (inside runCommands, its own loop takes them)
     }
 
-    // FIX-UI-C: document order, with each overlay's elements right after its anchor's subtree (HTML's popover
+    // Document order, with each overlay's elements right after its anchor's subtree (HTML's popover
     // order); overlays without an anchor in the tree (a modal, a placed rectangle) after everything, in layer order.
     void View::Impl::tabOrder(std::vector<uint32_t>& out) const
     {
@@ -442,7 +442,7 @@ namespace funkgui::ui
         const uint64_t toIdent = nodes[to].ident;
         setFocus(to, true);
         if (nodeByIdent(toIdent) == to && focusIdent == toIdent)   // (still the tree: a handler cannot rebuild
-                                                                 // here; FIX-UI-D: and a blur handler's focus() did
+                                                                 // here; and a blur handler's focus() did
                                                                  // not move it on)
         {
             // scroll its ancestors so it shows
@@ -485,7 +485,7 @@ namespace funkgui::ui
         for (int axis = 0; axis < 2; ++axis)
         {
             const float delta = axis == 0 ? dy : dx;
-            if (delta == 0.0f || !std::isfinite(delta))   // FIX-UI-B (#8)
+            if (delta == 0.0f || !std::isfinite(delta))
                 continue;
             for (uint32_t n = from; n != kNone; n = nodes[n].parent)
             {
@@ -515,7 +515,7 @@ namespace funkgui::ui
         }
         if (moved)
         {
-            // FIX-UI-B (#14): shifts of the scrolled subtree only (no text wrapped again, no order sorted again)
+            // Shifts of the scrolled subtree only (no text wrapped again, no order sorted again)
             for (uint32_t m : movedNode)
                 if (m != kNone)
                     afterScroll(m);
@@ -523,7 +523,7 @@ namespace funkgui::ui
         return moved;
     }
 
-    // FIX-UI-C (REVIEW-C #12): whole notches for a stepping control.
+    // Whole notches for a stepping control.
     void View::Impl::wheelNotches(uint32_t target, MouseWheelEvent& we)
     {
         const uint64_t ident = target == kNone ? 0 : nodes[target].ident;
@@ -573,7 +573,7 @@ namespace funkgui::ui
 
     bool View::Impl::clickAt(uint32_t n, ClickEvent& e) { return bubble(n, e, Slot::click); }
 
-    // ---- UI-COMPONENTS: tooltips and light dismiss -----------------------------------------------------------------
+    // ---- tooltips and light dismiss --------------------------------------------------------------------------------
 
     void View::Impl::hideTip()
     {
@@ -585,7 +585,7 @@ namespace funkgui::ui
         tipSuppressed = tipIdent != 0;
     }
 
-    // FIX-UI-C (REVIEW-C #3): a press is inside overlay k (layer k) when it hit k, or an overlay whose chain of
+    // A press is inside overlay k (layer k) when it hit k, or an overlay whose chain of
     // anchors leads into k (a nested popover, whichever was called first in build()), or an overlay above k that has
     // no anchor element (an overlay placed by rectangle, typically opened from k). An overlay whose anchors lead to
     // the tree outside k is not inside k.
@@ -889,7 +889,7 @@ namespace funkgui::ui
         {
             MouseWheelEvent w;
             w.view = { e.x, e.y };
-            w.dx = std::isfinite(e.dx) ? e.dx : 0.0f;   // FIX-UI-B (#8)
+            w.dx = std::isfinite(e.dx) ? e.dx : 0.0f;
             w.dy = std::isfinite(e.dy) ? e.dy : 0.0f;
             w.smooth = e.smooth;
             w.mods = e.mods;
@@ -1005,7 +1005,7 @@ namespace funkgui::ui
     void View::textComposition(const TextComposition& t)
     {
         auto& im = *impl_;
-        im.beginDispatch();                          // (FIX-UI-D: a pending rebuild first, then the focused element)
+        im.beginDispatch();                          // (a pending rebuild first, then the focused element)
         const uint32_t f = im.nodeByIdent(im.focusIdent);
         if (f == kNone)
         {
@@ -1094,7 +1094,7 @@ namespace funkgui::ui
     void View::a11yAction(uint32_t id, A11yAction action, double value)
     {
         auto& im = *impl_;
-        im.beginDispatch();                          // (FIX-UI-D: a pending rebuild first, then the element's id)
+        im.beginDispatch();                          // (a pending rebuild first, then the element's id)
         uint32_t n = kNone;
         for (uint32_t i = 0; i < im.nodes.size() && n == kNone; ++i)
         {
@@ -1135,7 +1135,7 @@ namespace funkgui::ui
         else if (action == A11yAction::showMenu && !im.nodes[n].disabled && d.hasHandlers && d.handlers
                  && d.handlers->has(Element::Slot::click))
         {
-            // FIX-UI-C: showMenu on an element without onA11yAction clicks it (a select opens its menu at its box)
+            // showMenu on an element without onA11yAction clicks it (a select opens its menu at its box)
             ClickEvent c;
             c.keyboard = true;
             const Rect b = im.screenBorder(n);

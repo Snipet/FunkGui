@@ -1,7 +1,7 @@
 // FUNKGUI_TEST name=fg.ui.fixtext.review timeout=300 gpu=0
 //
-// fg.ui.fixtext.review (FIX-TEXT): the REVIEW-E findings in the three text fields, one block each, from the reviewer's
-// reproducers (/scratchpad/review-e/r*.cpp) turned into spec rows. F1 a held double or triple press while the text
+// fg.ui.fixtext.review: a review's findings in the three text fields (v0.29.0), one block each, from the reviewer's
+// reproducers turned into spec rows. F1 a held double or triple press while the text
 // shrinks (Backspace, Ctrl+Z, a new value): no offset past the end, no lost bytes; F2 a NUL and malformed UTF-8 from
 // every entry of textInput (the one filter); F3 undo past a filtering onChange; F4 the wrap cache and
 // fonts::generation(); F5 stray continuation bytes and the caret; F6 a double press and a combining mark; F8 a long
@@ -411,7 +411,7 @@ int main(int argc, char** argv)
             return u;
         }, "");
 
-        // a value the application sets on its own (not an answer) is still one undoable step (FIX-UI-C)
+        // a value the application sets on its own (not an answer) is still one undoable step
         Line l("draft");
         HeadlessHost host(l.v, 0, 1.0f);
         host.setCommandKeyIsMeta(false);

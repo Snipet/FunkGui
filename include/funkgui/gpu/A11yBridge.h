@@ -19,7 +19,7 @@
 // value or checked state (titles notify through Component::setTitle). EditorHost calls it on a11yRevision() changes
 // and at <= 10 Hz for values. Message thread only. The Panel must outlive the bridge's children: clear() them first.
 //
-// FSynth G1, additive:
+// v0.15.0, additive:
 // - Roles: the six a11yrole constants map to juce::AccessibilityRole::{group, list, table, row, cell, editableText}.
 //   Each takes the focus action, as every interactive role does, and no press, toggle or menu action (a checkable
 //   item of any role keeps the toggle action). Nesting is by A11yItem::parent whatever the roles: a group's buttons,
@@ -41,7 +41,7 @@
 // On Linux this file compiles and runs as on macOS, as it did before: the components and their handlers are built
 // and no assistive technology reads them (JUCE 8.0.4 has no native accessibility there).
 //
-// Zoom (G7c, v0.8.0): items stay in the Panel's logical px (items(), and so EditorHost's A11Y_DUMP, do not change with
+// Zoom (v0.8.0): items stay in the Panel's logical px (items(), and so EditorHost's A11Y_DUMP, do not change with
 // the zoom); a child's bounds are the item's rectangle times scale() (editor px per logical px, 1 by default), as the
 // smallest integer rectangle containing it, and a nested child's are relative to its parent's scaled rectangle.
 
@@ -69,7 +69,7 @@ namespace funkgui
         void sync(juce::Component& editor, const std::vector<A11yItem>& items, Panel& panel);
         void clear();                                // removes and deletes every child
 
-        // G7c: editor px per logical px (EditorHost's zoom; not finite or <= 0 reads as 1). A change re-places every
+        // v0.8.0: editor px per logical px (EditorHost's zoom; not finite or <= 0 reads as 1). A change re-places every
         // child at once; the next sync() keeps the new scale.
         void  setScale(float editorPxPerLogicalPx);
         float scale() const noexcept { return scale_; }
@@ -78,7 +78,7 @@ namespace funkgui
         int  size() const noexcept { return static_cast<int>(children_.size()); }
         juce::Component* componentFor(uint32_t id) const noexcept;               // nullptr for an unknown id
         uint32_t rebuilds() const noexcept { return rebuilds_; }                 // structure syncs so far
-        // FSynth G1: how many times sync() dropped this item's accessibility handler since its component was made (a
+        // v0.15.0: how many times sync() dropped this item's accessibility handler since its component was made (a
         // change that alters the handler's shape: checkable, or a spoken value appearing or disappearing). 0 for an
         // unknown id, and again after a rebuild, which makes every component anew.
         uint32_t handlerEpoch(uint32_t id) const noexcept;

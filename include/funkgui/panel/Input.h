@@ -13,7 +13,7 @@ namespace funkgui
         bool shift = false, cmd = false, alt = false, ctrl = false;
     };
 
-    // F1: the mouse button of a press, its drags and its release. A host that cannot tell (a move with no button
+    // v0.27.0: the mouse button of a press, its drags and its release. A host that cannot tell (a move with no button
     // down, an old HeadlessHost call) says left. A Panel that never reads it behaves as before: EditorHost delivered a
     // middle press as a left one, and still delivers it, now with Button::middle. popup is unchanged and independent:
     // a right press is Button::right and popup; a ctrl-click is popup with Button::left.
@@ -25,7 +25,7 @@ namespace funkgui
         Mods   mods{};
         int    clicks = 1;
         bool   popup = false;                    // right-click or ctrl-click: the host menu, never a write
-        Button button = Button::left;            // F1: see Button
+        Button button = Button::left;            // see Button
     };
 
     struct WheelEvent
@@ -36,7 +36,7 @@ namespace funkgui
         Mods  mods{};
     };
 
-    // F1: a trackpad's pinch (JUCE's mouseMagnify). scale is the factor since the last event: > 1 opens (zoom in),
+    // v0.27.0: a trackpad's pinch (JUCE's mouseMagnify). scale is the factor since the last event: > 1 opens (zoom in),
     // < 1 closes. A browser reports a pinch as a wheel with Ctrl, so a web host never sends one.
     struct MagnifyEvent
     {
@@ -60,7 +60,7 @@ namespace funkgui
         bool     repeat = false;                 // v0.29.0: the key is held and the system repeats it (desktop)
     };
 
-    // What Panel::cursor() asks its host to show. The last four are FSynth G1's, appended: the first five keep their
+    // What Panel::cursor() asks its host to show. The last four are v0.15.0's, appended: the first five keep their
     // numbers. grab: an open hand over something that can be picked up. grabbing: the closed hand while it is carried.
     // copy: a drop here adds (an arrow with a plus). notAllowed: a drop here is refused.
     // EditorHost on macOS shows the system's cursors for all four. EditorHost on Linux shows JUCE's own hand for grab

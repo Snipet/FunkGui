@@ -48,7 +48,7 @@ int main(int argc, char** argv)
     HeadlessHost host(v, 0, 1.0f);
 
     // A rule `selector { margin-top: 7 }` in the View's sheet alone: which of `ids` it reaches.
-    // FIX-UI-D (REVIEW-F #7): `paint` sets a background instead, for the :hover rows: a margin under :hover moves the
+    // `paint` sets a background instead, for the :hover rows: a margin under :hover moves the
     // hovered boxes from under the pointer, and the View now hit-tests the hover again after such a layout.
     const auto reaches = [&](const char* selector, std::initializer_list<const char*> ids, bool paint = false)
     {

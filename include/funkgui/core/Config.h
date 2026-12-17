@@ -27,7 +27,7 @@
 
 // The static Objective-C class <OBJC_PREFIX><Root>, e.g. FUNKGUI_OBJC_NAME(RenderView) -> FcmpRenderView. The snapshot's
 // NativeSurface.mm and DisplayLink.mm declare their classes through it (G0's rename). Static names separate products,
-// not binaries (K2 #16): G7 replaces them with juce::ObjCClass runtime names whose roots are
+// not binaries: v0.7.0 replaces them with juce::ObjCClass runtime names whose roots are
 // FUNKGUI_OBJC_PREFIX_STR "RenderView_" and FUNKGUI_OBJC_PREFIX_STR "DisplayLinkTarget_" (02 §1.8).
 #define FUNKGUI_OBJC_NAME(root) FUNKGUI_DETAIL_CAT(FUNKGUI_OBJC_PREFIX, root)
 

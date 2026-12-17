@@ -23,7 +23,7 @@ namespace funkgui
 
     struct ValueText                        // no heap per frame (A §3.1)
     {
-        char value[24] = {};               // never contains the slot label (K1 #15)
+        char value[24] = {};               // never contains the slot label
         char unit[8] = {};
         char sub[40] = {};
         char spoken[64] = {};
@@ -71,7 +71,7 @@ namespace funkgui
 
         // Absolute handle drags: plot value → host01. A product returns false when the plot value is not the
         // parameter's own value (then the handle drags relatively). FCompressor: threshold via T_in; knee/range only
-        // with kFlagPlotIsPlain (02 §6.5, K1 #9).
+        // with kFlagPlotIsPlain (02 §6.5).
         virtual bool plotToHost01(float /*plotValue*/, float& /*host01*/) const { return false; }
     };
 }

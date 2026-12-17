@@ -92,7 +92,7 @@
 //   when it is seen.
 // - The event watch draws only on the main thread, never inside a frame, and not more often than every 4 ms, except
 //   for a size the window has not drawn yet (below).
-// - Live resize (v0.29.0, MAC-RESIZE). macOS and Windows resize a window inside a modal loop of the system's, where
+// - Live resize (v0.29.0). macOS and Windows resize a window inside a modal loop of the system's, where
 //   SDL's events still reach the event watch (macOS: windowDidResize sends RESIZED and PIXEL_SIZE_CHANGED for each
 //   step, and a 60 Hz timer sends EXPOSED; Windows likewise from WM_SIZE and its timer); each draws a frame here. The
 //   window's new size is on screen at once, the frame drawn for it later (Metal presents it from its command buffer,

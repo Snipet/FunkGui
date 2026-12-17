@@ -1,10 +1,10 @@
 #pragma once
 
 // One host parameter as the widgets see it (02 §5.2). Values are host-normalised 0..1 ("host01"). A port is a
-// reference owned elsewhere (K2 #27): FCompressor's processor owns one JuceParamPort per APVTS parameter and hands them
+// reference owned elsewhere: FCompressor's processor owns one JuceParamPort per APVTS parameter and hands them
 // out through ProcessorFacade::port(), so they outlive every editor; a probe's fake facade owns in-memory ports.
 // Widgets never write directly: every write goes through GestureController, which keeps the begin/set/end discipline
-// (A §3.5). There is no undo here (K2 #7): hosts record the gestures.
+// (A §3.5). There is no undo here: hosts record the gestures.
 //
 // Every call is message-thread only, like the JUCE calls it wraps.
 

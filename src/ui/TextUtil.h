@@ -162,7 +162,7 @@ namespace funkgui::ui::textutil
     }
 
     // The run of one class at offset i (a double press): [a, b); at a line's end, the run before it. Both ends are
-    // caret stops (FIX-TEXT, REVIEW-E F6: punctuation followed by a combining mark is one stop, never split), and an
+    // caret stops (punctuation followed by a combining mark is one stop, never split), and an
     // offset past the end is the end.
     inline void wordAt(const std::string& s, size_t i, size_t& a, size_t& b) noexcept
     {
@@ -287,7 +287,7 @@ namespace funkgui::ui::textutil
         return changed;
     }
 
-    // FIX-TEXT (REVIEW-E F2, F5): textInput's one rule for bytes entering it (typed, pasted, composed, adopted from the
+    // textInput's one rule for bytes entering it (typed, pasted, composed, adopted from the
     // application): sanitize() above, then each '\n' and '\t' becomes a space (one line). Returns whether anything
     // changed.
     inline bool sanitizeLine(std::string_view in, std::string& out)

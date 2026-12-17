@@ -5,7 +5,7 @@
 // so a headless frame and a live frame use the same glyph metrics and UVs. BgfxContext::createResources() uploads
 // atlas().pixels() into its R8 texture (HR baked inside BgfxContext).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G3 (src/text/FontService.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.3.0 (src/text/FontService.cpp).
 
 #include <funkgui/text/FontAtlasSdf.h>
 
@@ -36,7 +36,7 @@ namespace funkgui
     private:
         FontService() = default;
 
-        // Private state: completed by the implementing card (G3); not part of the frozen API.
+        // Private state: not part of the frozen API.
         FontAtlasSdf atlas_;
         bool     attempted_ = false;
         uint64_t hash_ = 0;

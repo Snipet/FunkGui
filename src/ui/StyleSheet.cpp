@@ -357,7 +357,7 @@ namespace funkgui::ui
                 return true;
             }
 
-            // FIX-UI-B (#11): parts[k] at n, then parts[k - 1], ... at n's parent, grandparent ... while they are joined
+            // parts[k] at n, then parts[k - 1], ... at n's parent, grandparent ... while they are joined
             // by '>' (one "child chain"). On a match, k is the chain's leftmost part and the result the node it matched;
             // null otherwise.
             const MatchNode* chainAt(const Selector& s, size_t& k, const MatchNode* n) noexcept
@@ -484,7 +484,7 @@ namespace funkgui::ui
         return entries_.back();
     }
 
-    // FIX-UI-B (#13a): setting a token to the kind and value it has changes nothing, its revision included (floats
+    // Setting a token to the kind and value it has changes nothing, its revision included (floats
     // compare by value; a NaN is never equal, so it always counts as a change).
     Tokens& Tokens::set(std::string_view name, Col c)
     {
@@ -574,7 +574,7 @@ namespace funkgui::ui
     void Tokens::clear()
     {
         if (entries_.empty())
-            return;                                  // FIX-UI-B (#13a): nothing changes
+            return;                                  // nothing changes
         entries_.clear();
         revision_ = detail::nextRevision();
     }
@@ -629,7 +629,7 @@ namespace funkgui::ui
     {
         if (uint64_t* refused = detail::buildRefusals(); refused != nullptr)
         {
-            // FIX-UI-B (#13b): inside a View's build(): refused (a scratch rule that belongs to no sheet)
+            // Inside a View's build(): refused (a scratch rule that belongs to no sheet)
             ++*refused;
             static thread_local Rule scratch(nullptr, std::string(), nullptr);
             scratch.style_ = Style();
@@ -637,7 +637,7 @@ namespace funkgui::ui
             return scratch;
         }
         auto& st = *state_;
-        // FIX-UI-D (#8): a slot a cleared group left, else a new one
+        // A slot a cleared group left, else a new one
         uint32_t index;
         if (!st.freeSlots.empty())
         {
@@ -691,7 +691,7 @@ namespace funkgui::ui
         return r;
     }
 
-    // FIX-UI-D (#8): from the kept parsed selectors, in source order (the order each live rule was added), the orders
+    // From the kept parsed selectors, in source order (the order each live rule was added), the orders
     // dense again.
     void detail::SheetState::reindex()
     {
@@ -736,7 +736,7 @@ namespace funkgui::ui
             Rule& r = st.rules[i];
             if (r.group_ == hash_ && !r.removed_)
             {
-                // FIX-UI-D (#8): inert, and its slot (memory, parsed selectors) free for the sheet's next rule
+                // Inert, and its slot (memory, parsed selectors) free for the sheet's next rule
                 r.removed_ = true;
                 r.style_ = Style();
                 r.fn_ = nullptr;
@@ -798,7 +798,7 @@ namespace funkgui::ui
         st.rules.clear();
         st.index.clear();
         st.errors.clear();
-        st.seq.clear();                              // FIX-UI-D (#8)
+        st.seq.clear();
         st.parsed.clear();
         st.freeSlots.clear();
         st.nextOrder = 0;

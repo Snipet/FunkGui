@@ -16,7 +16,7 @@
 //   fixed one keeps its own): small pictures of a layout that adapts.
 // - --hidden: every window is made hidden and still ticks and draws (WindowOptions::hidden and runHidden): what a
 //   machine on a shared display uses.
-// - --resize-sweep folder (v0.29.0, MAC-RESIZE): after the frames, the first window (a resizable Panel) is resized by
+// - --resize-sweep folder (v0.29.0): after the frames, the first window (a resizable Panel) is resized by
 //   the program through a sweep of logical sizes (down to its smallest in uneven steps, then up again, one by one px
 //   for a few steps), each followed by turns of the loop until the window has drawn that size; every such frame is
 //   written to <folder>/resize-<nnn>-<w>x<h>.png, and a line per step says the size asked, the Panel's and the
