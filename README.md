@@ -802,7 +802,12 @@ int main()
 window (`--windows N` opens N sections, each in a window of its own, in one `App`), and what the `Desktop` workflow
 keeps as an artifact for each platform. A
 gallery section's window cannot be resized: each section is a Panel of one fixed size. `--resize` shows a resizable
-Panel that draws its own bounds, made for looking at a live resize.
+Panel that draws its own bounds, made for looking at a live resize. A live resize draws a frame for every new size
+from inside the system's resize loop and, on macOS, shows a frame of another size than the window unscaled from its
+top-left corner; `FUNKGUI_RESIZE_TRACE=1` (the product's `ENV_PREFIX`) prints every resize event and frame, the
+switches `RESIZE_EVERY_STEP=0`, `RESIZE_GRAVITY=resize` and `RESIZE_FIXED_SCALE=0` turn each remedy off for a
+diagnosis (`src/desktop/HostWindow.cpp`, "Live resize"), and every example takes `--resize-sweep <folder>` to resize
+its first window through a sweep of sizes and write each frame.
 
 ```sh
 build-desktop/tools/GalleryDesktop/funkgui_gallery_desktop                    # F1/F2: sections, F3: the theme

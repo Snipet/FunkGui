@@ -516,6 +516,14 @@ foreach(_m IN LISTS _fg_core_modules _fg_other_modules)
   if(NOT WIN32)
     list(FILTER _cpp EXCLUDE REGEX "/src/${_m}/win/")
   endif()
+  # v0.29.0 (MAC-RESIZE): src/gpu/MetalLayerSetup.mm is FunkGui::desktop's one Objective-C file (the window's
+  # CAMetalLayer; src/gpu/MetalLayerSetup.h). It lives under src/gpu/ (where Objective-C may) but compiles only into
+  # the desktop target on Apple's platforms, never into FunkGui::gpu (a JUCE build compiles what it did before).
+  if(_m STREQUAL "gpu")
+    list(FILTER _mm EXCLUDE REGEX "/src/gpu/MetalLayerSetup\\.mm$")
+  elseif(_m STREQUAL "desktop" AND APPLE)
+    list(APPEND _mm ${PROJECT_SOURCE_DIR}/src/gpu/MetalLayerSetup.mm)
+  endif()
   if(_m STREQUAL "gpu")
     if(FUNKGUI_WITH_JUCE)
       list(FILTER _cpp EXCLUDE REGEX "/src/gpu/nojuce/")

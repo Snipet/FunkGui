@@ -21,6 +21,8 @@
 #include <SDL3/SDL_main.h>
 #if defined(__APPLE__)
   #include <SDL3/SDL_metal.h>
+
+  #include "../gpu/MetalLayerSetup.h"
 #endif
 
 #include <bgfx/bgfx.h>
@@ -29,6 +31,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -87,7 +90,31 @@
 // - A window that is hidden or minimised neither ticks nor draws (one made with runHidden does both while hidden).
 //   One that SDL reports occluded (wholly covered, or on another desktop) ticks and is not drawn, and is drawn again
 //   when it is seen.
-// - The event watch draws only on the main thread, never inside a frame, and not more often than every 4 ms.
+// - The event watch draws only on the main thread, never inside a frame, and not more often than every 4 ms, except
+//   for a size the window has not drawn yet (below).
+// - Live resize (v0.29.0, MAC-RESIZE). macOS and Windows resize a window inside a modal loop of the system's, where
+//   SDL's events still reach the event watch (macOS: windowDidResize sends RESIZED and PIXEL_SIZE_CHANGED for each
+//   step, and a 60 Hz timer sends EXPOSED; Windows likewise from WM_SIZE and its timer); each draws a frame here. The
+//   window's new size is on screen at once, the frame drawn for it later (Metal presents it from its command buffer,
+//   outside AppKit's transaction), so three remedies, each on by default and switchable through funkgui::env (read
+//   once, at open()) for a diagnosis:
+//   - RESIZE_EVERY_STEP (0 turns it off): an event whose window has a pixel size the window has not drawn is always
+//     drawn, never skipped by the 4 ms spacing (which a RESIZED could fall into, just after the timer's EXPOSED: the
+//     new size then waited up to 16 ms for the next timer with the old frame shown); and a RESIZED or
+//     PIXEL_SIZE_CHANGED for the size the last frame drew draws nothing (each step sends both: with vsync a second,
+//     identical frame waited for the display and held the next step back).
+//   - RESIZE_GRAVITY (macOS; auto, top, bottom, or resize for SDL's own): the layer's contentsGravity anchors a frame
+//     of another size than the layer at the window's top-left (src/gpu/MetalLayerSetup.h) instead of stretching it
+//     to the layer (Core Animation's default, which bgfx samples nearest-neighbour): between a step and its frame the
+//     old picture is cropped or uncovered at the right and bottom, not scaled, which read as the GUI shaking.
+//   - RESIZE_FIXED_SCALE (0 turns it off): a resizable window draws at exactly its wanted scale (the display's scale
+//     times the zoom), not at physH / logicalH; with a scale or zoom that is not a whole number the Panel's logical
+//     size is the pixels over the scale rounded, so that ratio changed a little at every step and the whole picture
+//     rescaled by a fraction of a pixel each time. Kept only while the drawable is within a pixel of that (a window
+//     the Panel's limits clamp keeps the old ratio). Input follows the same scale.
+//   RESIZE_TRACE=1 prints to stderr one line per event-watch frame and per resize event it did not draw for, and one
+//   per new drawable size a loop frame sees: the time, what, the window in points and px, the display scale, the
+//   Panel's logical size, the drawable bgfx was given, the scale drawn at, drawn or why not, ms since the last frame.
 
 namespace funkgui::desktop::detail
 {
@@ -129,6 +156,13 @@ namespace funkgui::desktop::detail
                       && kSdlCursorNs == SDL_SYSTEM_CURSOR_NS_RESIZE && kSdlCursorMove == SDL_SYSTEM_CURSOR_MOVE
                       && kSdlCursorNotAllowed == SDL_SYSTEM_CURSOR_NOT_ALLOWED
                       && kSdlCursorPointer == SDL_SYSTEM_CURSOR_POINTER);
+
+        // funkgui::env(name) is `value` exactly.
+        bool envIs(const char* name, std::string_view value)
+        {
+            const char* v = funkgui::env(name);
+            return v != nullptr && std::string_view(v) == value;
+        }
 
         std::string sdlError(const char* what)
         {
@@ -181,7 +215,7 @@ namespace funkgui::desktop::detail
             if (process().inFrame)
                 return true;
             if (HostWindow* w = findWindow(event->window.windowID))
-                w->frameAlone(nowMs());              // the window's own minimum spacing and gate apply
+                w->frameAlone(nowMs(), event->type); // the window's own minimum spacing and gate apply
             return true;
         }
 
@@ -576,8 +610,36 @@ namespace funkgui::desktop::detail
     // The frame's dpi (FrameInfo::dpi): the drawable's height in px over the logical height, 1 when not > 0.05.
     float HostWindow::frameDpi() const
     {
+        if (scaleIsFixed())
+            return static_cast<float>(wantedScale());
         const float d = logicalH > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH) : 1.0f;
         return d > 0.05f ? d : 1.0f;
+    }
+
+    // A resizable window draws at its wanted scale while the drawable is that scale times the Panel's size, give or
+    // take the rounding of the logical size (the top of this file, "Live resize").
+    bool HostWindow::scaleIsFixed() const
+    {
+        if (!fixedScale || !resizable || physW < 1 || physH < 1 || logicalW < 1 || logicalH < 1)
+            return false;
+        const double s = wantedScale();
+        if (s <= 0.05)
+            return false;
+        return std::fabs(static_cast<double>(physW) - static_cast<double>(logicalW) * s) < std::max(1.0, s * 0.5 + 1e-9)
+            && std::fabs(static_cast<double>(physH) - static_cast<double>(logicalH) * s) < std::max(1.0, s * 0.5 + 1e-9);
+    }
+
+    void HostWindow::traceResize(const char* what, double now, const char* status, double sinceMs) const
+    {
+        int ww = 0, wh = 0, pw = 0, ph = 0;
+        SDL_GetWindowSize(window, &ww, &wh);
+        SDL_GetWindowSizeInPixels(window, &pw, &ph);
+        std::fprintf(stderr,
+                     "resize %10.3f ms  %-12s window %dx%d pt %dx%d px  scale %.3f  panel %dx%d  drawable %dx%d  "
+                     "dpi %.4f  %s  +%.3f ms\n",
+                     now, what, ww, wh, pw, ph, displayScale(), logicalW, logicalH, physW, physH,
+                     static_cast<double>(frameDpi()), status,
+                     sinceMs);
     }
 
     // HostServices::dpi: in a frame (from step 3 on), that frame's; between frames, the next one's as far as it is
@@ -699,6 +761,8 @@ namespace funkgui::desktop::detail
             physW = pw;
             physH = ph;
             ctx.resizeWindow(nwh, physW, physH);
+            if (resizeTrace)
+                traceResize("drawable", lastFrameMs, "a frame for a new drawable size", lastFrameMs - prevFrameMs);
         }
         // The primary's vsync after any reset the context made: its registration, a resize, a promotion.
         const uint32_t rev = ctx.surfaceRevision(nwh);
@@ -807,17 +871,52 @@ namespace funkgui::desktop::detail
         }
     }
 
-    void HostWindow::frameAlone(double now)
+    void HostWindow::frameAlone(double now, uint32_t eventType)
     {
-        if (!open_ || (framed && now - lastFrameMs < kWatchMinMs))
+        if (!open_)
             return;
+        const char* what = eventType == SDL_EVENT_WINDOW_RESIZED              ? "RESIZED"
+                         : eventType == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED   ? "PIXEL_SIZE"
+                         : eventType == SDL_EVENT_WINDOW_EXPOSED              ? "EXPOSED"
+                                                                              : "event";
+        // A size the window has not drawn yet is never skipped, and a size event for the size the last frame drew
+        // draws nothing new (the top of this file, "Live resize").
+        int pw = 0, ph = 0;
+        const bool known = SDL_GetWindowSizeInPixels(window, &pw, &ph);
+        const bool newSize = known && (pw != physW || ph != physH);
+        const bool sizeEvent = eventType == SDL_EVENT_WINDOW_RESIZED || eventType == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+        if (everyStep && known && !newSize && sizeEvent && framed && haveDrawn && pw == diag.physW && ph == diag.physH)
+        {
+            ++diag.resizeSkipped;
+            if (resizeTrace)
+                traceResize(what, now, "skipped: the last frame drew this size", now - lastFrameMs);
+            return;
+        }
+        if (framed && now - lastFrameMs < kWatchMinMs && !(everyStep && newSize))
+        {
+            if (sizeEvent)
+                ++diag.resizeSkipped;
+            if (resizeTrace)
+                traceResize(what, now, "skipped: within 4 ms of the last frame", now - lastFrameMs);
+            return;
+        }
         const TurnScope scope;                       // a window closed by this frame is let go after it
         gate.lost();                                 // whatever was on screen, the event says to draw again
-        if (frame(now))
+        const double since = framed ? now - lastFrameMs : 0.0;
+        const bool submitted = frame(now);
+        if (submitted)
         {
             bgfx::frame();
             BgfxContext::get().afterFrame();
+            if (newSize)
+                ++diag.resizeFrames;
         }
+        else if (sizeEvent)
+            ++diag.resizeSkipped;
+        if (resizeTrace && open_)
+            traceResize(what, now, submitted ? (newSize ? "drawn (a new size)" : "drawn")
+                                             : "skipped: the frame drew nothing (hidden, occluded, no drawable)",
+                        since);
     }
 
     //==================================================================================================================
@@ -837,6 +936,7 @@ namespace funkgui::desktop::detail
         } guard(p.inFrame);
 
         const float dt = cadence.advance(now);
+        prevFrameMs = framed ? lastFrameMs : now;
         lastFrameMs = now;
         framed = true;
         diag.fps = cadence.fps();
@@ -1018,8 +1118,18 @@ namespace funkgui::desktop::detail
         SDL_GetWindowSize(window, &ww, &wh);
         const uint16_t mods = static_cast<uint16_t>(SDL_GetModState());
         PointerEvent p;
-        p.x = web::toLogical(static_cast<double>(wx), 0.0, static_cast<double>(ww), logicalW);
-        p.y = web::toLogical(static_cast<double>(wy), 0.0, static_cast<double>(wh), logicalH);
+        if (scaleIsFixed())
+        {
+            // The picture's own scale (the top of this file, "Live resize"): window units -> px -> logical px.
+            const double k = pixelDensity() / wantedScale();
+            p.x = static_cast<float>(static_cast<double>(wx) * k);
+            p.y = static_cast<float>(static_cast<double>(wy) * k);
+        }
+        else
+        {
+            p.x = web::toLogical(static_cast<double>(wx), 0.0, static_cast<double>(ww), logicalW);
+            p.y = web::toLogical(static_cast<double>(wy), 0.0, static_cast<double>(wh), logicalH);
+        }
         p.mods = modsFromSdl(mods, kApple);
         p.clicks = clicks;
         p.popup = popupFromSdl(sdlButton, mods, kApple);
@@ -1442,6 +1552,11 @@ namespace funkgui::desktop::detail
             return false;
         videoUp = true;
 
+        // The live-resize switches (the top of this file): read once a window, here, never while drawing.
+        resizeTrace = envIs("RESIZE_TRACE", "1");
+        everyStep = !envIs("RESIZE_EVERY_STEP", "0");
+        fixedScale = !envIs("RESIZE_FIXED_SCALE", "0");
+
         // The preferences (their file store first) and the theme.
         if (spec.prefsFile)
             installPrefsFile(spec.prefsOrganisation);
@@ -1539,6 +1654,19 @@ namespace funkgui::desktop::detail
         metalView = SDL_Metal_CreateView(window);
         nwh = metalView != nullptr ? SDL_Metal_GetLayer(metalView) : nullptr;
         static_cast<void>(props);
+        {
+            // A frame of another size than the layer is anchored, not stretched (the top of this file, "Live resize").
+            const char* g = funkgui::env("RESIZE_GRAVITY");
+            const std::string_view gravity = g != nullptr ? std::string_view(g) : std::string_view("auto");
+            const funkgui::detail::MetalGravity mode = gravity == "resize" ? funkgui::detail::MetalGravity::resize
+                                                     : gravity == "top"    ? funkgui::detail::MetalGravity::top
+                                                     : gravity == "bottom" ? funkgui::detail::MetalGravity::bottom
+                                                                           : funkgui::detail::MetalGravity::automatic;
+            const char* set = funkgui::detail::anchorMetalLayer(nwh, mode);
+            if (resizeTrace)
+                std::fprintf(stderr, "resize: the Metal layer's contentsGravity is %s (RESIZE_GRAVITY=%s)\n",
+                             set[0] != 0 ? set : "unchanged (no CAMetalLayer)", g != nullptr ? g : "auto");
+        }
 #elif defined(_WIN32)
         nwh = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
 #else
