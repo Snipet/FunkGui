@@ -201,6 +201,7 @@ namespace funkgui::desktop::detail
         bool   coalesce = false;                     // RESIZE_COALESCE=1 turns on
         bool   awaitingDrawable = false;             // the last frame found no framebuffer (one being made)
         bool   owesSize = false;                     // a size event was coalesced: the loop draws the latest size
+        double queuedMs = 1.0;                       // RESIZE_QUEUED_MS: a size event this soon after burstMs is queued
         double burstMs = -1.0;                       // when the watch's last frame ended, or the last event coalesced
         uint32_t queuedSizes = 0;                    // size events delivered within kQueuedMs of that (the trace's)
         Col    layerGround{ 0, 0, 0, 0 };            // macOS: the Metal layer's background colour last set

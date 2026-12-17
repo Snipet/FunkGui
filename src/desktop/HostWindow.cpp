@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -125,6 +126,9 @@
 //   RESIZE_COALESCE=1 (off by default; a measurement switch): such a queued size event is not drawn; the next event
 //   that arrives later (a step, the system's timer EXPOSED) or the loop's next turn draws the latest size, so the last
 //   step is always drawn (Diagnostics::resizeCoalesced counts them). A lone queued step then waits for that event.
+//   RESIZE_QUEUED_MS=<1..1000> sets what "queued" means (kQueuedMs, 1 ms, by default): how a system delivers a
+//   backlog differs (X11 hands the steps over back to back in one pump; Cocoa took longer than 1 ms between them on
+//   GitHub's macOS runner), so a measurement tries a few values, and the test uses a second.
 //   To test on a Mac with vsync: drag a window's corner fast with RESIZE_TRACE=1, then again with RESIZE_COALESCE=1
 //   too; drawn lines whose bgfx::frame() takes about a refresh (16 ms at 60 Hz) and are followed by queued events say
 //   the drawable queue is full and the picture trails the pointer, and whether coalescing shortens that is the answer.
@@ -939,7 +943,7 @@ namespace funkgui::desktop::detail
         // RESIZE_COALESCE=1: a size event delivered within kQueuedMs of the end of this watch's last frame (or of the
         // last event coalesced so) was queued while that frame ran; it is left for the next event that comes later (a
         // step, the system's timer EXPOSED) or the loop's next turn, which draw the latest size.
-        const bool queued = sizeEvent && burstMs >= 0.0 && now - burstMs <= kQueuedMs;
+        const bool queued = sizeEvent && burstMs >= 0.0 && now - burstMs <= queuedMs;
         if (queued)
         {
             ++queuedSizes;
@@ -1662,6 +1666,16 @@ namespace funkgui::desktop::detail
         everyStep = !envIs("RESIZE_EVERY_STEP", "0");
         fixedScale = !envIs("RESIZE_FIXED_SCALE", "0");
         coalesce = envIs("RESIZE_COALESCE", "1");
+        // RESIZE_QUEUED_MS=<1..1000>: how soon after the watch's frame a size event counts as queued (kQueuedMs when
+        // unset or not such a number). A whole number, so no locale reads it differently.
+        queuedMs = kQueuedMs;
+        if (const char* q = funkgui::env("RESIZE_QUEUED_MS"))
+        {
+            char* end = nullptr;
+            const long ms = std::strtol(q, &end, 10);
+            if (end != q && *end == '\0' && ms >= 1 && ms <= 1000)
+                queuedMs = static_cast<double>(ms);
+        }
 
         // The preferences (their file store first) and the theme.
         if (spec.prefsFile)

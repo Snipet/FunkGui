@@ -194,10 +194,15 @@ int main(int argc, char** argv)
     {
         FnView view([](BuildContext&) { return corners(); }, ViewOptions{ 400, 300, 200, 150, true, 1.0f });
         T::setEnv("FUNKGUI_RESIZE_COALESCE", "1");
+        // What counts as queued is a time (1 ms by default), and how long a system takes to hand over the next step
+        // is the system's: on GitHub's macOS runner the three steps came more than 1 ms apart and none was coalesced.
+        // A second makes every step of the burst queued on any machine, so the rule itself is what the rows judge.
+        T::setEnv("FUNKGUI_RESIZE_QUEUED_MS", "1000");
         funkgui::envReload();
         funkgui::desktop::Window* w =
             app.open(view, { .title = "coalesce", .themeIndex = 0, .hidden = true, .runHidden = true });
         T::unsetEnv("FUNKGUI_RESIZE_COALESCE");
+        T::unsetEnv("FUNKGUI_RESIZE_QUEUED_MS");
         funkgui::envReload();
         P.eq("coalesce.open", w != nullptr, 1);
         if (w == nullptr)

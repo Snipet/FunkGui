@@ -229,7 +229,8 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   clamp takes the pointer at the scale it is drawn at; on macOS the Metal layer's background is the theme's ground
   (the strip a smaller stale frame leaves uncovered); `RESIZE_TRACE` gives each frame's `bgfx::frame()` time and the
   size events queued behind it, and `RESIZE_COALESCE=1` (off by default) draws only the latest of those
-  (`Diagnostics::resizeCoalesced`, `fg.desktop.resize.switches`).
+  (`Diagnostics::resizeCoalesced`, `fg.desktop.resize.switches`; `RESIZE_QUEUED_MS` sets how soon after a frame an
+  event counts as queued, 1 ms by default).
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
 24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;
