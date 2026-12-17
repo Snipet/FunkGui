@@ -1,4 +1,4 @@
-// UI-COMPONENTS: the components' default rules in StyleSheet::defaults() (include/funkgui/ui/Components.h "Styles"),
+// The components' default rules in StyleSheet::defaults() (include/funkgui/ui/Components.h "Styles"),
 // and the tooltip's element.
 
 #include "ViewImpl.h"
@@ -238,7 +238,7 @@ namespace funkgui::ui
         bool gRegistered = false;                    // defaults() is process-wide by design (StyleSheet.h)
     }
 
-    // FIX-UI-C (B2a #3): the derived tokens, one definition (the rules above read the same functions).
+    // The derived tokens, one definition (the rules above read the same functions).
     void addComponentTokens(Tokens& t)
     {
         struct Derived

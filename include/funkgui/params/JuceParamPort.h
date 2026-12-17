@@ -1,7 +1,7 @@
 #pragma once
 
-// A ParamPort over a JUCE parameter (02 §5.2; K1 #33). Core, no GPU: it needs juce_audio_processors, which FunkGuiCore
-// links. The parameter is a reference owned by the processor, which also owns the port (K2 #27): construct one port per
+// A ParamPort over a JUCE parameter (02 §5.2). Core, no GPU: it needs juce_audio_processors, which FunkGuiCore
+// links. The parameter is a reference owned by the processor, which also owns the port: construct one port per
 // APVTS parameter after the processor's parameters exist, and destroy the ports before the parameters. The header
 // needs only a forward declaration of the JUCE type; JuceParamPort.cpp includes JUCE.
 //

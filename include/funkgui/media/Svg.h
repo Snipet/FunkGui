@@ -132,7 +132,7 @@ namespace funkgui::media
         // When Lq changes the same id is set again (one upload), so the id is stable for the SvgPicture's life.
         uint32_t idFor(float logicalW, float logicalH, float dpi);
 
-        // Variants (v0.29.0, FIX-UI-B): one picture drawn at several sizes and tints at once (one SvgPicture in several
+        // Variants (v0.29.0): one picture drawn at several sizes and tints at once (one SvgPicture in several
         // ui::svg() elements). Each (raster size on the ladder above, tint colour and mode, or no tint) is a variant
         // with a registry id of its own, rasterised once and kept: this call answers that variant's id (0 as idFor()
         // above), rasterising only when the variant is new. setTint() and id() are not involved (the single-raster API
@@ -144,7 +144,7 @@ namespace funkgui::media
         static constexpr int kMaxVariants = 8;
         uint32_t idFor(float logicalW, float logicalH, float dpi, const Col* tint, Tint mode = Tint::currentColor);
         void     beginPlacement() noexcept { ++pass_; }
-        // FIX-UI-D: pins held by a consumer across other consumers' placements. A consumer that keeps drawing a variant
+        // Pins held by a consumer across other consumers' placements. A consumer that keeps drawing a variant
         // (each ui::View pins the ids its svg elements show, for as long as they show them) pins its id here: a pinned
         // variant of any SvgPicture is never trimmed, so one picture shown by two Views (two windows) keeps both Views'
         // variants (the cache holds more than kMaxVariants while pins and the current pass need them). Counted (each

@@ -312,7 +312,7 @@ int main(int argc, char** argv)
         P.eq("lerp.gradient_stop", mg.visual.backgroundGradient.stops[1].col.r, 128);
     }
 
-    // ---- outline (UI-CORE addition) ---------------------------------------------------------------------------------
+    // ---- outline ----------------------------------------------------------------------------------------------------
     {
         Style a;
         a.outline(2.0f, Col{ 255, 0, 0, 255 }, 3.0f);
@@ -330,7 +330,7 @@ int main(int argc, char** argv)
         P.eq("outline.reset", c.visual.outlineWidth == 0.0f && !c.has(Prop::outlineWidth), 1);
     }
 
-    // ---- FIX-UI-A: textStyle() and usedLineHeight() are finite and sane whatever was set ------------------------------
+    // ---- textStyle() and usedLineHeight() are finite and sane whatever was set ----------------------------------------
     {
         const float inf = INFINITY, nan = NAN;
         int k = 0;

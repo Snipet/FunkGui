@@ -1,6 +1,6 @@
 // FUNKGUI_TEST name=fg.examples.resize timeout=600 gpu=0
 //
-// fg.examples.resize (v0.29.0, MAC-RESIZE): the layout of the Notes application (examples/app) and of the flexbox
+// fg.examples.resize (v0.29.0): the layout of the Notes application (examples/app) and of the flexbox
 // example through a live resize, one logical px at a time, headless (HeadlessHost; no window, no GPU). A desktop
 // window's resize is a run of Panel::resize() calls each followed by one frame (src/desktop/HostWindow.cpp, the
 // event watch); what the View lays out in that one frame is what is shown. For each Panel, at dpi 1 and 2, the width

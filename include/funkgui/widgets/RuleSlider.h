@@ -10,9 +10,9 @@
 // Shift 0.005, non-smooth ×4) or one detent per notch; hybrid end cells entered 18 px past a range edge; locked,
 // derived and n/a refuse every write (the right-click host menu still works). Keys: 02 §8.9.
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G5 (src/widgets/RuleSlider.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.5.0 (src/widgets/RuleSlider.cpp).
 //
-// G5's choices where 02 is silent (fg.ruleslider.input pins them):
+// v0.5.0's choices where 02 is silent (fg.ruleslider.input pins them):
 // - The view is re-read (ValueModel::key()) in tick() and at the start of every input call; const calls (draw, a11y,
 //   specLine, hit tests) use the view of the last re-read. The constructor reads it once, so a new slider draws at once.
 // - Hybrid end cells are laid out in array order, left to right: endLo[0] is the leftmost (outermost) low cell and
@@ -35,7 +35,7 @@
 #include <funkgui/a11y/A11yItem.h>
 #include <funkgui/core/Geometry.h>
 #include <funkgui/panel/Input.h>
-#include <funkgui/widgets/ModOverlay.h>                  // FSynth G2
+#include <funkgui/widgets/ModOverlay.h>                  // v0.16.0
 #include <funkgui/widgets/ValueModel.h>
 
 #include <cstddef>
@@ -95,7 +95,7 @@ namespace funkgui
         const SlotGeom& geom() const noexcept { return geom_; }
         uint32_t a11yId() const noexcept { return a11yId_; }
 
-        // ---- G5 additions (additive API, flagged in the S4.3 handoff) ------------------------------------------------
+        // ---- v0.5.0 additions (additive API) -------------------------------------------------------------------------
 
         // Pointer hover inside the slot (the Panel forwards pointerMove to the slider under the pointer): the hovered
         // detent label draws ink70 (02 §8.1). pointerExit clears it.
@@ -119,10 +119,10 @@ namespace funkgui
         static constexpr float kEndCell    = 16.0f;    // hybrid end cell width (02 §8.1)
         static constexpr float kEndGap     = 4.0f;     // gap between the end cells and the continuous part
 
-        // ---- FSynth G2 additions: the modulation band ---------------------------------------------------------------
+        // ---- v0.16.0 additions: the modulation band -----------------------------------------------------------------
         // A 2 px band at trackY()+6 from lo to hi (signal; ink16 when inert; the edited route's band in accent while
         // editing) and a 1 x 5 live tick at `live` when liveValid. Nothing is drawn, and nothing moves, while the
-        // overlay is null or has no routes, so every frame a RuleSlider drew before G2 is unchanged.
+        // overlay is null or has no routes, so every frame a RuleSlider drew before v0.16.0 is unchanged.
         // (FSynth 02 §4.1, §14.1.) Track space maps onto the drawn track as the caret's does: x + t * w, or the
         // continuous part between a hybrid's end cells. A band narrower than 2 px is drawn 2 px wide, centred, so a
         // route at depth 0 is seen. The live tick runs from trackY()+5 to +10 and is a live primitive (MOD_DOT) drawn
@@ -134,7 +134,7 @@ namespace funkgui
         bool bandContains(Point) const;                 // {x, trackY()+3, w, 8}: a product's depth drag
 
     private:
-        // Private state: completed by the implementing card (G5); not part of the frozen API.
+        // Private state: not part of the frozen API.
         enum class Drag : uint8_t { none, continuous, stepped, label, hybrid };
         enum class Write : uint8_t { tap, drag, wheel };
 
@@ -195,7 +195,7 @@ namespace funkgui
         float wheelAcc_ = 0.0f;                        // smooth wheel accumulation (stepped, hybrid cells and edges)
         double wheelLast_ = -1.0;                      // nowSec of the last wheel event
 
-        // FSynth G2: the modulation band.
+        // v0.16.0: the modulation band.
         float bandX(float t) const noexcept;           // track position -> x on the drawn track
         void  drawMod(Canvas&, const Theme&) const;    // the band, the edited band and the live tick
 

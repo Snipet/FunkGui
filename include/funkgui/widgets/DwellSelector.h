@@ -6,10 +6,10 @@
 // The crossfade amount eases with tau through funkgui::ease and snaps within 1e-3, so it settles exactly with a fixed
 // dt. Draw outgoing() at 1 - amount() and incoming() at amount().
 //
-// Declared in G2 (v0.2.0, frozen at FZ1). A template, so the implementing card (G6) adds the member bodies to this
+// Declared in v0.2.0 (frozen since). A template, so v0.6.0 added the member bodies to this
 // header.
 //
-// G6's choices where 02 is silent (fg.dwell pins them):
+// v0.6.0's choices where 02 is silent (fg.dwell pins them):
 // - The target is the held view, else the touched view while its dwell lasts, else the pinned view. incoming() is the
 //   target from the moment a call changes it (input goes to the target at once, 02 §7.1); tick() only moves time.
 // - Releasing a hold (hold(nullopt)) touches the released view, so it stays for the dwell after the drag (HR's
@@ -43,15 +43,15 @@ namespace funkgui
         V     incoming() const;
         V     outgoing() const;
         float amount() const;                    // draw outgoing at 1-amt, incoming at amt
-        bool  settled() const;                   // amount() == 1 and no dwell pending (G2 addition, for wantsFullRate)
+        bool  settled() const;                   // amount() == 1 and no dwell pending (v0.2.0, for wantsFullRate)
 
-        // ---- G6 additions (additive API) -------------------------------------------------------------------------
+        // ---- v0.6.0 additions (additive API) ---------------------------------------------------------------------
         V     pinned() const { return pinned_; }
         std::optional<V> held() const { return held_; }
         float dwellLeft() const noexcept { return touched_ ? touchLeft_ : 0.0f; }   // seconds; 0 when none pending
 
     private:
-        // Private state: completed by the implementing card (G6); not part of the frozen API.
+        // Private state: not part of the frozen API.
         V     target() const;
         void  retarget(bool instant);
 
@@ -68,7 +68,7 @@ namespace funkgui
 
     using ScreenFader = DwellSelector<int>;      // pin() only; tau 0.12 s (§7.1)
 
-    inline constexpr float kScreenFadeTau = 0.12f;   // ScreenFader(screen, kScreenFadeTau) (02 §7.1; G6 addition)
+    inline constexpr float kScreenFadeTau = 0.12f;   // ScreenFader(screen, kScreenFadeTau) (02 §7.1; v0.6.0 addition)
 
     // ---- members ----------------------------------------------------------------------------------------------------
 

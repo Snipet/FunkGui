@@ -22,7 +22,7 @@ namespace funkgui
 {
     class ParamPort;
 
-    // ---- Web Sprint B additions (v0.12.0; FCompressor ADR-93) -------------------------------------------------------
+    // ---- Additions (v0.12.0; FCompressor ADR-93) --------------------------------------------------------------------
     // What the service calls at the end of HostServices take: plain structs, every text UTF-8.
 
     // The services a host can offer: HostServices::services() is a mask of these bits.
@@ -105,14 +105,14 @@ namespace funkgui
                                                          // editor's next frame at the next tick (0.25.0)
         virtual double nowSeconds() const = 0;           // wall clock (EditorHost) or simulated (HeadlessHost)
 
-        // A batch of writes to several parameters (K2 #23; G2 addition). GestureController::tapMany brackets its
+        // A batch of writes to several parameters (v0.2.0 addition). GestureController::tapMany brackets its
         // writes with these, so the product can hold the audio thread on the previous parameter set until the whole
         // set is written (FCompressor: ProcessorFacade::beginBatch/endBatch, where endBatch raises the engine snap).
         // Calls nest, and every beginBatch is matched by one endBatch.
         virtual void   beginBatch() = 0;
         virtual void   endBatch() = 0;
 
-        // ---- G7b additions (v0.7.1). Not pure: a host written before them keeps compiling and gets the defaults. ----
+        // ---- v0.7.1 additions. Not pure: a host written before them keeps compiling and gets the defaults. -----------
 
         // The index of the Theme the Panel's next draw() receives (Theme::byIndex; 0 .. Theme::kCount - 1). Valid from
         // attach() on and at any time: in tick(), in draw(), in an input handler. EditorHost: its <PREFIX>UI_THEME
@@ -125,12 +125,12 @@ namespace funkgui
         // The juce::Component that owns the Panel's window, to anchor a juce::PopupMenu
         // (PopupMenu::Options::withTargetComponent) or parent a juce::FileChooser. EditorHost returns itself, valid for
         // as long as the Panel is attached. nullptr when there is no window (HeadlessHost; the default): the Panel
-        // then shows no menu and no chooser. Its coordinates are editor px (G7c): under a UI zoom, the Panel's
+        // then shows no menu and no chooser. Its coordinates are editor px (v0.8.0): under a UI zoom, the Panel's
         // position (x, y) is (x, y) * ownerComponent()->getWidth() / width() there. Anchoring to the component itself
         // needs no conversion.
         virtual juce::Component* ownerComponent() { return nullptr; }
 
-        // ---- G7c additions (v0.8.0; FCompressor ADR-68 UI zoom). Not pure: defaults 100 / no-op / empty. ------------
+        // ---- v0.8.0 additions (FCompressor ADR-68 UI zoom). Not pure: defaults 100 / no-op / empty. -----------------
         //
         // A UI zoom scales the whole window uniformly (its size, the render density, input and accessibility
         // coordinates) while the Panel keeps its fixed logical size and draws, hit-tests and lists accessibility in
@@ -160,7 +160,7 @@ namespace funkgui
         // Default: true.
         virtual bool zoomFits(int /*percent*/) const { return true; }
 
-        // ---- Web Sprint B additions (v0.12.0; FCompressor ADR-93). Not pure: the defaults refuse. -------------------
+        // ---- Additions (v0.12.0; FCompressor ADR-93). Not pure: the defaults refuse. --------------------------------
         //
         // A popup menu, a file chooser and the clipboard as plain calls (the request types are above the class), so a
         // Panel needs no JUCE and no ownerComponent() for them, a host without JUCE can serve them, and HeadlessHost
@@ -232,7 +232,7 @@ namespace funkgui
            #endif
         }
 
-        // ---- FSynth G1 additions. Not pure: a host written before them compiles and gets the defaults. ---------------
+        // ---- v0.15.0 additions. Not pure: a host written before them compiles and gets the defaults. -----------------
 
         // Reading the clipboard: the system clipboard's plain text as UTF-8, the read beside copyText (v0.12.0); empty
         // when it holds no text or the host cannot read it. Synchronous; message thread.

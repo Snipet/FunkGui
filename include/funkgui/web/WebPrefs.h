@@ -1,6 +1,6 @@
 #pragma once
 
-// Preferences in the browser (v0.13.0; FunkGui::web; FCompressor ADR-93, web Sprint C): a UiPreferences::Backend over
+// Preferences in the browser (v0.13.0; FunkGui::web; FCompressor ADR-93): a UiPreferences::Backend over
 // window.localStorage, the durable store a JUCE-free build lacks (prefs/UiPreferences.h, "Storage backends"). A
 // product calls installLocalStoragePrefs() once, before it constructs its Panel: a Panel may read a preference while
 // it is constructed, and setBackend() copies nothing from the store it replaces.

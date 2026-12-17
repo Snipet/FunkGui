@@ -1,7 +1,7 @@
 #pragma once
 
 // The preset database: every user preset, a synced copy of the factory bank (so search and tags cover it), the colour
-// tags and their labels, and each preset's attributes. (HardwareReverb Source/presets/PresetStore.h; G8: the product
+// tags and their labels, and each preset's attributes. (HardwareReverb Source/presets/PresetStore.h; v0.8.0: product
 // comes from ProductConfig, and schema v2 adds the attributes.)
 //
 // SQLite, from the macOS system library. One connection per process, shared by every plugin instance in it: hold a
@@ -19,7 +19,7 @@
 // Every mutation returns false and sets lastError() rather than throwing, and nothing here may crash the host: a file
 // that cannot be opened, or fails its integrity check, is set aside and replaced; if no file can be written at all (a
 // sandboxed host, a read-only home), the store runs on an in-memory database with the factory bank and says so through
-// isPersistent() (K2 #19).
+// isPersistent().
 
 #include <funkgui/presets/PresetTypes.h>
 #include <cstdint>

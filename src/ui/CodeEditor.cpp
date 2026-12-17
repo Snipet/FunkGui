@@ -1,5 +1,5 @@
 // ui::codeEditor: funkgui::TextEditor hosted in a canvas() element (include/funkgui/ui/CodeEditor.h). Moved out of
-// ComponentText.cpp, where it was UI-COMPONENTS' textArea.
+// ComponentText.cpp, where it was the first textArea.
 
 #include <funkgui/canvas/Canvas.h>
 #include <funkgui/core/Col.h>
@@ -115,7 +115,7 @@ namespace funkgui::ui
             }
             if (!(border.w > 0.0f))
                 return;
-            // FIX-TEXT (REVIEW-E F9), FIX-UI-D: the element's content box as the layout resolved it (what the paint
+            // The element's content box as the layout resolved it (what the paint
             // callback is given), exactly
             const Rect cb = v.contentBounds(id);
             if (!sameRect(cb, st.ed->bounds()))
@@ -257,7 +257,7 @@ namespace funkgui::ui
                 ted.draw(c, faded(sp->theme, info.opacity), false);
                 return;
             }
-            // FIX-TEXT (F9): the layout moved or resized it since the editor last had its box (a scroll, a restyle,
+            // The layout moved or resized it since the editor last had its box (a scroll, a restyle,
             // the first frame): drawn in the box it is given, and left as it was (draw() changes no state; the next
             // tick, event or build gives it the box).
             const Rect had = ted.bounds();
@@ -270,7 +270,7 @@ namespace funkgui::ui
         e.id(id).type("codeeditor").textInput().cursor(Cursor::text).role(a11yrole::editableText);
         e.a11yValueFn([sp] { return sp->value; });   // read when accessibility asks, not copied per build
         const TextEditorOptions& eo = ed->options();
-        e.a11yReadOnly(eo.readOnly);                 // FIX-UI-D (REVIEW-E F7): announced as not editable
+        e.a11yReadOnly(eo.readOnly);                 // announced as not editable
         const bool blinks = focused && eo.blinkCaret && eo.blinkPeriod > 0.0f && std::isfinite(eo.blinkPeriod);
         if (blinks)
             e.animate(eo.blinkPeriod * 0.5f, st.blinkOrigin);

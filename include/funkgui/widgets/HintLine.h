@@ -5,9 +5,9 @@
 // what is left to 0.4 s (HR :1668). A mouse-down with no mouse-move ever seen (a touch screen or a tablet) switches to
 // always-chrome, where every slot shows its hover chrome (HR :1488). Probes start without the hint (02 §3.7 rule 6).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G6 (src/widgets/HintLine.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.6.0 (src/widgets/HintLine.cpp).
 //
-// G6's choices where 02 is silent (fg.dwell's hint.* rows and fg.gallery.hint pin them):
+// v0.6.0's choices where 02 is silent (fg.dwell's hint.* rows and fg.gallery.hint pin them):
 // - tick(dt) counts the hint down by dt (dt <= 0 or NaN: nothing), whether or not the pointer ever arrives (HR: gating
 //   it on a move held full rate forever on an untouched panel). The hint is active() while time is left, and
 //   wantsFullRate() is active(): the hint's fade is the panel's only reason to redraw.
@@ -39,7 +39,7 @@ namespace funkgui
         bool alwaysChrome() const;
         void draw(Canvas&, const Theme&, float x, float y, float maxW, const char* spec) const;   // kLabel ink32
 
-        // ---- G6 additions (additive API) -------------------------------------------------------------------------
+        // ---- v0.6.0 additions (additive API) ---------------------------------------------------------------------
 
         float remaining() const noexcept { return left_; }   // seconds of hint left (0 once expired or skipped)
         float alpha() const noexcept;                         // the hint's fade, min(1, remaining / 0.4)
@@ -47,7 +47,7 @@ namespace funkgui
         static constexpr float kCut = 0.4f;      // what the first move leaves of the hint, and its fade-out time (HR)
 
     private:
-        // Private state: completed by the implementing card (G6); not part of the frozen API.
+        // Private state: not part of the frozen API.
         const char* firstRun_;
         float       left_;
         bool        moved_ = false;              // a mouse move was ever noted

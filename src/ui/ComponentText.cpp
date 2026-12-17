@@ -1,4 +1,4 @@
-// UI-COMPONENTS: textInput (a single-line field with its own editing model). include/funkgui/ui/Components.h. (The
+// textInput (a single-line field with its own editing model). include/funkgui/ui/Components.h. (The
 // multi-line fields are TextArea.cpp and CodeEditor.cpp.)
 //
 // textInput keeps its own model rather than text::LineEdit's: LineEdit holds printable ASCII with an all-or-nothing
@@ -102,11 +102,11 @@ namespace funkgui::ui
 
         enum class EditKind : uint8_t { none, typing, back, fwd, other };
 
-        // FIX-TEXT (REVIEW-E F3): what the field last told onChange, until the next build adopts (or confirms) the
+        // What the field last told onChange, until the next build adopts (or confirms) the
         // application's answer.
         enum class Reported : uint8_t { none, edit, undo };
 
-        // FIX-UI-C (REVIEW-C #6): undo stores what each edit removed and inserted (not the whole text), bounded in
+        // Undo stores what each edit removed and inserted (not the whole text), bounded in
         // bytes as well as in steps.
         struct Step
         {
@@ -138,12 +138,12 @@ namespace funkgui::ui
         };
 
         constexpr size_t kMaxUndo = 100;             // steps
-        constexpr size_t kUndoBytes = 4u << 20;      // FIX-UI-C: bytes of removed + inserted text the steps keep
-        constexpr size_t kCutBytes = 512;            // FIX-UI-C: a longer shown text is painted from its visible part
+        constexpr size_t kUndoBytes = 4u << 20;      // bytes of removed + inserted text the steps keep
+        constexpr size_t kCutBytes = 512;            // a longer shown text is painted from its visible part
         constexpr const char* kBullet = "\xE2\x80\xA2";   // U+2022, in the bundled atlas
 
         // What the field shows: the text (bullets for a password), with a composition at the caret (bullets too for a
-        // password: FIX-UI-C, REVIEW-C #13), into `out`. compFrom/compTo: the composition's bytes in it.
+        // password), into `out`. compFrom/compTo: the composition's bytes in it.
         struct Shown
         {
             int compFrom = -1, compTo = -1;
@@ -371,7 +371,7 @@ namespace funkgui::ui
 
             bool undoRedo(bool isUndo)
             {
-                // FIX-TEXT (F1's rule here too): a step that does not describe the text drops the history
+                // As in TextArea.cpp: a step that does not describe the text drops the history
                 const auto fits = [this](const Step& s, const std::string& now)
                 {
                     return s.at >= 0 && static_cast<size_t>(s.at) <= st->text.size()
@@ -446,7 +446,7 @@ namespace funkgui::ui
                         int to;
                         if (lineMod)
                             to = right ? n : 0;
-                        else if (wordMod && !opt.password)    // FIX-UI-C (#13): no word stops in a password
+                        else if (wordMod && !opt.password)    // no word stops in a password
                             to = right ? wordRight(st->text, st->caret) : wordLeft(st->text, st->caret);
                         else if (wordMod)
                             to = right ? n : 0;
@@ -516,7 +516,7 @@ namespace funkgui::ui
                         }
                         if (c == U'v')
                         {
-                            // FIX-TEXT: the field's one filter (textutil::sanitizeLine: a line break or a tab becomes
+                            // The field's one filter (textutil::sanitizeLine: a line break or a tab becomes
                             // a space, every other C0 control and DEL is dropped, invalid UTF-8 becomes U+FFFD)
                             std::string one;
                             textutil::sanitizeLine(h != nullptr ? h->clipboardText() : std::string(), one);
@@ -542,10 +542,10 @@ namespace funkgui::ui
             }
         };
 
-        // FIX-UI-C: a value the application changed (not an edit of the field): one undoable step over the part that
+        // A value the application changed (not an edit of the field): one undoable step over the part that
         // differs (common prefix and suffix kept), so Cmd-Z still brings back what was there. `value` is already
         // filtered (sanitizeLine).
-        // FIX-TEXT (REVIEW-E F3): the application's answer to the field's own report is not a new step: an answer to
+        // The application's answer to the field's own report is not a new step: an answer to
         // an edit (a length cap, upper-casing, digits only) becomes that edit's step (the step now goes from the text
         // before the edit to the value; it leaves the history when they are equal), and an answer to an undo or a redo
         // is taken as it is (the redo steps, made for the text the application did not keep, are dropped). So undo
@@ -659,7 +659,7 @@ namespace funkgui::ui
                       std::function<void(const std::string&)> onChange, TextInputOptions options)
     {
         TextInputState& st = cx.state<TextInputState>(id);
-        // FIX-TEXT (REVIEW-E F2, F5): every byte that enters the field goes through sanitizeLine (here: the
+        // Every byte that enters the field goes through sanitizeLine (here: the
         // application's value), so the text is valid UTF-8 with no control character
         if (!st.init)
         {
@@ -698,7 +698,7 @@ namespace funkgui::ui
         std::string& shown = st.shown;
         const Shown sh = makeShown(st.text, st.caret, st.comp, pw, focused, shown);
         const int compShown = sh.compFrom >= 0 ? sh.compTo - sh.compFrom : 0;
-        // the pen after each shown code point, once (FIX-UI-C: every x below reads it; no prefix is measured again)
+        // the pen after each shown code point, once (every x below reads it; no prefix is measured again)
         st.pens.resize(shown.size() + 1);
         const size_t cps = shown.empty() ? 0
                                          : text::positions(textAtlas(), shown.c_str(), ts, st.pens.data(), st.pens.size());
@@ -742,11 +742,11 @@ namespace funkgui::ui
         else
             st.scrollX = 0.0f;
 
-        // FIX-UI-C (REVIEW-C #6): a long text is painted from the code points in view only (with a margin), so a
+        // A long text is painted from the code points in view only (with a margin), so a
         // repaint (a caret blink, a transition's frame) costs what the field shows, not the text's length
         size_t from = 0, to = shown.size();
         float fromX = 0.0f;
-        if (shown.size() > kCutBytes && fb.w > 0.0f && cps > 0)   // FIX-TEXT (F2): no pens, nothing to cut
+        if (shown.size() > kCutBytes && fb.w > 0.0f && cps > 0)   // no pens, nothing to cut
         {
             const float x0 = st.scrollX - 16.0f, x1 = st.scrollX + fb.w + 16.0f;
             size_t k = 0;                            // code points before byte i
@@ -787,7 +787,7 @@ namespace funkgui::ui
                                                  st.text.empty() && sh.compFrom < 0 ? f->opt.placeholder : std::string(),
                                                  fromX, caretX, selX0, selX1, compX0, compX1, st.scrollX, focused,
                                                  st.blinkOrigin,
-                                                 // FIX-UI-C (B2b #5): the sheets' tokens, not the frame's Theme
+                                                 // the sheets' tokens, not the frame's Theme
                                                  tk.has("caret") ? tk.color("caret") : tk.color("accent"),
                                                  tk.has("selection") ? tk.color("selection") : tk.color("accentDim"),
                                                  tk.has("placeholder") ? tk.color("placeholder") : tk.color("ink32") });
@@ -801,7 +801,7 @@ namespace funkgui::ui
             const float yTop = c.snapY(r.y + (r.h - (fm.ascent + fm.descent)) * 0.5f + fm.ascent) - fm.ascent;
             const float x0 = r.x - p.scroll;
             c.pushClip(r);
-            // FIX-UI-C (B2a #6): the selection shows while the field has the focus (it is kept when it loses it)
+            // The selection shows while the field has the focus (it is kept when it loses it)
             if (p.focused && p.selX1 > p.selX0)
                 c.rrect(x0 + p.selX0, top, p.selX1 - p.selX0, lineH, 0.0f, faded(p.selection, info.opacity));
             if (!p.shown.empty())
@@ -823,7 +823,7 @@ namespace funkgui::ui
         Element e = div();
         e.id(id).type("textinput").textInput().cursor(Cursor::text).role(a11yrole::editableText);
         e.label(!f->opt.label.empty() ? f->opt.label : f->opt.placeholder);
-        if (!pw)                                     // FIX-UI-C: read when asked, not copied per build
+        if (!pw)                                     // read when asked, not copied per build
         {
             const TextInputState* sp = &st;
             e.a11yValueFn([sp] { return sp->text; });
@@ -836,7 +836,7 @@ namespace funkgui::ui
                 return;
             const int i = f->indexAt(m.view.x);
             if (m.clicks >= 3 || (m.clicks == 2 && f->opt.password))
-                f->selectAll();                      // FIX-UI-C (#13): a password has no words to find
+                f->selectAll();                      // a password has no words to find
             else if (m.clicks == 2)
             {
                 const std::string& s = f->st->text;

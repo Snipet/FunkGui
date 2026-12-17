@@ -12,7 +12,7 @@
 
 namespace funkgui
 {
-    // Not `Kind`: fcdsp::Kind exists (K1 #18). The value is stored in d2[2] as a float (the shader's kind).
+    // Not `Kind`: fcdsp::Kind exists. The value is stored in d2[2] as a float (the shader's kind).
     enum class PrimKind : uint8_t { rrect = 0, text = 1, segment = 2, area = 3 };
 
     // Flags, stored in d2[3] as a small integer-valued float (0..7); decoded as int(d2[3] + 0.5) on the CPU.

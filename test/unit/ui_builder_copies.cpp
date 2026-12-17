@@ -4,13 +4,13 @@
 // ui/Style.h), and the element pool's memory is bounded (src/ui/ElementData.h). Spec rows only.
 // - types.*: a setter or builder on a named Element/Style returns an lvalue reference, on a temporary an rvalue
 //   reference; a style-sheet Rule (used as an lvalue) keeps returning Rule&.
-// - zero.*: Element::deepCopies() does not move while the brief's Counter, a 5-deep idiomatic tree with a handler, and
+// - zero.*: Element::deepCopies() does not move while the Counter example, a 5-deep idiomatic tree with a handler, and
 //   the styling and stylesheet examples (compiled here as fg.examples does) are built and rebuilt headless; the
 //   handler's functor is not copied either; nor the flexbox example (whose `return page.child(…)` on a named Element
 //   made one copy a build until it became `return std::move(page).child(…)`).
 // - explicit.*: a copy construction, a copy assignment and children() of an lvalue range count; moves do not.
 // - perf.depth_1000_ms: an idiomatic nesting 1,000 deep (div().p(1).bg(…).onClick(…).child(nest(d - 1))), built and
-//   destroyed (a note, with a generous bound: before FIX-UI-A it copied the subtree once per level).
+//   destroyed (a note, with a generous bound: before v0.29.0's fix it copied the subtree once per level).
 // - pool.*: a pooled text buffer that once held 50 MB is freed on release (at most 4096 bytes are kept); 20,000
 //   released elements with 3 KB labels leave at most the pool's 32 MiB (+ its list) allocated.
 
@@ -81,7 +81,7 @@ namespace
 {
     namespace U = funkgui::ui;
 
-    // The brief's example.
+    // The Counter example.
     class Counter final : public U::View
     {
     public:
@@ -202,7 +202,7 @@ int main(int argc, char** argv)
         P.eq("zero.example_styling", static_cast<int64_t>(copiesOf(v, v)), 0);
     }
     {
-        // flexbox's modal() ends in `return std::move(page).child(…);` on its named Element (TEXTAREA-INTEGRATE: it
+        // flexbox's modal() ends in `return std::move(page).child(…);` on its named Element (before, it
         // was `return page.child(…)`, an lvalue chain, one copy per build).
         FlexboxView v;
         P.eq("zero.example_flexbox", static_cast<int64_t>(copiesOf(v, v)), 0);

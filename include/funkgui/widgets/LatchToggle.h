@@ -5,9 +5,9 @@
 // ink52 text; on ink70 fill / ground text; armed ink32 fill; pressed accent text. A disabled toggle refuses and the
 // footer shows its reason. Return/Space toggle it from the keyboard; it is a toggleButton to accessibility.
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G6 (src/widgets/LatchToggle.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.6.0 (src/widgets/LatchToggle.cpp).
 //
-// G6's choices where 02 is silent (fg.gallery.latch and fg.lineedit's latch.* rows pin them):
+// v0.6.0's choices where 02 is silent (fg.gallery.latch and fg.lineedit's latch.* rows pin them):
 // - Drawing (HR :1209-1215): a radius-0 fill of the rectangle and the label in kLatch, centred and cap-centred, tagged
 //   LATCH. Off: ink16 fill, text ink52 easing to ink100 under the pointer (90 ms in, 160 ms out). On: ink70 fill,
 //   ground text. Armed (pressed): ink32 fill, accent text, whatever the state. Disabled (refused; the footer and the
@@ -44,7 +44,7 @@ namespace funkgui
         virtual const char* reason() const { return nullptr; }    // shown when disabled
         virtual void set(bool, GestureController&) = 0;
 
-        // The host parameter behind the toggle, for the right-click host menu; nullptr when there is none (G2 addition,
+        // The host parameter behind the toggle, for the right-click host menu; nullptr when there is none (v0.2.0,
         // as CellModel::port).
         virtual ParamPort* port() { return nullptr; }
     };
@@ -69,13 +69,13 @@ namespace funkgui
         const Rect& bounds() const noexcept { return rect_; }
         uint32_t a11yId() const noexcept { return a11yId_; }
 
-        // ---- G6 additions (additive API) -------------------------------------------------------------------------
+        // ---- v0.6.0 additions (additive API) ---------------------------------------------------------------------
 
         bool settled() const;                            // the hover ease has reached its target
         const char* reason() const;                      // the model's reason while disabled, else nullptr
 
     private:
-        // Private state: completed by the implementing card (G6); not part of the frozen API.
+        // Private state: not part of the frozen API.
         ToggleModel& model_;
         Rect         rect_;
         const char*  label_;
@@ -85,7 +85,7 @@ namespace funkgui
         bool         hoverOn_ = false;                   // the hover ease's target
     };
 
-    // A ToggleModel over one boolean host parameter (DELTA, BYPASS; G6 addition): on() is value01() >= 0.5, set() is one
+    // A ToggleModel over one boolean host parameter (DELTA, BYPASS; v0.6.0): on() is value01() >= 0.5, set() is one
     // GestureController tap of 1 or 0 (nothing when unchanged), and port() is the parameter, for the host menu.
     // Subclass it to disable the toggle (enabled / reason).
     class ParamToggle : public ToggleModel

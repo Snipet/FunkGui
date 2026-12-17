@@ -25,7 +25,7 @@
 // slot, alone or behind an editor, so a picture's hold left a product that set maxWindows = N with N - 1 editors (none
 // at N = 1: the editor waited for a slot that never freed).
 //
-// G7: the font texture is FontService's CPU atlas uploaded once (the same bake every Canvas and HeadlessHost reads, so
+// The font texture is FontService's CPU atlas uploaded once (the same bake every Canvas and HeadlessHost reads, so
 // a live frame and a headless frame share glyph metrics and UVs), and the transient vertex buffer is sized from
 // configure() (default FUNKGUI_TRANSIENT_VB_BYTES = 32 MiB, 02 §4.5) instead of bgfx's compiled 6 MiB.
 //

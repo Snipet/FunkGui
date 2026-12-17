@@ -41,7 +41,7 @@ namespace funkgui
         virtual void  pointerUp(const PointerEvent&) {}
         virtual void  doubleClick(const PointerEvent&) {}
         virtual bool  wheel(const WheelEvent&) { return false; }
-        virtual bool  magnify(const MagnifyEvent&) { return false; }   // F1: true = consumed (else the parent's)
+        virtual bool  magnify(const MagnifyEvent&) { return false; }   // true = consumed (else the parent's)
         virtual bool  key(const KeyEvent&) { return false; }       // true = consumed (Logic/Live must not swallow it)
         virtual Cursor cursor() const { return Cursor::normal; }
         virtual void  accessibility(std::vector<A11yItem>&) const = 0;
@@ -51,7 +51,7 @@ namespace funkgui
         virtual bool  filesInterest(const std::vector<std::string>&) const { return false; }
         virtual void  filesDropped(const std::vector<std::string>&) {}
 
-        // A file drag over the window (G7b additions, v0.7.1; defaults ignore it). Only a drag whose files
+        // A file drag over the window (additions, v0.7.1; defaults ignore it). Only a drag whose files
         // filesInterest() accepted arrives: filesDragEnter once, filesDragMove while it moves, then either
         // filesDragExit (it left, or was cancelled) or filesDropped (no exit follows a drop; the last move's position
         // is the drop position). Positions are the Panel's logical px. EditorHost nudges the frame pump to full rate

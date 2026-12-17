@@ -63,7 +63,7 @@
 //   keeps its log and also fills the in-memory clipboard that clipboardText() answers.
 //   announce() logs every text that is not empty, whatever its priority (an empty one is what EditorHost does not
 //   post either); a11yFocus() logs every call, id 0 included.
-// - F1: the old pointer calls are the Button overloads with Button::left, which send the same events bit for bit
+// - The old pointer calls are the Button overloads with Button::left, which send the same events bit for bit
 //   (popup = ctrl || right is ctrl for left). wheel(WheelEvent) and magnify(MagnifyEvent) send their pointerMove with
 //   popup false whatever the Ctrl, and leave a press open, as wheel() does.
 
@@ -82,7 +82,7 @@ namespace funkgui
             return e;
         }
 
-        // F1: the same with a button; Button::right is a popup too (JUCE's isPopupMenu).
+        // The same with a button; Button::right is a popup too (JUCE's isPopupMenu).
         PointerEvent pointerAt(float x, float y, Mods m, int clicks, Button b)
         {
             PointerEvent e = pointerAt(x, y, m, clicks);

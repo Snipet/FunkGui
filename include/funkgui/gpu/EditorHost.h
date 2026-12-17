@@ -7,13 +7,13 @@
 // key and file-drag events into the Panel's plain input structs, mirrors the Panel's A11yItems through A11yBridge, and
 // implements HostServices for the Panel. Every HR lifecycle fix listed in 02 §5.1 "Ported behaviours" lives here.
 //
-// Placement (G7b, v0.7.1): the render view covers the editor's area of its peer. It follows the editor's own moves and
+// Placement (v0.7.1): the render view covers the editor's area of its peer. It follows the editor's own moves and
 // resizes (moved(), resized()), a new peer (parentHierarchyChanged()) and, through a juce::ComponentMovementWatcher on
 // the editor, every move of an ANCESTOR inside the same peer, which JUCE reports to no method of the editor: JUCE's
 // Standalone window lays its content out under the title bar and the "input muted" bar after the view is attached, and
 // the view then sat 27 px too high (FCompressor U7). A product needs no watcher of its own.
 //
-// Zoom (G7c, v0.8.0; FCompressor ADR-68, which revises ADR-06's "one setSize"): EditorConfig::zoomSteps turns on a
+// Zoom (v0.8.0; FCompressor ADR-68, which revises ADR-06's "one setSize"): EditorConfig::zoomSteps turns on a
 // machine-wide UI zoom that scales the whole panel uniformly while the Panel keeps its fixed logical size W x H. At an
 // effective zoom z the editor is round(W * z) x round(H * z) px; the drawable is sized in device px at z * backing
 // scale and the frame's dpi is that product, so the sink's view transform scales the logical frame by z and every
@@ -85,11 +85,11 @@
 // a pointer resting over the new window must not hover a widget); UI_FIXED_DT ticks the Panel with a fixed dt, and
 // nowSeconds() then returns that simulated clock, so a capture of a settled state equals HeadlessHost's frame of it.
 //
-// Teardown (K2 #27): ~EditorHost runs after the derived editor's members are gone, so it touches only what it owns:
+// Teardown: ~EditorHost runs after the derived editor's members are gone, so it touches only what it owns:
 // panel->closeGestures(), setUiAttached(false), FramePump::remove, detachSurface(), then the A11yBridge children, then
 // the Panel. A product's Panel stops its own workers in its destructor or in the derived editor's (02 §5.1).
 //
-// FSynth G1, additive (HostServices.h and panel/Input.h hold the contracts):
+// v0.15.0, additive (HostServices.h and panel/Input.h hold the contracts):
 // - Cursors: Panel::cursor() may answer grab, grabbing, copy and notAllowed. grab and copy are JUCE's
 //   DraggingHandCursor and CopyingCursor. grabbing and notAllowed are the system's closed hand and not-allowed sign
 //   on macOS, made once and shared by every editor of the process; on Linux they are JUCE's DraggingHandCursor and
@@ -149,8 +149,8 @@
 
 namespace funkgui
 {
-    class HostServicesJuce;                          // Web Sprint B: src/gpu/HostServicesJuce.h
-    struct EditorCursors;                            // FSynth G1: src/gpu/Cursors.h
+    class HostServicesJuce;                          // v0.12.0: src/gpu/HostServicesJuce.h
+    struct EditorCursors;                            // v0.15.0: src/gpu/Cursors.h
     namespace detail { class FrameGate; }            // 0.25.0: src/gpu/FrameGate.h ("Unchanged frames")
 
     struct EditorConfig
@@ -158,11 +158,11 @@ namespace funkgui
         int width = 0, height = 0;                   // the Panel's fixed logical size; 0 = its width()/height()
         const char* fallbackTitle = nullptr;         // wordmark on the no-GPU screen; nullptr = FUNKGUI_PRODUCT_NAME
         std::function<void(bool)> setUiAttached;     // telemetry gate keyed to the editor's lifetime (B §3)
-        // HostServices::beginBatch/endBatch (K2 #23; a G2 addition to HostServices): the product's batch bracket
+        // HostServices::beginBatch/endBatch (a v0.2.0 addition to HostServices): the product's batch bracket
         // (FCompressor: ProcessorFacade::beginBatch/endBatch). Empty = no-op.
         std::function<void()> beginBatch, endBatch;
 
-        // UI zoom (G7c, v0.8.0; see "Zoom" above). The defaults are no zoom: the editor is width x height, exactly as
+        // UI zoom (v0.8.0; see "Zoom" above). The defaults are no zoom: the editor is width x height, exactly as
         // in v0.7 (HardwareReverb passes nothing). FCompressor: { 100, 125, 150, 175 }, 125, "uiZoom".
         std::vector<int> zoomSteps;                  // percent, ascending; values outside 25..400 are dropped
         int         defaultZoomPercent = 100;        // the step for a missing or unlisted preference (the nearest
@@ -197,7 +197,7 @@ namespace funkgui
             float    fps = 0.0f;                     // this editor's measured frame rate (0.25.0: its own cadence,
                                                      // FramePump.h; the pump's before, the same for one editor)
             double   scale = 0.0;                    // the backing scale the drawable is sized for (0: no surface)
-            int      zoomPercent = 100;              // G7c: the zoom the editor is sized and drawn at (after the
+            int      zoomPercent = 100;              // v0.8.0: the zoom the editor is sized and drawn at (after the
                                                      // display fit and any capture pin; the preference may differ)
             // 0.25.0 ("Unchanged frames"): frames that left the last picture up.
             uint32_t skipped = 0;                    // nothing recorded: needsDraw() false and no reason to draw
@@ -219,7 +219,7 @@ namespace funkgui
         void mouseUp(const juce::MouseEvent&) override;
         void mouseDoubleClick(const juce::MouseEvent&) override;
         void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-        void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;   // F1: Panel::magnify
+        void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;   // Panel::magnify
         bool keyPressed(const juce::KeyPress&) override;   // Panel::key's result: true keeps Logic/Live from eating keys
         // v0.29.0 ("Keys" above): Panel::keyUp for the held keys JUCE no longer reports down; true only for a release
         // of a key whose press the Panel consumed. focusLost forgets the held keys and sends no ups.
@@ -227,7 +227,7 @@ namespace funkgui
         void focusLost(FocusChangeType) override;
         bool isInterestedInFileDrag(const juce::StringArray&) override;
         void filesDropped(const juce::StringArray&, int, int) override;
-        // G7b (v0.7.1): Panel::filesDragEnter / filesDragMove / filesDragExit, each followed by a full-rate nudge.
+        // v0.7.1: Panel::filesDragEnter / filesDragMove / filesDragExit, each followed by a full-rate nudge.
         void fileDragEnter(const juce::StringArray&, int, int) override;
         void fileDragMove(const juce::StringArray&, int, int) override;
         void fileDragExit(const juce::StringArray&) override;
@@ -251,19 +251,19 @@ namespace funkgui
         double nowSeconds() const override;
         void   beginBatch() override;
         void   endBatch() override;
-        int    themeIndex() const override;          // G7b: UI_THEME, else UiPreferences::theme() (HostServices.h)
-        juce::Component* ownerComponent() override;  // G7b: this editor
-        int    zoomPercent() const override;         // G7c: the zoom the next frame draws at ("Zoom" above)
-        void   setZoomPercent(int percent) override; // G7c: a listed step: the preference, then the next frame
-        std::span<const int> zoomSteps() const override;   // G7c: EditorConfig::zoomSteps, cleaned
+        int    themeIndex() const override;          // v0.7.1: UI_THEME, else UiPreferences::theme() (HostServices.h)
+        juce::Component* ownerComponent() override;  // v0.7.1: this editor
+        int    zoomPercent() const override;         // v0.8.0: the zoom the next frame draws at ("Zoom" above)
+        void   setZoomPercent(int percent) override; // v0.8.0: a listed step: the preference, then the next frame
+        std::span<const int> zoomSteps() const override;   // v0.8.0: EditorConfig::zoomSteps, cleaned
         bool   zoomFits(int percent) const override;         // lead (v0.8.0): a listed step that fits (HostServices.h)
-        // Web Sprint B (v0.12.0): the services over JUCE (HostServices.h; src/gpu/HostServicesJuce.cpp).
+        // v0.12.0: the services over JUCE (HostServices.h; src/gpu/HostServicesJuce.cpp).
         unsigned services() const override;          // menus, the file chooser and the clipboard
         bool   showMenu(const MenuRequest&, MenuCallback) override;   // a juce::PopupMenu in a MenuLook, under the zoom
         void   dismissMenus() override;
         bool   chooseFiles(const FileRequest&, FilesCallback) override;   // a native juce::FileChooser on this editor
         bool   copyText(std::string_view utf8) override;                  // juce::SystemClipboard
-        // FSynth G1 (HostServices.h): the clipboard read, speech and the screen reader's focus.
+        // v0.15.0 (HostServices.h): the clipboard read, speech and the screen reader's focus.
         std::string clipboardText() const override;  // juce::SystemClipboard, through HostServicesJuce
         void   announce(std::string_view text, Announce priority) override;   // AccessibilityHandler::postAnnouncement
         void   a11yFocus(uint32_t itemId) override;  // the bridge child's grabFocus(), kept as the focus target
@@ -273,7 +273,7 @@ namespace funkgui
         // v0.29.0: setWindowTitle is deliberately HostServices' default (nothing): a plug-in's editor is a guest in
         // its host's window, and the window's title is the host's (a DAW names it after the track and the plug-in).
 
-        class ParentWatcher;                         // G7b: followPlacement() on an ancestor's move (EditorHost.cpp)
+        class ParentWatcher;                         // v0.7.1: followPlacement() on an ancestor's move (EditorHost.cpp)
 
         void   attachSurfaceIfPossible();
         void   detachSurface();
@@ -287,11 +287,11 @@ namespace funkgui
         bool   writeCanvasDump(const PrimList&) const;  // dump v2, written beside the path and renamed onto it
         void   onOverflow();
         void   updateCursor();
-        void   grabA11yFocus();                      // FSynth G1: JUCE's focus to the target's handler, if it has one
+        void   grabA11yFocus();                      // v0.15.0: JUCE's focus to the target's handler, if it has one
         void   gpuLog(const juce::String&) const;
         PointerEvent pointer(const juce::MouseEvent&) const;
 
-        // G7c zoom ("Zoom" above).
+        // v0.8.0 zoom ("Zoom" above).
         void   initZoom();                           // steps, default, pin and preference -> zoomTarget_
         bool   isZoomStep(int percent) const noexcept;
         int    readZoomPreference() const;           // the preference as a listed step, else the default
@@ -346,7 +346,7 @@ namespace funkgui
         std::unique_ptr<detail::FrameGate> gate_;
         PrimList drawnList_;
 
-        // G7c zoom. The logical size is EditorConfig's (the Panel's); zoom percents are whole.
+        // v0.8.0 zoom. The logical size is EditorConfig's (the Panel's); zoom percents are whole.
         int   logicalW_ = 0, logicalH_ = 0;
         std::vector<int> zoomSteps_;                 // EditorConfig::zoomSteps in 25..400, sorted, unique
         int   zoomDefault_ = 100;                    // a listed step (100 without steps)
@@ -358,13 +358,13 @@ namespace funkgui
         bool  resizable_ = false;                    // 0.18.0: Panel::resizable() at construction
         bool  applyingZoom_ = false;                 // applyZoom's setSize: the logical size is not the window's
 
-        // FSynth G1: the screen reader's focus target (a11yFocus), kept across bridge syncs. 0 = none. `Grabbed` says
+        // v0.15.0: the screen reader's focus target (a11yFocus), kept across bridge syncs. 0 = none. `Grabbed` says
         // the target's handler was given JUCE's focus, so a later sync can tell a target the screen reader left (it
         // is dropped) from one whose handler the sync replaced (it is grabbed again).
         uint32_t a11yFocusTarget_ = 0;
         bool     a11yFocusGrabbed_ = false;
 
-        // FSynth G1: this editor's share of the cursors JUCE has no standard type for (src/gpu/Cursors.h).
+        // v0.15.0: this editor's share of the cursors JUCE has no standard type for (src/gpu/Cursors.h).
         std::unique_ptr<EditorCursors> cursors_;
 
         // v0.29.0: the dpi of the frame in progress, from step 4 to the end of submitFrame (dpi()); 0 outside one.
@@ -383,7 +383,7 @@ namespace funkgui
         std::vector<HeldKey> heldKeys_;
         bool replaying_ = false;
 
-        // Web Sprint B: the menus, the chooser and their pending callbacks. ~EditorHost lets them go before anything
+        // v0.12.0: the menus, the chooser and their pending callbacks. ~EditorHost lets them go before anything
         // else, and so does an editor that leaves its window (parentHierarchyChanged with no peer).
         std::unique_ptr<HostServicesJuce> services_;
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// F1: FunkGui's version, for a product's about or debug page. Core: no JUCE, no bgfx, every platform.
+// v0.27.0: FunkGui's version, for a product's about or debug page. Core: no JUCE, no bgfx, every platform.
 
 namespace funkgui
 {

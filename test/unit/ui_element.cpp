@@ -4,7 +4,7 @@
 // styles through Styled's setters; identity (id, key, type) and classes as read back; children by value, from
 // ranges (moved or copied), initializer lists, childIf, when and the text shorthand; deep copies; refinements and
 // handlers kept; the block-like default as a View computes it (no flex(): a column; flex(): a row; flexCol() after
-// flex(): a column; a rule's flex(): a row); spacer(); the brief's example compiles with both using-directives inside
+// flex(): a column; a rule's flex(): a row); spacer(); the Counter example compiles with both using-directives inside
 // a View. Spec rows only.
 
 #include "ui_testkit.h"
@@ -126,7 +126,7 @@ int main(int argc, char** argv)
     P.eq("block.rule_flex_row", directionOf(div().cls("tb"), ".tb") == FlexDirection::row, 1);
     P.eq("block.flex1_stays_column", directionOf(div().flex1()) == FlexDirection::column, 1);
 
-    // ---- the brief's example runs -------------------------------------------------------------------------------------
+    // ---- the Counter example runs -------------------------------------------------------------------------------------
     {
         Counter v;
         HeadlessHost host(v, 0, 1.0f);

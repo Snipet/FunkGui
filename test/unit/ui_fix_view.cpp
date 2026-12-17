@@ -1,6 +1,6 @@
 // FUNKGUI_TEST name=fg.ui.fix.view timeout=300 gpu=0
 //
-// fg.ui.fix.view (FIX-UI-B): the REVIEW-A findings in ui::View, one block each, turned into spec rows (the
+// fg.ui.fix.view: a review's findings in ui::View (v0.29.0), one block each, turned into spec rows (the
 // reproducers' crashes are use-after-free that an ASan build of this test reports; the rows check the behaviour).
 // #1 a focus handler run from View::focus() (no dispatch) and from cx.focus() in build() that flushes a rebuild;
 // #4 a state<T> asked for with no element of its id, used by a handler; #5 an animated picture dropped then
@@ -9,7 +9,7 @@
 // set assigned through tokens(); #13 tokens set to their own value, rule() inside build(), a rule edit restyling
 // without a rebuild; #8 NaN scroll offsets and wheel deltas; #9 nothing non-finite reaches the Canvas; #12 hover
 // hit-tested again after a wheel scroll and a rebuild; #15 a tree 2,000 deep (left out from ui::kMaxDepth = 128
-// levels, counted; FIX-UI-C: was 256);
+// levels, counted; was 256);
 // #14 incremental restyle, scroll and culling (restyled-node counts, painted/culled counts, and a few hundred random
 // interaction sequences whose recorded frame equals a full rebuild's, dump for dump); timings at 10,000 rows (notes).
 // Interface: bounds() inside build() and onLayout(); ViewOptions' designated and fluent forms and default minimum;
@@ -117,7 +117,7 @@ int main(int argc, char** argv)
                          self->invalidate();
                          self->flush();               // refused under the guard: the rebuild comes after
                          ++ran;
-                         seen = tag.size();           // (freed here before FIX-UI-B: ASan use-after-free)
+                         seen = tag.size();           // (freed here before the fix: ASan use-after-free)
                      }));
                  },
                  ViewOptions{ 100, 100, 0, 0, true, 1.0f });
@@ -157,7 +157,7 @@ int main(int argc, char** argv)
         P.eq("guard.build_focus_focused", w.isFocused("g"), 1);
     }
 
-    // ---- REVIEW-C #1: onScroll from refresh() and onFocus from a modal's focus trap, flushing ----------------------
+    // ---- onScroll from refresh() and onFocus from a modal's focus trap, flushing -----------------------------------
     {
         FnView* self = nullptr;
         bool open = false;
@@ -194,7 +194,7 @@ int main(int argc, char** argv)
         P.eq("guard.trap_focused", v.isFocused("ok"), 1);
     }
 
-    // ---- REVIEW-C #9: NaN into a slider and a tween -----------------------------------------------------------------
+    // ---- NaN into a slider and a tween ------------------------------------------------------------------------------
     {
         float got = 0.5f;
         int calls = 0;
@@ -537,7 +537,7 @@ int main(int argc, char** argv)
     // ---- #15: depth ---------------------------------------------------------------------------------------------------
     {
 #if defined(__EMSCRIPTEN__)
-        // wasm's 64 kB stack: the Element tree itself is destroyed recursively (FIX-UI-A makes that iterative)
+        // wasm's 64 kB stack: the Element tree itself is destroyed recursively (the layout's fix made that iterative)
         const int deep = 300;
 #else
         const int deep = 2000;
@@ -559,7 +559,7 @@ int main(int argc, char** argv)
         host.move(5, 5);
         std::vector<funkgui::A11yItem> items;
         v.accessibility(items);
-        // FIX-UI-C: the View keeps the levels the layout lays out, 0 .. ui::kMaxDepth - 1 (was 257 at a limit of 256)
+        // The View keeps the levels the layout lays out, 0 .. ui::kMaxDepth - 1 (was 257 at a limit of 256)
         P.eq("depth.nodes_capped", static_cast<int64_t>(v.stats().nodes), ui::kMaxDepth);
         P.eq("depth.too_deep_counted", static_cast<int64_t>(v.stats().tooDeep), 1);
     }

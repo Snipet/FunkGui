@@ -6,7 +6,7 @@
 // d1 and d2. The tag stays on the CPU. A pure function with no bgfx, so it is testable headless: BgfxSink (Gpu)
 // uploads exactly this stream, whose layout matches BgfxContext's vertex layout (A §2.2).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G3 with BgfxSink (the recorder-parity spike).
+// Declared in v0.2.0 (frozen since); implemented in v0.3.0 with BgfxSink (the recorder-parity spike).
 
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>

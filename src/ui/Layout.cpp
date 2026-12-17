@@ -69,7 +69,7 @@ namespace funkgui::ui
 
         inline bool sameKey(float a, float b) noexcept { return a == b || (a != a && b != b); }
 
-        // ---- sanitising (FIX-UI-A): no input can make the engine loop, overflow or return a non-finite number ------
+        // ---- sanitising: no input can make the engine loop, overflow or return a non-finite number ------
         constexpr float kMaxPx = kMaxLayoutPx;
         constexpr float kMaxFactor = 1.0e7f;           // flex-grow / flex-shrink
         constexpr float kMinAspect = 1.0e-6f, kMaxAspect = 1.0e6f;

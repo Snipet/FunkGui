@@ -4,7 +4,7 @@
 // an agent can look at a frame with no GPU (HeadlessHost::writePng, `fcmp_probe_plugin ui.dump --png`). The shader and
 // this mirror change together (02 §4.3, A §2.6 #4).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G4 (src/canvas/SoftRaster.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.4.0 (src/canvas/SoftRaster.cpp).
 
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/text/FontAtlasSdf.h>

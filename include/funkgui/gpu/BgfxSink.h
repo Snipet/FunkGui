@@ -3,7 +3,7 @@
 // A recorded frame onto the GPU (02 §3.4, §4.5): the PrimList a Canvas recorded is expanded into HR's six 64-byte
 // vertices per primitive by the bgfx-free funkgui::expand (canvas/Expand.h, bit-identical to what HR's SdfCanvas
 // pushed for the same calls) and submitted as ONE draw call into one transient vertex buffer, with BgfxContext's
-// program, uniform and font texture. Replaces the snapshot's SdfCanvas::end() (retired by G7).
+// program, uniform and font texture. Replaces the snapshot's SdfCanvas::end() (retired by v0.7.0).
 //
 // v0.19.0, shader draws (Canvas::shader; canvas/PrimList.h ShaderDraw): a frame that has any is split at each of them
 // (funkgui::drawSteps, canvas/Expand.h): the run of primitives before it with the UI program, then the shader draw

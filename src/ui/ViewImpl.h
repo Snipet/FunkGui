@@ -22,14 +22,14 @@ namespace funkgui::ui
 {
     inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 
-    // FIX-UI-B (#15): elements nested deeper than this are not flattened (nor laid out, painted or hit-tested).
-    // FIX-UI-C: the layout engine's own limit (ui::kMaxDepth, Layout.h), so the View and the layout agree.
+    // Elements nested deeper than this are not flattened (nor laid out, painted or hit-tested).
+    // The layout engine's own limit (ui::kMaxDepth, Layout.h), so the View and the layout agree.
     inline constexpr int kViewMaxDepth = kMaxDepth;
 
     // How far a canvas() callback is assumed to draw outside its element's border box (culling; View.h).
     inline constexpr float kCanvasInk = 32.0f;
 
-    // A screen-space rectangle as edges; empty when x0 > x1 (FIX-UI-B: paint and hit culling).
+    // A screen-space rectangle as edges; empty when x0 > x1 (paint and hit culling).
     struct Ink
     {
         float x0 = 1.0f, y0 = 1.0f, x1 = 0.0f, y1 = 0.0f;
@@ -62,7 +62,7 @@ namespace funkgui::ui
         }
     };
 
-    // The one clamp of src/ui (FIX-UI-B; REVIEW-A #8, REVIEW-C #9): NaN lands on lo, never passes through.
+    // The one clamp of src/ui: NaN lands on lo, never passes through.
     inline float clampSafe(float v, float lo, float hi) noexcept { return v > lo ? (v < hi ? v : hi) : lo; }
 
     inline bool finiteRect(const Rect& r) noexcept
@@ -72,7 +72,7 @@ namespace funkgui::ui
 
     inline constexpr uint32_t stateBit(State s) noexcept { return 1u << static_cast<unsigned>(s); }
 
-    // UI-COMPONENTS: a transition of an element's paint properties (ui/Transition.h).
+    // A transition of an element's paint properties (ui/Transition.h).
     struct TransitionRec
     {
         Style    from{}, to{}, shown{};              // computed styles: where it started, its target, what it shows
@@ -89,13 +89,12 @@ namespace funkgui::ui
         float    scrollX = 0.0f, scrollY = 0.0f;
         Rect     bounds{};
         uint32_t seen = 0;                           // the generation that last saw it
-        // UI-COMPONENTS
         std::unique_ptr<TransitionRec> trans;
         float    reportedX = 0.0f, reportedY = 0.0f; // the scroll offset onScroll last reported
         int64_t  animStep = -1;                      // animate(period): the step last painted
     };
 
-    // UI-COMPONENTS: an overlay of the current build (BuildContext::overlay).
+    // An overlay of the current build (BuildContext::overlay).
     struct OverlayRec
     {
         Element        el;
@@ -106,12 +105,12 @@ namespace funkgui::ui
         bool           tooltip = false;
     };
 
-    // UI-COMPONENTS: BuildContext::tween / spring.
+    // BuildContext::tween / spring.
     struct TweenRec
     {
         float    value = 0.0f, from = 0.0f, to = 0.0f, vel = 0.0f;
         float    seconds = 0.0f, k = 0.0f, c = 0.0f;
-        double   elapsed = 0.0;                      // a tween's time; a spring's age (FIX-UI-C: its lifetime cap)
+        double   elapsed = 0.0;                      // a tween's time; a spring's age (its lifetime cap)
         Easing   easing = Easing::easeInOut;
         bool     running = false, spring = false;
         uint32_t used = 0;                           // the generation that last asked for it
@@ -122,7 +121,7 @@ namespace funkgui::ui
         const void* type = nullptr;
         void*       p = nullptr;
         void (*destroy)(void*) = nullptr;
-        uint32_t    used = 0;                        // FIX-UI-B (#4): the generation that last asked for it
+        uint32_t    used = 0;                        // the generation that last asked for it
     };
 
     struct Word
@@ -143,16 +142,16 @@ namespace funkgui::ui
         const detail::ElementData* el = nullptr;
         View::Impl* owner = nullptr;
         uint32_t parent = kNone, firstChild = kNone, next = kNone, childCount = 0, index = 0;
-        uint32_t end = 0;                            // FIX-UI-B: its subtree is nodes [this, end) (preorder)
+        uint32_t end = 0;                            // its subtree is nodes [this, end) (preorder)
         uint64_t ident = 0;
         uint64_t idHash = 0;
         uint32_t states = 0;
         Style    computed{};
         NodeId   lay = kNoNode;
         bool     displayed = false;
-        bool     fresh = false;                      // UI-COMPONENTS: its identity is new in this build
-        bool     disabled = false;                   // FIX-UI-C (REVIEW-C #5): its own disabled or an ancestor's
-        uint16_t layer = 0;                          // UI-COMPONENTS: 0 the tree, k + 1 overlays[k]
+        bool     fresh = false;                      // its identity is new in this build
+        bool     disabled = false;                   // its own disabled or an ancestor's
+        uint16_t layer = 0;                          // 0 the tree, k + 1 overlays[k]
         bool     blockLike = false;                  // no layer set its display or flex-direction
         Rect     border{}, padding{}, content{};    // view px, before any scrolling
         Size     scrollSize{};
@@ -168,10 +167,10 @@ namespace funkgui::ui
         uint32_t lineFirst = 0, lineCount = 0;
         float    textMaxW = 0.0f, textMinW = 0.0f, lineH = 0.0f, gapW = 0.0f;
         bool     paragraphs = false;                 // the text has a line feed that breaks
-        // FIX-UI-B: media read at placement (tick, layout), so draw() never touches a user-owned picture
+        // Media read at placement (tick, layout), so draw() never touches a user-owned picture
         uint32_t mediaId = 0;
         Rect     mediaFit{};                         // the svg's drawn rectangle, relative to the content box
-        // FIX-UI-B (#14): culling. ink: what its own box paints (shadows, outline, text overflow), screen px; sub: ink
+        // Culling. ink: what its own box paints (shadows, outline, text overflow), screen px; sub: ink
         // and its descendants' (for an effective clip: ink and its padding box)
         Ink      ink{}, sub{}, inkExt{};
 
@@ -258,7 +257,7 @@ namespace funkgui::ui
         CommandKind kind;
         uint64_t    idHash = 0;
         float       x = 0.0f, y = 0.0f;
-        uint32_t    gen = 0;                         // FIX-UI-B (#3): kept unresolved until a build after this one
+        uint32_t    gen = 0;                         // kept unresolved until a build after this one
     };
 
     struct View::Impl
@@ -312,19 +311,19 @@ namespace funkgui::ui
         float    drawnDpi = 0.0f;                    // what the last draw() saw
         bool     animating = false;                  // an animated image in the tree is playing
 
-        // UI-COMPONENTS: time, overlays, transitions, tweens, tooltips, scroll events, animate()d elements
+        // Time, overlays, transitions, tweens, tooltips, scroll events, animate()d elements
         double   time = 0.0;
         std::vector<OverlayRec> overlays, pendingOverlays;
         LayoutTree overlayLayout;
         uint32_t mainCount = 0;                      // nodes [0, mainCount) are the tree, the rest overlays
         bool     transitioning = false;              // a transition runs (or waits out its delay)
-        bool     transitionMoving = false;           // FIX-UI-C (REVIEW-C #14): one moves now (not only delays)
-        uint64_t wheelIdent = 0;                     // FIX-UI-C: the element the smooth wheel sums are for
+        bool     transitionMoving = false;           // one moves now (not only delays)
+        uint64_t wheelIdent = 0;                     // the element the smooth wheel sums are for
         float    wheelAccY = 0.0f, wheelAccX = 0.0f;
         std::unordered_map<uint64_t, TweenRec> tweens;
         bool     tweening = false;
         std::vector<uint32_t> animNodes, scrollWatch;
-        std::vector<uint32_t> tickNodes;             // FIX-UI-C: elements with onTick
+        std::vector<uint32_t> tickNodes;             // elements with onTick
         bool     animFull = false;                   // an animate(0) element is displayed
         uint64_t tipIdent = 0;                       // the hovered element whose tooltip is pending or shown
         double   tipElapsed = 0.0;
@@ -339,34 +338,32 @@ namespace funkgui::ui
         int      dispatchDepth = 0;
         bool     inBuild = false, inTick = false, handlerRan = false;
         uint64_t sheetRev[3] = { 0, 0, 0 };        // rules revisions seen
-        uint64_t tokenRev[3] = { 0, 0, 0 };        // FIX-UI-B: token revisions seen
+        uint64_t tokenRev[3] = { 0, 0, 0 };        // token revisions seen
         Tokens   merged;
         uint64_t mergedFrom = 0;                     // a hash of the revisions merged
         std::vector<Command> commands, commandScratch, commandKeep;
         bool     runningCommands = false;
         ViewStats stats;
-        // FIX-UI-B
         bool     refreshing = false;                 // refresh() runs (it is not re-entrant)
         bool     laidOut = false;                    // a layout happened: onLayout() at the end of the round
         bool     hoverStale = false;                 // the content moved under the pointer: hit-test again
         std::vector<uint32_t> styleQueue;            // nodes whose states changed: restyleSome()
         std::vector<uint8_t>  styleFlags;
         std::vector<uint32_t> geomScratch, sortScratch, svgScratch;
-        std::vector<uint32_t> sortScratch2;          // FIX-UI-C: overlays to place
-        std::vector<uint8_t>  overlayPlaced, overlayMark;   // FIX-UI-C: placed in this placement (dependency order)
+        std::vector<uint32_t> sortScratch2;          // overlays to place
+        std::vector<uint8_t>  overlayPlaced, overlayMark;   // placed in this placement (dependency order)
         std::vector<uint32_t> chainOld, chainNew, focusStops, tabScratch;
         std::vector<uint32_t> mediaNodes;            // image (animated) and svg nodes
         std::vector<const void*> mediaSeen;
-        // FIX-UI-D
         bool     staleTree = false;                  // invalidate() came from outside the View's own dispatch, build
                                                      // or refresh (a timer, another window): until the rebuild, no
                                                      // callback stored on an element of this tree runs
-        bool     dirtyLayout = false;                // fonts::generation() moved since the last layout (#4)
+        bool     dirtyLayout = false;                // fonts::generation() moved since the last layout
         uint64_t layoutFonts = 0;                    // fonts::generation() at the last layout
-        bool     hoverStaleLayout = false;           // a layout or paint-geometry restyle moved content (#7)
-        int      focusDepth = 0;                     // setFocus() runs its handlers: focus commands wait (#5)
+        bool     hoverStaleLayout = false;           // a layout or paint-geometry restyle moved content
+        int      focusDepth = 0;                     // setFocus() runs its handlers: focus commands wait
         std::vector<std::pair<uint32_t, uint32_t>> svgPins;   // (variant id, nodes showing it): pinned (#2, #6)
-        std::unordered_map<uint64_t, std::string> a11yValues; // a11yValueFn's last answer by identity (#1)
+        std::unordered_map<uint64_t, std::string> a11yValues; // a11yValueFn's last answer by identity
         Style    rootBase{};
         uint32_t focusOutlineNode = kNone;           // draw(): the focused node, whose outline paints after its layer                         // what the root inherits from
 
@@ -404,9 +401,9 @@ namespace funkgui::ui
         void     growUp(uint32_t i);                 // ancestors' sub grown by i's
         void     syncMedia();                        // every media node's id (svg rasters for its box and tint)
         void     syncMediaNode(uint32_t i);
-        void     pinSvg(uint32_t oldId, uint32_t newId);   // FIX-UI-D: svgPins follow a node's variant
+        void     pinSvg(uint32_t oldId, uint32_t newId);   // svgPins follow a node's variant
         void     unpinAllSvg();
-        const Col* svgTint(uint32_t i) const;        // FIX-UI-D (#6): the tint its raster is made with
+        const Col* svgTint(uint32_t i) const;        // the tint its raster is made with
         bool     styleNode(uint32_t i, bool afterBuild);   // the cascade for one node; true when its layout changed
         void     restyleSome();                      // the queued nodes, and what depends on them
         void     queueChain(uint32_t from);          // from and its ancestors into styleQueue
@@ -416,18 +413,18 @@ namespace funkgui::ui
         Style    transitionOf(Node& n, const Style& s, const PropSet& ownMask, bool afterBuild);
         void     advance(float dt);                  // transitions, tweens, tooltip, animate()d elements
         void     checkScroll();
-        bool     seen(uint32_t i) const;             // FIX-UI-C: its paint can show (in view, not transparent)
-        void     runTickHandlers(float dt);          // FIX-UI-C: Element::onTick
+        bool     seen(uint32_t i) const;             // its paint can show (in view, not transparent)
+        void     runTickHandlers(float dt);          // Element::onTick
         void     trapFocus();
         int      topOverlay(bool (*pred)(const OverlayOptions&)) const;   // the topmost overlay matching, or -1
         bool     inOverlayAnchor(const OverlayRec& r, uint32_t n) const;
         Point    placeOverlay(const OverlayRec& r, const Rect& laidOut) const;   // the offset that places it
-        void     wheelNotches(uint32_t target, MouseWheelEvent& we);   // FIX-UI-C: MouseWheelEvent::notches
+        void     wheelNotches(uint32_t target, MouseWheelEvent& we);   // MouseWheelEvent::notches
         void     hideTip();                          // a press, a key, the wheel: hidden until the hover moves on
         void     dismissOutside(uint32_t target);    // a press at target: light-dismiss the overlays it is outside of
-        bool     pressInside(uint32_t target, size_t layer) const;   // FIX-UI-C: target counts as inside that layer
-        uint32_t overlayAnchor(size_t k) const;      // FIX-UI-C: overlays[k]'s anchor node (kNone: none)
-        void     tabOrder(std::vector<uint32_t>& out) const;   // FIX-UI-C: nodes in Tab order (overlays after anchors)
+        bool     pressInside(uint32_t target, size_t layer) const;   // target counts as inside that layer
+        uint32_t overlayAnchor(size_t k) const;      // overlays[k]'s anchor node (kNone: none)
+        void     tabOrder(std::vector<uint32_t>& out) const;   // nodes in Tab order (overlays after anchors)
         void     mergeTokens();
         const Style& layerStyle(int layer, const detail::SheetState& st, uint32_t rule);
         uint32_t nodeById(std::string_view id) const;
@@ -471,7 +468,7 @@ namespace funkgui::ui
         static Size measureNode(void* ctx, float availW, MeasureMode wMode, float availH, MeasureMode hMode);
     };
 
-    // Re-pointable when the PAINT card's Canvas::gradient and Canvas::shadow arrive.
+    // Over Canvas::gradient and Canvas::shadow.
     void paintGradient(Canvas& c, const Rect& r, const Gradient& g, const Corners<float>& radii, float opacity);
     void paintShadow(Canvas& c, const Rect& r, const BoxShadow& s, const Corners<float>& radii, float opacity);
     Col  faded(Col c, float opacity) noexcept;
@@ -486,9 +483,9 @@ namespace funkgui::ui
     FontMetrics fontMetrics(const TextStyle& ts) noexcept;
     const FontAtlasSdf& textAtlas() noexcept;        // the atlas text::width and text::fitEllipsis measure with
 
-    // UI-COMPONENTS (src/ui/ComponentStyles.cpp): the components' default rules in StyleSheet::defaults(), once per
+    // src/ui/ComponentStyles.cpp: the components' default rules in StyleSheet::defaults(), once per
     // process (again after a clear()); every View's constructor calls it. And the tooltip's element.
     void registerComponentStyles();
-    void addComponentTokens(Tokens& t);              // FIX-UI-C: the derived tokens not set (ui::componentTokens)
+    void addComponentTokens(Tokens& t);              // the derived tokens not set (ui::componentTokens)
     Element tooltipElement(const std::string& text);
 }

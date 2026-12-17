@@ -3,7 +3,7 @@
 // Private: what an Element holds (include/funkgui/ui/Element.h), read by the View (src/ui/View*.cpp). Pooled per
 // thread: a destroyed Element's storage is cleared and reused by the next one made on that thread.
 //
-// The pool's bounds (FIX-UI-A): reset() keeps a buffer's capacity (a string's, a vector's) only up to kMaxKeptBuffer
+// The pool's bounds: reset() keeps a buffer's capacity (a string's, a vector's) only up to kMaxKeptBuffer
 // bytes and frees a larger one, so a text element that once held 50 MB does not keep it; the pool keeps at most
 // kMaxPooled entries and at most kMaxPoolBytes bytes per thread (retainedBytes(): the struct, its buffers' capacities
 // and its handler/enter blocks), and deletes what would exceed either. A rebuild of a tree of the same shape still
@@ -51,8 +51,8 @@ namespace funkgui::ui::detail
         std::function<void(const FocusEvent&)>      focus, blur;
         std::function<void(const DragEvent&)>       drag[3];       // start, drag, end
         std::function<void(const DropEvent&)>       files;
-        std::function<void(const ScrollEvent&)>     scroll;        // UI-COMPONENTS
-        std::function<void(const TickEvent&)>       tick;          // FIX-UI-C: Element::onTick
+        std::function<void(const ScrollEvent&)>     scroll;
+        std::function<void(const TickEvent&)>       tick;          // Element::onTick
         A11yActionFn                                a11y;
         uint32_t                                    mask = 0;      // 1 << Slot for each handler set
 
@@ -83,7 +83,7 @@ namespace funkgui::ui::detail
         Style style;
     };
 
-    // UI-COMPONENTS: an enter transition (Element::appear).
+    // An enter transition (Element::appear).
     struct EnterSpec
     {
         Style  from{};
@@ -114,8 +114,8 @@ namespace funkgui::ui::detail
         bool        hasRole = false;
         A11yRole    role = A11yRole::staticText;
         std::string label, a11yValue;
-        std::function<std::string()> a11yValueFn;   // FIX-UI-C: asked for only by View::accessibility()
-        bool        a11yReadOnly = false;           // FIX-UI-D: A11yItem::readOnly
+        std::function<std::string()> a11yValueFn;   // asked for only by View::accessibility()
+        bool        a11yReadOnly = false;           // A11yItem::readOnly
         bool        hasRange = false;
         double      v = 0.0, lo = 0.0, hi = 1.0, step = 0.0;
         // content
@@ -128,7 +128,6 @@ namespace funkgui::ui::detail
         MeasureFunc measure;
         bool        hasIntrinsic = false;
         float       intrinsicW = 0.0f, intrinsicH = 0.0f;
-        // UI-COMPONENTS
         std::string tooltip;
         std::unique_ptr<EnterSpec> enter;           // kept across reuse once allocated
         bool        hasEnter = false;

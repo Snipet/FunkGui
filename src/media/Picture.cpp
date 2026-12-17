@@ -396,7 +396,7 @@ namespace funkgui::media
 
         bool sameCol(const Col& a, const Col& b) noexcept { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
 
-        // FIX-UI-D: SvgPicture::pinVariant's table, (id, pins); never destroyed (a View may unpin at exit).
+        // SvgPicture::pinVariant's table, (id, pins); never destroyed (a View may unpin at exit).
         std::vector<std::pair<uint32_t, uint32_t>>& variantPins()
         {
             static auto* t = new std::vector<std::pair<uint32_t, uint32_t>>();
@@ -458,7 +458,7 @@ namespace funkgui::media
                 v.pass = pass_;
                 return v.id;
             }
-        // trim to make room: the least recently used variants not pinned by this pass nor by a consumer (FIX-UI-D)
+        // trim to make room: the least recently used variants not pinned by this pass nor by a consumer
         while (variants_.size() >= static_cast<size_t>(kMaxVariants))
         {
             size_t victim = variants_.size();

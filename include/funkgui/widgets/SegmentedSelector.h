@@ -5,9 +5,9 @@
 // the whole group (←/→, Home/End), and is a radioGroup with radioButton children to accessibility. The CellModel does
 // the write, with tap semantics: nothing when the cell is already active.
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G6 (src/widgets/SegmentedSelector.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.6.0 (src/widgets/SegmentedSelector.cpp).
 //
-// G6's choices where 02 is silent (fg.gallery.segmented and fg.lineedit's cells.* rows pin them):
+// v0.6.0's choices where 02 is silent (fg.gallery.segmented and fg.lineedit's cells.* rows pin them):
 // - Inks (02 §8.10, HR's theme cells): CellStyle::text draws each label in kCaption, centred on its cell and
 //   cap-centred: active ink70, rest ink32 easing to ink100 under the pointer (90 ms in, 160 ms out), disabled ink16.
 //   CellStyle::boxed fills each cell (radius 0) and draws the label in kCaption: rest ink16 fill with ink52 text easing
@@ -57,11 +57,11 @@ namespace funkgui
         virtual void select(int, GestureController&) = 0;    // tap semantics; no-op when unchanged
 
         // The host parameter behind the cells, for the right-click host menu; nullptr for a preference or a tab.
-        // (G2 addition: 02 §8.1 gives every parameter control the host menu.)
+        // (v0.2.0 addition: 02 §8.1 gives every parameter control the host menu.)
         virtual ParamPort* port() { return nullptr; }
 
         // The a11y help of cell i: what it does ("Std: 2 times IIR oversampling, 4 samples latency", 02 §8.9) or, for a
-        // disabled cell, why it is refused; nullptr for none. (G6 addition.)
+        // disabled cell, why it is refused; nullptr for none. (v0.6.0 addition.)
         virtual const char* help(int) const { return nullptr; }
     };
 
@@ -83,12 +83,12 @@ namespace funkgui
         void accessibility(std::vector<A11yItem>&) const;   // radioGroup + radioButton children
 
         // An a11y action on the group (a11yId) or on cell i's radioButton (a11yId + 1 + i); false when the id is not
-        // this selector's. (G2 addition: a Panel routes a11yAction(id, …) to the widget that owns the id.)
+        // this selector's. (v0.2.0 addition: a Panel routes a11yAction(id, …) to the widget that owns the id.)
         bool a11yAction(uint32_t id, A11yAction, double value, GestureController&);
 
         uint32_t a11yId() const noexcept { return a11yId_; }
 
-        // ---- G6 additions (additive API) -------------------------------------------------------------------------
+        // ---- v0.6.0 additions (additive API) ---------------------------------------------------------------------
 
         // True when no hover ease is moving: a Panel's wantsFullRate() is the OR of !settled() over its widgets.
         bool settled() const;
@@ -122,7 +122,7 @@ namespace funkgui
         std::vector<float> hoverAmt_;
     };
 
-    // ---- CellModel implementations (G6 additions) ------------------------------------------------------------------
+    // ---- CellModel implementations (v0.6.0 additions) --------------------------------------------------------------
 
     // The drawn label, the a11y text (nullptr: the label) and the a11y help (nullptr: none) of one cell.
     struct CellText

@@ -1,7 +1,7 @@
 // FUNKGUI_TEST name=fg.ui.fixd.review timeout=300 gpu=0
 //
-// fg.ui.fixd.review (FIX-UI-D): the REVIEW-F findings in ui::View, its style sheets and the svg variant cache, one block
-// each, built from the reviewer's reproducers (/scratchpad/review-f/*.cpp). Spec rows only.
+// fg.ui.fixd.review: a review's findings in ui::View, its style sheets and the svg variant cache (v0.29.0), one block
+// each, built from the reviewer's reproducers. Spec rows only.
 // - #1 stale.*: a model item dropped, then View::invalidate() from outside any dispatch (a timer, another window): no
 //   callback stored on an element of the old tree runs again (onTick, a11yValueFn, canvas() painting, onClick through a
 //   pointer event, an a11y action, onBlur through a command, onScroll, an overlay's onDismiss). Every callback records
@@ -14,7 +14,7 @@
 // - #7 hover.*: the hover is hit-tested again after a restyle that moves boxes.
 // - #8 group.*: re-registering a group keeps the sheet's size and the cascade's source order.
 // - #9 cull.*: a scroll container narrower than its scrollbar keeps its thumb when culled.
-// - a11y.*: textArea and codeEditor read-only report A11yItem::readOnly (REVIEW-E F7); a textInput stays editable.
+// - a11y.*: textArea and codeEditor read-only report A11yItem::readOnly; a textInput stays editable.
 // - content.*: View::contentBounds with percentage padding at fractional positions is codeEditor's box exactly.
 // - fonts.textarea_*: fallbacks set under a View holding a textArea: it re-wraps and the View lays out at the tick.
 
@@ -111,7 +111,7 @@ int main(int argc, char** argv)
 
     // ---- #1: no callback of a tree the model left -----------------------------------------------------------------
     {
-        // onTick (REVIEW-F tickstale.cpp)
+        // onTick
         Model m(3);
         FnView v([&](BuildContext&)
                  {
@@ -663,7 +663,7 @@ int main(int argc, char** argv)
         P.eq("cull.box_itself_culled", v.bounds("s").x >= 60.0f, 1);
     }
 
-    // ---- additions: read-only fields in the accessibility tree (REVIEW-E F7) ----------------------------------------
+    // ---- additions: read-only fields in the accessibility tree ------------------------------------------------------
     for (int ro = 0; ro < 2; ++ro)
     {
         std::string ta = "notes", ce = "int x = 1;\n", ti = "name";
@@ -728,7 +728,7 @@ int main(int argc, char** argv)
         P.eq("content.missing_empty", none.x == 0.0f && none.y == 0.0f && none.w == 0.0f && none.h == 0.0f, 1);
     }
 
-    // ---- additions: a textArea re-wraps when fallbacks change, without an input event (#4 with FIX-TEXT F4) ------
+    // ---- additions: a textArea re-wraps when fallbacks change, without an input event (#4) -----------------------
     {
         std::string why;
         const uint16_t latin = funkgui::fonts::load({ fx::latinTtf, sizeof fx::latinTtf }, "fixd-latin2", &why);

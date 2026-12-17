@@ -200,7 +200,7 @@ namespace funkgui::desktop
             int      logicalW = 0, logicalH = 0;     // the Panel's size at the last frame
             std::string renderer;                    // bgfx's name for it ("Metal", "Vulkan", "Direct3D 11")
             std::string videoDriver;                 // SDL's ("cocoa", "windows", "x11")
-            // v0.29.0 (MAC-RESIZE): the event watch's frames during a resize (the system's modal size loop on macOS
+            // v0.29.0: the event watch's frames during a resize (the system's modal size loop on macOS
             // and Windows; any resize elsewhere). resizeFrames: frames drawn and submitted for a pixel size the window
             // had not drawn yet; resizeSkipped: RESIZED and PIXEL_SIZE_CHANGED events answered with no frame (a size
             // already drawn within the last 4 ms, or a frame that drew nothing).

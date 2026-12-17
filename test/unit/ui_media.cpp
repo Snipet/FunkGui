@@ -92,7 +92,7 @@ int main(int argc, char** argv)
         P.eq("svg.parsed", static_cast<bool>(icon), 1);
         P.eq("svg.intrinsic_size", uitest::same(v.bounds("s"), { 0, 0, 24, 12 }), 1);
         const funkgui::PrimList& l0 = host.draw();
-        // FIX-UI-B (REVIEW-A #6): an svg() element draws its own variant of the picture (SvgPicture::idFor with a
+        // An svg() element draws its own variant of the picture (SvgPicture::idFor with a
         // tint), not the picture's single raster id()
         const uint32_t v0 = l0.images.size() == 1 ? l0.images[0].id : 0u;
         const funkgui::Col red{ 255, 0, 0, 255 };
@@ -106,7 +106,7 @@ int main(int argc, char** argv)
         host.tick(1);
         const funkgui::PrimList& l1 = host.draw();
         P.eq("svg.contained", l1.images.size() == 1 && uitest::same(l1.images[0].dst, { 0, 25, 100, 50 }), 1);
-        const uint32_t v1 = l1.images.size() == 1 ? l1.images[0].id : 0u;   // (the variant, FIX-UI-B)
+        const uint32_t v1 = l1.images.size() == 1 ? l1.images[0].id : 0u;   // (the variant)
         P.ge("svg.raster_for_box", static_cast<double>(funkgui::images::width(v1)), 200.0);
         const int px = funkgui::images::width(v1);
         P.ge("svg.registered", static_cast<double>(px), 200.0);
@@ -114,7 +114,7 @@ int main(int argc, char** argv)
         P.eq("svg.tinted_red", pic != nullptr && pic->pixels.size() > 4 && pic->pixels[0] > 200 && pic->pixels[1] < 30, 1);
     }
 
-    // ---- FIX-UI-B (REVIEW-A #6): one SvgPicture in two elements, two tints, two sizes -------------------------------
+    // ---- one SvgPicture in two elements, two tints, two sizes -------------------------------------------------------
     {
         funkgui::media::SvgPicture icon = funkgui::media::SvgPicture::parse(
             "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"

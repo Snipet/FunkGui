@@ -1,11 +1,11 @@
 # FunkGui: an SDF/bgfx GUI library for JUCE plug-ins, consumed by FetchContent at a pinned tag. The design is
 # FCompressor's docs/design/02-funkgui-and-ui.md Part 1 and 03-build-verify-process.md §1.2, §3.2. This file and
-# cmake/ are written once (task G1, Sprint 0) and are not edited afterwards: sources, tools and tests are found by
-# per-directory globs and self-registration, so later work adds files only (SPRINTS.md D18).
+# cmake/ were written once, at the start, and are not edited afterwards: sources, tools and tests are found by
+# per-directory globs and self-registration, so later work adds files only.
 cmake_minimum_required(VERSION 3.30)
 
 # Top-level builds only (FunkGui's own tools and tests): the deployment target must precede project(), and a consumer
-# sets its own (HR CMakeLists.txt:133, 03 §2.1). Guarded so that a consumer's cache is never written from here.
+# sets its own (03 §2.1). Guarded so that a consumer's cache is never written from here.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS")
   # Web (v0.12.0; the `web` preset): FunkGui's own Emscripten build of the JUCE-free core. The toolchain file has to be

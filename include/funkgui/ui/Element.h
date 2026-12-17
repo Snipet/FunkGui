@@ -110,7 +110,7 @@ namespace funkgui::ui
         float dpi = 1.0f;                            // device px per logical px (Canvas::dpi)
         bool  hovered = false, active = false, focused = false, focusVisible = false;
         bool  disabled = false, checked = false, selected = false;
-        double time = 0.0;                           // UI-COMPONENTS: the View's clock (View::time()), seconds
+        double time = 0.0;                           // the View's clock (View::time()), seconds
     };
 
     using PaintFn = std::function<void(Canvas&, const Rect& bounds, const PaintInfo&)>;
@@ -171,7 +171,7 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT(Element, key, (std::string_view k), (k));
         FUNKGUI_UI_FLUENT(Element, cls, (std::string_view classes), (classes));     // space-separated; adds to the classes already given
         FUNKGUI_UI_FLUENT(Element, type, (std::string_view name), (name));       // the type name selectors match (div, text, … or a component's)
-        // :disabled; not focusable, no click, keys or drags. Inherited (FIX-UI-C, REVIEW-C #5; HTML's
+        // :disabled; not focusable, no click, keys or drags. Inherited (HTML's
         // fieldset[disabled]): every descendant of a disabled element is disabled too: it matches :disabled, leaves
         // the Tab order, takes no focus on a press, gets only the events a disabled element gets (Event::disabled
         // true) and is listed with enabled false. An overlay does not inherit from the element it is anchored to.
@@ -257,7 +257,7 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT_F(Element, onDragEnd, (F&& f), (std::forward<F>(f))) { return bind<DragEvent>(Slot::dragEnd, std::forward<F>(f)); }
         FUNKGUI_UI_FLUENT_F(Element, onFilesDropped, (F&& f), (std::forward<F>(f))) { return bind<DropEvent>(Slot::filesDropped, std::forward<F>(f)); }
         FUNKGUI_UI_FLUENT_F(Element, onScroll, (F&& f), (std::forward<F>(f))) { return bind<ScrollEvent>(Slot::scroll, std::forward<F>(f)); }
-        // FIX-UI-C: called every tick while the element is displayed (Events.h TickEvent: asks for neither a rebuild
+        // Called every tick while the element is displayed (Events.h TickEvent: asks for neither a rebuild
         // nor full rate by itself).
         FUNKGUI_UI_FLUENT_F(Element, onTick, (F&& f), (std::forward<F>(f))) { return bind<TickEvent>(Slot::tick, std::forward<F>(f)); }
         // An assistive technology's setValue, increment, decrement or showMenu on this element's item (press and
@@ -283,17 +283,17 @@ namespace funkgui::ui
         FUNKGUI_UI_FLUENT(Element, role, (A11yRole r), (r));
         FUNKGUI_UI_FLUENT(Element, label, (std::string text), (std::move(text)));
         FUNKGUI_UI_FLUENT(Element, a11yValue, (std::string text), (std::move(text)));
-        // FIX-UI-C: the value without a copy per build: fn runs only when View::accessibility() lists the element (a
+        // The value without a copy per build: fn runs only when View::accessibility() lists the element (a
         // host asks after a11yRevision() changes or when an assistive technology reads it), never during a build or a
         // draw. It lives in the tree like a handler (until the next rebuild) and must only read: it may not change the
         // View or the application's model. Set, it is the value (a11yValue() is ignored).
         FUNKGUI_UI_FLUENT(Element, a11yValueFn, (std::function<std::string()> fn), (std::move(fn)));
-        // FIX-UI-D (REVIEW-E F7): listed with A11yItem::readOnly (an editable role that cannot be edited now: a read-only
+        // Listed with A11yItem::readOnly (an editable role that cannot be edited now: a read-only
         // text field or editor). A text() without a role is read-only whatever this says.
         FUNKGUI_UI_FLUENT(Element, a11yReadOnly, (bool on = true), (on));
         FUNKGUI_UI_FLUENT(Element, a11yRange, (double v, double lo, double hi, double step = 0.0), (v, lo, hi, step));   // A11yItem's value interface
 
-        // ---- UI-COMPONENTS: tooltips, enter transitions, animation ----------------------------------------------------
+        // ---- tooltips, enter transitions, animation -------------------------------------------------------------------
         // tooltip(): while the pointer rests on the element (or a descendant without a tooltip of its own) for the
         // `tooltipDelay` token's seconds (0.5 by default) the View shows the text in a `tooltip` element on its overlay
         // layer, below the element (above it when there is no room), kept inside the view; a press, a key, the wheel or

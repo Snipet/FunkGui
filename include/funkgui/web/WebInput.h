@@ -1,6 +1,6 @@
 #pragma once
 
-// A browser's input as a Panel's (v0.13.0; FCompressor ADR-93, web Sprint C): the pure part of WebHost's input
+// A browser's input as a Panel's (v0.13.0; FCompressor ADR-93): the pure part of WebHost's input
 // conversion, the counterpart of what EditorHost does with JUCE's events (src/gpu/EditorHost.cpp "Input"). Plain C++,
 // header-only, no Emscripten and no DOM: WebHost (src/web/WebHost.cpp) reads the DOM event's fields in JavaScript and
 // hands them here as numbers and text, so every rule below is tested natively and under node (fg.web.input) and a
@@ -71,7 +71,7 @@ namespace funkgui::web
 
     constexpr bool takesButton(int button) noexcept { return button == kButtonLeft || button == kButtonRight; }
 
-    // F1: PointerEvent::button of a press the host takes, from MouseEvent.button: 2 is Button::right, 1 (which
+    // PointerEvent::button (v0.27.0) of a press the host takes, from MouseEvent.button: 2 is Button::right, 1 (which
     // takesButton() still refuses) Button::middle, anything else Button::left.
     constexpr Button buttonFromDom(int button) noexcept
     {
@@ -253,7 +253,7 @@ namespace funkgui::web
 
     // ---- the cursor -------------------------------------------------------------------------------------------------
 
-    // The CSS cursor keyword for a Panel's Cursor (EditorHost's five, and FSynth G1's four: a browser has a cursor for
+    // The CSS cursor keyword for a Panel's Cursor (EditorHost's five, and v0.15.0's four: a browser has a cursor for
     // each of grab, grabbing, copy and not-allowed, so a web host shows all four natively).
     constexpr const char* cssCursor(Cursor c) noexcept
     {

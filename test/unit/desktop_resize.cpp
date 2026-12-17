@@ -1,6 +1,6 @@
 // FUNKGUI_TEST name=fg.desktop.resize timeout=180 gpu=1 links=desktop
 //
-// fg.desktop.resize (v0.29.0, MAC-RESIZE): a live resize, scripted. A View whose four corner boxes are anchored to the
+// fg.desktop.resize (v0.29.0): a live resize, scripted. A View whose four corner boxes are anchored to the
 // window's four corners (8 logical px in, 40 x 20) and whose ground is one colour opens in a hidden window that draws
 // while hidden. The test then resizes the SDL window through a sweep of sizes (odd and even, up and down, by one px and
 // by tens), and after each resize pumps only SDL's events (SDL_PumpEvents, not App::pump): the frame for the new size

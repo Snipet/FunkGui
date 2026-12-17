@@ -140,7 +140,7 @@ namespace funkgui::ui
         Rule&  rule(std::string_view selectors, RuleFn fn);
         // Removes every rule of the group (and their selector errors); the sheet's revision moves when there was one.
         // A removed rule stays allocated as an inert object (a Rule& kept from it stays valid and does nothing) until
-        // the sheet's next rule(): FIX-UI-D (REVIEW-F #8), a removed rule's slot serves the next rule the sheet adds
+        // the sheet's next rule(): a removed rule's slot serves the next rule the sheet adds
         // (any group's, or none), so re-registering a group (clear(), then rule()) any number of times keeps the
         // sheet's memory and the cost of a clear() to its live rules; a Rule& kept from a removed rule then names
         // that later rule. Keep Rule& only for rules not removed.
@@ -172,7 +172,7 @@ namespace funkgui::ui
         Rule& rule(std::string_view selectors);
         Rule& rule(std::string_view selectors, RuleFn fn);
 
-        // FIX-UI-B: the group of rules named `name` (made on first use). `auto g = StyleSheet::global().group("mine");
+        // The group of rules named `name` (made on first use). `auto g = StyleSheet::global().group("mine");
         // g.clear(); g.rule(".x").p(4);` registers a component's or a plug-in instance's rules idempotently. A group's
         // rules take part in the cascade exactly as the sheet's others, in the order they were added.
         RuleGroup group(std::string_view name);

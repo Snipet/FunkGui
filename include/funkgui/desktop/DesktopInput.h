@@ -13,7 +13,7 @@
 //   key and sets cmd AND ctrl, and the GUI key (the Windows key) is nothing (JUCE's commandModifier is ctrlModifier
 //   there). HostServices::commandKeyIsMeta() says which: a host on macOS answers true.
 // - The popup rule (JUCE's isPopupMenu): the right button, or on Apple's platforms Ctrl with any button.
-// - Buttons: left, middle and right are a press (PointerEvent::button says which, as EditorHost since F1); the back
+// - Buttons: left, middle and right are a press (PointerEvent::button says which, as in EditorHost); the back
 //   and forward buttons are not.
 // - Positions: window coordinates (SDL's: points on macOS, pixels on Windows and X11) to the Panel's logical px
 //   through the window's size, so the pixel density, the display's content scale and the UI zoom are divided out

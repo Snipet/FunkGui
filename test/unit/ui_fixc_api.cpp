@@ -1,6 +1,6 @@
 // FUNKGUI_TEST name=fg.ui.fixc.api timeout=120 gpu=0
 //
-// fg.ui.fixc.api (FIX-UI-C): what the example applications and the multi-line field asked of the UI layer. A View's
+// fg.ui.fixc.api (v0.29.0): what the example applications and the multi-line field asked of the UI layer. A View's
 // default face that survives a token swap (ViewOptions::font, setDefaultFont); the derived component tokens readable
 // (View::tokens(), ui::componentTokens); tabs() keeping every panel mounted; a blurred textInput hiding its selection;
 // the textInput's caret and selection from the tokens; Element::a11yValueFn asked only by accessibility(); and
@@ -27,7 +27,7 @@ int main(int argc, char** argv)
 {
     T::Probe P("fg.ui.fixc.api", "", argc, argv);
 
-    // ---- B2a #2: the default face survives a token swap ------------------------------------------------------------
+    // ---- the default face survives a token swap --------------------------------------------------------------------
     {
         FnView v([&](BuildContext&) { return div().p(10).child(label("Hello").id("t")); },
                  ViewOptions().size(200, 100).defaultFont(7));
@@ -45,7 +45,7 @@ int main(int argc, char** argv)
         P.eq("font.set_default", v.computedStyle("t")->text.fontId == 9 && v.defaultFont() == 9, 1);
     }
 
-    // ---- B2a #3: derived component tokens -----------------------------------------------------------------------------
+    // ---- derived component tokens -------------------------------------------------------------------------------------
     {
         FnView v([&](BuildContext&) { return div().child(button("B").id("b")); }, ViewOptions().size(200, 100));
         HeadlessHost host(v, 0, 1.0f);
@@ -70,7 +70,7 @@ int main(int argc, char** argv)
                                           != uitest::pack(d.color("surfaceHover")), 1);
     }
 
-    // ---- B2a #5: tabs() keeping every panel mounted -------------------------------------------------------------------
+    // ---- tabs() keeping every panel mounted ---------------------------------------------------------------------------
     for (int keep = 0; keep < 2; ++keep)
     {
         int active = 0;
@@ -113,7 +113,7 @@ int main(int argc, char** argv)
         P.eq(keep ? "tabs.kept.panels_in_tree" : "tabs.single.one_panel", v.computedStyle("fb") != nullptr, keep);
     }
 
-    // ---- B2a #6 and B2b #5: the selection hides on blur; caret and selection from the tokens ---------------------------
+    // ---- the selection hides on blur; caret and selection from the tokens ----------------------------------------------
     {
         const Col kCaret{ 200, 10, 20, 255 }, kSel{ 10, 200, 30, 255 };
         std::string val = "hello";
@@ -144,7 +144,7 @@ int main(int argc, char** argv)
         P.eq("input.refocused_selection_shown", uitest::rrects(host.draw(), kSel).size(), 1);
     }
 
-    // ---- TEXTAREA: a copy-free a11y value ------------------------------------------------------------------------------
+    // ---- a copy-free a11y value ----------------------------------------------------------------------------------------
     {
         int asked = 0;
         std::string doc(100000, 'x');
@@ -170,7 +170,7 @@ int main(int argc, char** argv)
         P.eq("a11yfn.asked_once", asked, 1);
     }
 
-    // ---- TEXTAREA: the component tick hook --------------------------------------------------------------------------
+    // ---- the component tick hook ------------------------------------------------------------------------------------
     {
         bool on = true, off = false, asks = true;
         View* self = nullptr;

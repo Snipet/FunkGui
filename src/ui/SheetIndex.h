@@ -16,7 +16,7 @@ namespace funkgui::ui::detail
 {
     uint64_t nextRevision() noexcept;                // the process-wide counter; never 0
 
-    // FIX-UI-B (#13b): while a ui::View's build() runs on this thread, the counter of its refused rule() calls (the
+    // While a ui::View's build() runs on this thread, the counter of its refused rule() calls (the
     // View's ViewStats::refusedRules); null otherwise. StyleSheet::rule() refuses to add a rule while it is set.
     uint64_t*& buildRefusals() noexcept;
 
@@ -52,7 +52,7 @@ namespace funkgui::ui::detail
         std::vector<uint8_t>  child;                 // child[i]: parts[i] and parts[i + 1] joined by '>' (else ' ')
         uint32_t              specificity = 0;       // ids << 20 | (classes + pseudo-classes) << 10 | types
         uint32_t              rule = 0;              // the rule's slot in its sheet (SheetState::rules)
-        uint32_t              order = 0;             // FIX-UI-D (#8): the rule's source order among the sheet's live
+        uint32_t              order = 0;             // the rule's source order among the sheet's live
                                                      // rules (the cascade's tie-break; a reused slot keeps no order)
     };
 
@@ -66,7 +66,7 @@ namespace funkgui::ui::detail
         std::vector<Selector> selectors;
         std::unordered_map<uint64_t, std::vector<uint32_t>> byId, byClass, byType;
         std::vector<uint32_t> universal;
-        // FIX-UI-B (#14): some selector has a compound with a pseudo-class state left of its rightmost one (`.row:hover
+        // Some selector has a compound with a pseudo-class state left of its rightmost one (`.row:hover
         // .cell`): an element's state change can change what its descendants match.
         bool statefulAncestor = false;
         std::vector<Compound> statefulCompounds;     // those compounds (left of the rightmost), deduplicated
@@ -112,9 +112,9 @@ namespace funkgui::ui::detail
         uint64_t                 rulesRevision = 0;
         SheetIndex               index;              // kept current by rule(), a group's clear() and clear()
         uint64_t                 tokenSeen = 0;      // the tokens' own revision when last looked at
-        uint64_t                 tokenRev = nextRevision();   // FIX-UI-B (#7): the sheet's own token revision
+        uint64_t                 tokenRev = nextRevision();   // the sheet's own token revision
 
-        // FIX-UI-D (#8): a cleared group's slots are reused by later rules (the deque does not grow with each
+        // A cleared group's slots are reused by later rules (the deque does not grow with each
         // re-registration), and each rule's parsed selectors are kept, so reindex() parses nothing again.
         std::vector<uint64_t>              seq;      // per slot: when its rule was added (source order)
         std::vector<std::vector<Selector>> parsed;   // per slot: its selectors (empty: removed or invalid)

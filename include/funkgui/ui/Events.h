@@ -25,7 +25,7 @@ namespace funkgui::ui
     {
     public:
         Rect bounds{};                               // the current element's border box, view px
-        bool disabled = false;                       // UI-COMPONENTS: the current element is disabled (only pointer
+        bool disabled = false;                       // the current element is disabled (only pointer
                                                      // moves, enter/leave and the wheel reach a disabled element)
 
         void stopPropagation() const noexcept { stopped_ = true; }
@@ -70,7 +70,7 @@ namespace funkgui::ui
         float dx = 0.0f, dy = 0.0f;
         bool  smooth = false;
         Mods  mods{};
-        // FIX-UI-C (REVIEW-C #12): whole notches this event completes, for a control that steps (a slider): a notched
+        // Whole notches this event completes, for a control that steps (a slider): a notched
         // wheel's delta in notches (scroll::kWheelNotch each, at least one per event), and for smooth deltas the
         // View's running sum over the events that reached the same element (in kWheelNotch units; the remainder is
         // kept, and dropped when the wheel moves to another element or turns). Signs follow dy and dx.
@@ -128,7 +128,7 @@ namespace funkgui::ui
         std::vector<std::string> paths;
     };
 
-    // onScroll (UI-COMPONENTS): the element's scroll offset changed (the wheel, a scrollbar drag, scrollTo,
+    // onScroll: the element's scroll offset changed (the wheel, a scrollbar drag, scrollTo,
     // scrollIntoView, Tab, or a clamp after its content shrank). To the element alone, once the input event, tick or
     // command that moved it is over; `offset` is the new one (px scrolled, x and y). Like every handler it rebuilds the
     // View, which is how ui::virtualList builds the rows that came into view.
@@ -137,7 +137,7 @@ namespace funkgui::ui
         Point offset{};
     };
 
-    // onTick (FIX-UI-C): the component tick hook. While an element with an onTick handler is displayed, the View calls
+    // onTick: the component tick hook. While an element with an onTick handler is displayed, the View calls
     // it once per tick, whatever the rate (before update() and the rebuild, under the dispatch guard: it may change
     // state, give commands, or call View::invalidate()). Unlike other handlers it neither rebuilds the View nor asks for
     // full rate by itself: call invalidate() when what it changed is read by build(), and View::requestFrame() on every

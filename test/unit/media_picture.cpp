@@ -302,7 +302,7 @@ int main(int argc, char** argv)
         P.eq("svgpic.empty", M::SvgPicture{}.idFor(10.0f, 10.0f, 1.0f) == 0, 1);
     }
 
-    // ---- svgvar: SvgPicture's variants (FIX-UI-B) -----------------------------------------------------------------------
+    // ---- svgvar: SvgPicture's variants ----------------------------------------------------------------------------------
     {
         M::SvgPicture s = M::SvgPicture::parse("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
                                                "<rect width='16' height='16' fill='currentColor'/></svg>");

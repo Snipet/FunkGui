@@ -37,7 +37,7 @@ namespace funkgui
     bool  viewOnScreen(void* nsView);
 
     // The Objective-C runtime name of the display-link target's class in this binary: FUNKGUI_OBJC_PREFIX
-    // "DisplayLinkTarget_" and a random hex suffix, registered once per binary on first use (G7; 02 §1.8, K2 #16).
+    // "DisplayLinkTarget_" and a random hex suffix, registered once per binary on first use (v0.7.0; 02 §1.8).
     // Diagnostics and fg.objc.names; nothing looks the class up by this name.
     const char* displayLinkTargetClassName();
 }

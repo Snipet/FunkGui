@@ -24,10 +24,10 @@ namespace funkgui::ui
             return *d;
         }
 
-        // NaN-safe (FIX-UI-B #8): a NaN lands on lo.
+        // NaN-safe: a NaN lands on lo.
         float clampf(float v, float lo, float hi) noexcept { return clampSafe(v, lo, hi); }
 
-        // Scope guards (FIX-UI-B): a flag or counter set for a scope, restored when it ends, exceptions included.
+        // Scope guards: a flag or counter set for a scope, restored when it ends, exceptions included.
         struct FlagScope
         {
             bool& f;
@@ -170,7 +170,7 @@ namespace funkgui::ui
             fresh = self.build(cx);
         }
         dirtyBuild = false;                          // an invalidate() inside build() asks for nothing more
-        staleTree = false;                           // FIX-UI-D (#1): the tree being installed is the model's now
+        staleTree = false;                           // the tree being installed is the model's now
         if (tipShown)
         {
             OverlayRec r;
@@ -204,7 +204,7 @@ namespace funkgui::ui
 
         for (auto it = retained.begin(); it != retained.end();)
             it = it->second.seen != generation ? retained.erase(it) : std::next(it);
-        // FIX-UI-B (#4): a state goes when no element carries its id and this build did not ask for it, so a
+        // A state goes when no element carries its id and this build did not ask for it, so a
         // reference a build took stays valid for the handlers of the tree it built.
         for (auto it = userStates.begin(); it != userStates.end();)
         {
@@ -284,7 +284,7 @@ namespace funkgui::ui
             n.parent = parent;
             n.index = index;
             n.idHash = n.el->idHash;
-            n.disabled = n.el->disabled || (parent != kNone && nodes[parent].disabled);   // FIX-UI-C (#5): inherited
+            n.disabled = n.el->disabled || (parent != kNone && nodes[parent].disabled);   // inherited
 
             n.layer = layerNow;
             const uint64_t parentIdent = parent == kNone ? rootSeed : nodes[parent].ident;
@@ -323,9 +323,9 @@ namespace funkgui::ui
                 return i;                            // leaves: children are ignored
             }
             const auto& kids = nodes[i].el->children;
-            if (depth + 1 >= kViewMaxDepth && !kids.empty())   // FIX-UI-C: the layout's levels, 0 .. kMaxDepth - 1
+            if (depth + 1 >= kViewMaxDepth && !kids.empty())   // the layout's levels, 0 .. kMaxDepth - 1
             {
-                stats.tooDeep += static_cast<uint32_t>(kids.size());   // FIX-UI-B (#15): left out, with subtrees
+                stats.tooDeep += static_cast<uint32_t>(kids.size());   // left out, with subtrees
                 nodes[i].end = static_cast<uint32_t>(nodes.size());
                 return i;
             }
@@ -385,7 +385,7 @@ namespace funkgui::ui
         t.merge(StyleSheet::defaults().tokens());
         t.merge(StyleSheet::global().tokens());
         t.merge(sheet.tokens());
-        addComponentTokens(t);                       // FIX-UI-C (B2a #3): the derived ones answer too
+        addComponentTokens(t);                       // the derived ones answer too
         merged = std::move(t);
     }
 
@@ -517,7 +517,7 @@ namespace funkgui::ui
 
         rootBase = Style();
         rootBase.text.color = theme_.ink100;
-        // the View's default face: the `font` token when set, else ViewOptions::font (FIX-UI-C, B2a #2)
+        // the View's default face: the `font` token when set, else ViewOptions::font
         const float face = merged.has("font") ? merged.number("font", 0.0f) : static_cast<float>(opt.font);
         rootBase.text.fontId = static_cast<uint16_t>(clampf(face, 0.0f, 65535.0f));
         transitioning = false;
@@ -541,7 +541,7 @@ namespace funkgui::ui
                 }
                 placeShifts(0, static_cast<uint32_t>(nodes.size()));
                 syncMedia();
-                // REVIEW-F follow-up: a sheet edit may move or hide boxes, or change pointer-events, without a layout:
+                // A sheet edit may move or hide boxes, or change pointer-events, without a layout:
                 // hit-test the hover again (View.h "Input"; once per refresh like every layout's)
                 hoverStaleLayout = true;
             }
@@ -555,7 +555,7 @@ namespace funkgui::ui
             styleQueue.push_back(k);
     }
 
-    // FIX-UI-B (#14): restyles the queued nodes (whose states changed), their descendants where an inherited property
+    // Restyles the queued nodes (whose states changed), their descendants where an inherited property
     // changed or a sheet has a stateful ancestor compound, and nothing else. A layout change lays out again; a paint
     // geometry change (opacity, translate, shadows, outline, visibility, z-index) updates that subtree's placement.
     void View::Impl::restyleSome()
@@ -615,7 +615,7 @@ namespace funkgui::ui
             if (paintGeometryDiffers(old, n.computed))
                 geomScratch.push_back(i);
             else if (old.visual.pointerEvents != n.computed.visual.pointerEvents)
-                hoverStaleLayout = true;             // FIX-UI-D (#7): what the pointer hits changed
+                hoverStaleLayout = true;             // what the pointer hits changed
             if (old.visual.zIndex != n.computed.visual.zIndex && n.parent != kNone)
                 sortScratch.push_back(n.parent);
             if (n.el->kind == ElementKind::svg)
@@ -636,15 +636,15 @@ namespace funkgui::ui
             }
             if (!geomScratch.empty())
             {
-                // FIX-UI-D (#3): an anchor (or an ancestor of one) may have moved: the overlays are placed again, as
-                // after a scroll; (#7) and the content moved under the pointer: hit-test the hover again
+                // An anchor (or an ancestor of one) may have moved: the overlays are placed again, as
+                // after a scroll; and the content moved under the pointer: hit-test the hover again
                 if (mainCount < nodes.size())
                     placeShifts(mainCount, static_cast<uint32_t>(nodes.size()));
                 hoverStaleLayout = true;
             }
             if (!svgScratch.empty())
             {
-                // FIX-UI-D (#6): a placement of its own, so the variants of earlier placements are not pinned by the
+                // A placement of its own, so the variants of earlier placements are not pinned by the
                 // picture's pass (only by the View's pins on what its elements show)
                 mediaSeen.clear();
                 for (uint32_t i : svgScratch)
@@ -734,7 +734,7 @@ namespace funkgui::ui
     void View::Impl::relayout()
     {
         ++stats.layouts;
-        // FIX-UI-D (#4): the faces' metrics this layout measures with; (#7) the content may move under the pointer
+        // The faces' metrics this layout measures with; the content may move under the pointer
         layoutFonts = fonts::generation();
         dirtyLayout = false;
         hoverStaleLayout = true;
@@ -794,7 +794,7 @@ namespace funkgui::ui
             n.content = { abs.x + b.contentRect.x, abs.y + b.contentRect.y, b.contentRect.w, b.contentRect.h };
             n.scrollSize = b.scrollSize;
             if (!finiteRect(n.border) || !finiteRect(n.padding) || !finiteRect(n.content))
-                n.displayed = false;                 // FIX-UI-B (#9): a box that is not finite is not shown
+                n.displayed = false;                 // a box that is not finite is not shown
             if (n.el->kind == ElementKind::text && n.displayed)
                 layoutText(n);
             sortChildren(i);
@@ -865,7 +865,7 @@ namespace funkgui::ui
             n.ink.add(Ink::of(r, kCanvasInk));
         if (n.canScrollX() || n.canScrollY())
         {
-            // FIX-UI-D (#9): its scrollbars' tracks (scrollbarGeometry), which leave the box when the padding box is
+            // Its scrollbars' tracks (scrollbarGeometry), which leave the box when the padding box is
             // narrower (or lower) than a bar and its inset
             const Rect p{ n.padding.x - n.border.x, n.padding.y - n.border.y, n.padding.w, n.padding.h };
             const float bw = scroll::kBarW, in = scroll::kBarInset;
@@ -883,7 +883,7 @@ namespace funkgui::ui
     void View::Impl::placeShifts(uint32_t first, uint32_t end)
     {
         end = std::min(end, static_cast<uint32_t>(nodes.size()));
-        // FIX-UI-C (REVIEW-C #2): the tree first, then the overlays in dependency order (an overlay anchored to an
+        // The tree first, then the overlays in dependency order (an overlay anchored to an
         // element of another overlay is placed after that one), so an anchor inside an overlay has its place
         if (overlayPlaced.size() != overlays.size())
             overlayPlaced.assign(overlays.size(), 0);
@@ -1051,16 +1051,16 @@ namespace funkgui::ui
     {
         placeShifts(n, nodes[n].end);
         growUp(n);
-        if (mainCount < nodes.size())                // overlays may be anchored inside (FIX-UI-C: in overlays too)
+        if (mainCount < nodes.size())                // overlays may be anchored inside (in overlays too)
             placeShifts(mainCount, static_cast<uint32_t>(nodes.size()));
         hoverStale = true;
     }
 
-    // FIX-UI-B (#5, #6): the only place the View reads a picture: after a build, a layout or a restyle, and at a tick
+    // The only place the View reads a picture: after a build, a layout or a restyle, and at a tick
     // whose dpi changed, never in draw(). Each svg element asks its SvgPicture for its own variant (its box at the
     // frame's dpi, its text colour when the document uses currentColor); every picture's variants of this placement
     // are pinned against eviction.
-    // FIX-UI-D (#2): the variants this View's elements show are pinned (media::SvgPicture::pinVariant) for as long as
+    // The variants this View's elements show are pinned (media::SvgPicture::pinVariant) for as long as
     // they show them, so another View's placement of the same picture (a second window) never trims them; a variant no
     // element shows any more is unpinned and can be trimmed (#6: the 8-variant bound holds whatever restyles).
     void View::Impl::syncMedia()
@@ -1118,7 +1118,7 @@ namespace funkgui::ui
         svgPins.clear();
     }
 
-    // FIX-UI-D (#6): the colour an svg's currentColor raster is made with. While the colour it shows is moving in a
+    // The colour an svg's currentColor raster is made with. While the colour it shows is moving in a
     // transition (its own, or an ancestor's it inherits), the transition's end colour: a raster per in-between colour
     // would rasterise (and upload) the icon every frame, so the icon takes its end colour when the colour starts to
     // move (the colour it shows otherwise).
@@ -1164,7 +1164,7 @@ namespace funkgui::ui
 
     // ---- the cycle ----------------------------------------------------------------------------------------------
 
-    // Not re-entrant (FIX-UI-B #1): every handler that runs from here (onScroll, a command's focus and blur, the focus
+    // Not re-entrant: every handler that runs from here (onScroll, a command's focus and blur, the focus
     // trap's, onLayout, mouse enter/leave of a hover hit-tested again, a measure callback, a rule's function) runs
     // while `refreshing` holds, so a flush() or resize() it makes cannot rebuild under it; what it asks for is done by
     // the next round.
@@ -1173,11 +1173,11 @@ namespace funkgui::ui
         if (dispatchDepth > 0 || inBuild || !attached || refreshing)
             return;
         const FlagScope busy(refreshing);
-        bool layoutHit = false;                      // FIX-UI-D (#7): a layout's hover hit test, once per refresh
+        bool layoutHit = false;                      // a layout's hover hit test, once per refresh
         // A rebuild may run commands (a focus) whose handlers ask for another: a few rounds at most.
         for (int round = 0; round < 4; ++round)
         {
-            if (!staleTree)                          // FIX-UI-D (#1): onScroll of a tree the model left: after the
+            if (!staleTree)                          // onScroll of a tree the model left: after the
                 checkScroll();                       // rebuild (the next round)
             if (handlerRan)
             {
@@ -1196,7 +1196,7 @@ namespace funkgui::ui
                 restyleSome();
             else if (dirtyLayout && !nodes.empty())
             {
-                // FIX-UI-D (#4): the faces measure otherwise now (fonts::generation()): words, lines and boxes again
+                // The faces measure otherwise now (fonts::generation()): words, lines and boxes again
                 relayout();
                 updateA11y();
             }
@@ -1207,8 +1207,8 @@ namespace funkgui::ui
                 laidOut = false;
                 self.onLayout();
             }
-            // FIX-UI-B (#12): the content moved under the pointer (a build, a layout, a scroll): hover what is there now.
-            // FIX-UI-D (#7): a layout or a restyle that moved boxes too, once per refresh (a :hover style that moves
+            // The content moved under the pointer (a build, a layout, a scroll): hover what is there now.
+            // A layout or a restyle that moved boxes too, once per refresh (a :hover style that moves
             // its element from under the pointer would otherwise alternate with the next round's)
             const bool byLayout = hoverStaleLayout && !layoutHit;
             if (hoverStale || byLayout)
@@ -1230,7 +1230,7 @@ namespace funkgui::ui
         }
     }
 
-    // FIX-UI-B (#3): a command whose element is not in the tree waits for the next build, and is dropped (counted in
+    // A command whose element is not in the tree waits for the next build, and is dropped (counted in
     // ViewStats::droppedCommands) when a build completed after the one it was given under and still has no such
     // element. A command given inside build() is for that build's tree.
     void View::Impl::runCommands()
@@ -1311,7 +1311,7 @@ namespace funkgui::ui
             }
         }
         todo.clear();
-        // FIX-UI-D (#5): focus moves that focus/blur handlers keep asking for past the rounds above (a chain that does
+        // Focus moves that focus/blur handlers keep asking for past the rounds above (a chain that does
         // not settle) are dropped and counted
         for (size_t k = commands.size(); k > 0; --k)
             if (commands[k - 1].kind == CommandKind::focus || commands[k - 1].kind == CommandKind::blur)
@@ -1381,7 +1381,7 @@ namespace funkgui::ui
         auto& im = *impl_;
         im.dirtyBuild = true;
         im.paintDirty = true;
-        // FIX-UI-D (#1): from outside the View's own dispatch, build or refresh (a timer, a reply, another window), the
+        // From outside the View's own dispatch, build or refresh (a timer, a reply, another window), the
         // model may have dropped what this tree's callbacks capture: none runs until the rebuild (tick() and every
         // input event rebuild first; draw() leaves canvas() callbacks out; accessibility() answers the last values)
         if (im.dispatchDepth == 0 && !im.inBuild && !im.refreshing)
@@ -1473,7 +1473,7 @@ namespace funkgui::ui
 
     namespace
     {
-        // FIX-UI-B (#1, #3): a later focus or blur replaces one still waiting; the commands run at once under the
+        // A later focus or blur replaces one still waiting; the commands run at once under the
         // dispatch guard (their handlers may ask for a rebuild: it happens when the guard ends, never under them).
         void pushCommand(View::Impl& im, Command c)
         {
@@ -1488,7 +1488,7 @@ namespace funkgui::ui
                     im.commands.erase(im.commands.begin() + static_cast<std::ptrdiff_t>(k - 1));
             }
             im.commands.push_back(c);
-            // FIX-UI-D (#5): given by a focus/blur handler while the focus changes: run when that change is over
+            // Given by a focus/blur handler while the focus changes: run when that change is over
             if (!im.inBuild && im.attached && im.focusDepth == 0)
             {
                 im.beginDispatch();
@@ -1508,7 +1508,7 @@ namespace funkgui::ui
     void View::scrollTo(std::string_view id, float x, float y)
     {
         if (!std::isfinite(x) || !std::isfinite(y))
-            return;                                  // FIX-UI-B (#8): refused
+            return;                                  // refused
         pushCommand(*impl_, Command{ CommandKind::scrollTo, detail::nameHash(id), x, y, 0u });
     }
 
@@ -1586,7 +1586,7 @@ namespace funkgui::ui
                 im.dirtyBuild = true;
             }
         }
-        // FIX-UI-B (#13c): a rule edit restyles; a token change rebuilds (build() may read cx.tokens())
+        // A rule edit restyles; a token change rebuilds (build() may read cx.tokens())
         detail::SheetState* states[3] = { &StyleSheet::defaults().state(), &StyleSheet::global().state(),
                                           &im.sheet.state() };
         for (int k = 0; k < 3; ++k)
@@ -1603,26 +1603,26 @@ namespace funkgui::ui
                 im.dirtyBuild = true;
             }
         }
-        // FIX-UI-D (#4): the faces measure otherwise (a fallback set, a face unloaded, the atlas rebuilt): lay out again
+        // The faces measure otherwise (a fallback set, a face unloaded, the atlas rebuilt): lay out again
         if (fonts::generation() != im.layoutFonts && !im.nodes.empty())
             im.dirtyLayout = true;
         const bool dpiChanged = im.drawnDpi > 0.0f && im.drawnDpi != im.dpi;
         if (dpiChanged)
             im.dpi = im.drawnDpi;                    // svg() rasters for the frame's dpi
         im.advance(dt);                              // (runs no callback: the time, transitions, tweens, tooltip)
-        // FIX-UI-D (#1): a rebuild the application asked for from outside runs before the tick's callbacks, so no
+        // A rebuild the application asked for from outside runs before the tick's callbacks, so no
         // onTick handler runs on a tree whose model went (after advance(), so transitions keep their timing)
         if (im.staleTree)
             im.refresh();
         im.inTick = true;
         ++im.dispatchDepth;                          // update() may call invalidate(): one rebuild after it
         if (!im.staleTree)                           // (a build() that threw keeps the old tree: still not current)
-            im.runTickHandlers(dt);                  // FIX-UI-C: Element::onTick
+            im.runTickHandlers(dt);                  // Element::onTick
         update(dt);
         --im.dispatchDepth;
         im.inTick = false;
         im.refresh();
-        // FIX-UI-B (#5): the media after the rebuild, so no picture the application dropped (then invalidated) is
+        // The media after the rebuild, so no picture the application dropped (then invalidated) is
         // touched
         if (!im.refreshing && !im.inBuild && im.dispatchDepth == 0 && !im.dirtyBuild)
         {
@@ -1638,14 +1638,14 @@ namespace funkgui::ui
     bool View::wantsFullRate() const
     {
         const auto& im = *impl_;
-        // FIX-UI-C (#14): a transition that only waits out its delay does not ask (the idle ticks advance it)
-        // FIX-UI-D (#1): and while a rebuild asked for from outside waits for the next tick (so a host ticks soon)
+        // A transition that only waits out its delay does not ask (the idle ticks advance it)
+        // and while a rebuild asked for from outside waits for the next tick (so a host ticks soon)
         return im.frameRequested || im.animating || im.transitionMoving || im.tweening || im.animFull || im.staleTree;
     }
     bool View::needsDraw() const { return impl_->paintDirty || impl_->frameRequested; }
 
     bool View::resizable() const { return impl_->opt.resizable; }
-    // FIX-UI-B: 0 asks for the default minimum, the smaller of the opening size and kDefaultMinSize.
+    // 0 asks for the default minimum, the smaller of the opening size and kDefaultMinSize.
     int View::minWidth() const
     {
         const ViewOptions& o = impl_->opt;
@@ -1677,7 +1677,7 @@ namespace funkgui::ui
     void View::accessibility(std::vector<A11yItem>& out) const
     {
         auto& im = *impl_;
-        // FIX-UI-D (#1): a11yValueFn runs only on a current tree, under the dispatch guard (it cannot rebuild under this
+        // a11yValueFn runs only on a current tree, under the dispatch guard (it cannot rebuild under this
         // loop); while a rebuild the application asked for is pending (staleTree), each element answers the value its
         // function gave at the last listing (its static a11yValue when none was taken)
         const bool current = !im.staleTree && !im.inBuild && !im.refreshing;
@@ -1723,7 +1723,7 @@ namespace funkgui::ui
                 it.value = n.el->a11yValue;
             else if (current)
             {
-                it.value = n.el->a11yValueFn();      // FIX-UI-C: asked here only
+                it.value = n.el->a11yValueFn();      // asked here only
                 im.a11yValues[n.ident] = it.value;
             }
             else
@@ -1739,7 +1739,7 @@ namespace funkgui::ui
                 it.step = n.el->step;
             }
             it.enabled = !n.disabled;
-            it.readOnly = (n.el->kind == ElementKind::text && !n.el->hasRole) || n.el->a11yReadOnly;   // FIX-UI-D
+            it.readOnly = (n.el->kind == ElementKind::text && !n.el->hasRole) || n.el->a11yReadOnly;
             it.visible = n.visible() && (!n.clipped || (it.bounds.right() > n.clip.x && it.bounds.x < n.clip.right()
                                                         && it.bounds.bottom() > n.clip.y
                                                         && it.bounds.y < n.clip.bottom()));
