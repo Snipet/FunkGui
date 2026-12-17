@@ -383,11 +383,13 @@ int main(int argc, char** argv)
     P.eq("check.unorm8_patch", renameUniform(m, "s_mask", "u_unorm8"), 1);
     checkRefuses(P, "check.unorm8_sampler", m, "has the name of a uniform FunkGui");
     // v0.29.0: the gradient program's uniforms (u_gradRect .. u_gradCol, Vec4) likewise; before, check() took one.
-    for (const char* grad : { "u_gradRect", "u_gradCol" })
+    // (Spec keys are lower case: the rows are named for the uniform without its capitals.)
+    const char* const grads[2][2] = { { "u_gradRect", "gradrect" }, { "u_gradCol", "gradcol" } };
+    for (const auto& grad : grads)
     {
         m = mine;
-        P.eq(std::string("check.") + grad + "_patch", renameUniform(m, "s_mask", grad), 1);
-        checkRefuses(P, std::string("check.") + grad + "_sampler", m, "has the name of a uniform FunkGui");
+        P.eq(std::string("check.") + grad[1] + "_patch", renameUniform(m, "s_mask", grad[0]), 1);
+        checkRefuses(P, std::string("check.") + grad[1] + "_sampler", m, "has the name of a uniform FunkGui");
     }
     P.eq("check.compiled_nothing", static_cast<int64_t>(D::metalCompileCount() - compiles), 0);
 
