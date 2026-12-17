@@ -3,8 +3,9 @@
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 
-// MetalLayerSetup.h says what and why. Compiled without ARC, like the other .mm files here: nothing is made or
-// retained here (the layer is SDL's view's; the gravity constants are Core Animation's).
+// MetalLayerSetup.h says what and why. Compiled without ARC, like the other .mm files here: the one object made here
+// is setMetalLayerBackground's CGColor, released once the layer has retained it (the layer is SDL's view's; the
+// gravity constants are Core Animation's).
 
 namespace funkgui::detail
 {
@@ -47,6 +48,28 @@ namespace funkgui::detail
             }
             [metal setContentsGravity:chosen];
             return name;
+        }
+    }
+
+    bool setMetalLayerBackground(void* layer, float red, float green, float blue)
+    {
+        if (layer == nullptr)
+            return false;
+        const auto unit = [](float v) { return static_cast<CGFloat>(v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f); };
+        @autoreleasepool
+        {
+            id object = static_cast<id>(layer);
+            if (![object isKindOfClass:[CAMetalLayer class]])
+                return false;
+            CGColorRef colour = CGColorCreateSRGB(unit(red), unit(green), unit(blue), 1.0);
+            if (colour == nullptr)
+                return false;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];   // no implicit fade between two grounds
+            [static_cast<CAMetalLayer*>(object) setBackgroundColor:colour];
+            [CATransaction commit];
+            CGColorRelease(colour);                  // the layer retains its own reference
+            return true;
         }
     }
 }

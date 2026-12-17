@@ -198,6 +198,12 @@ namespace funkgui::desktop::detail
         bool   resizeTrace = false;                  // RESIZE_TRACE=1
         bool   everyStep = true;                     // RESIZE_EVERY_STEP=0 turns off
         bool   fixedScale = true;                    // RESIZE_FIXED_SCALE=0 turns off
+        bool   coalesce = false;                     // RESIZE_COALESCE=1 turns on
+        bool   awaitingDrawable = false;             // the last frame found no framebuffer (one being made)
+        bool   owesSize = false;                     // a size event was coalesced: the loop draws the latest size
+        double burstMs = -1.0;                       // when the watch's last frame ended, or the last event coalesced
+        uint32_t queuedSizes = 0;                    // size events delivered within kQueuedMs of that (the trace's)
+        Col    layerGround{ 0, 0, 0, 0 };            // macOS: the Metal layer's background colour last set
         double sizedFor = 0.0;
         bool   resizable = false;
         bool   framing = false;                      // from step 3 of a frame to its end: dpi() is that frame's
@@ -235,6 +241,7 @@ namespace funkgui::desktop::detail
         bool     menuHasPointer = false;
         bool     pressIsMenus = false;
 
+        void   syncLayerGround();                    // macOS: the layer's background follows the clear colour
         double pixelDensity() const;
         double wantedScale() const;
         double scaleFor(int zoomPercent) const;

@@ -29,7 +29,10 @@
 //   transitions (a removed element animating out) are not provided: a removed element is gone at the rebuild.
 //   v0.29.0: a restyle while a transition moves (a :hover over an element that is appearing) keeps what was moving
 //   moving, from the value shown: with a transition of the element's own, every property moving or changed restarts
-//   over that transition; without one, what changed switches at once and the rest goes on with its own clock.
+//   over that transition; without one, what changed switches at once and the rest goes on with its own clock. One
+//   that had a transition (its style before the change named one) and loses it, or keeps it while timeScale() is 0,
+//   stops everything at once at the new style, an appear() included. A rebuild that only removes the transition
+//   changes nothing that shows; the next change is then one of an element without one.
 //
 // Imperative values: BuildContext::tween(key, target, seconds, easing) and spring(key, target, …) (ui/View.h) return
 // the animated value at each build and keep the View rebuilding while it moves.

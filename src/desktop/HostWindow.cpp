@@ -63,8 +63,12 @@
 //   of a frame), and again whenever its surface is made anew (BgfxContext::surfaceRevision: a resize, or the primary
 //   promoted after the first window closed). The other windows never call bgfx::reset: it sizes the default swap chain.
 // - Several windows. One bgfx::frame() a loop turn for every window that submitted (Group::turn), and one with nothing
-//   in it while BgfxContext::framePending() (a closed window's view to let go). A window whose surface BgfxContext no
-//   longer holds (a promotion that failed) registers again at its next frame.
+//   in it while BgfxContext::framePending() (a closed window's view to let go; on Windows a resized secondary window's
+//   framebuffer, made two frames after its old one went). While bgfx owes such frames the loop does not sleep, and a
+//   window that could not draw meanwhile is due as soon as its framebuffer exists. The event watch runs an owed frame
+//   too when its window submitted nothing (a system's modal size loop gives no loop turns), and draws into the new
+//   framebuffer at once. A window whose surface BgfxContext no longer holds (a promotion that failed) registers again
+//   at its next frame.
 // - One press at a time: the first button down takes it, and other buttons are ignored until it comes up. SDL keeps
 //   the pointer captured while a button is down, so a drag keeps arriving outside the window. A release counts as a
 //   double click by SDL's click count (the system's double-click time) unless the pointer moved 4 px from the press
@@ -114,7 +118,16 @@
 //     the Panel's limits clamp keeps the old ratio). Input follows the same scale.
 //   RESIZE_TRACE=1 prints to stderr one line per event-watch frame and per resize event it did not draw for, and one
 //   per new drawable size a loop frame sees: the time, what, the window in points and px, the display scale, the
-//   Panel's logical size, the drawable bgfx was given, the scale drawn at, drawn or why not, ms since the last frame.
+//   Panel's logical size, the drawable bgfx was given, the scale drawn at, drawn or why not, ms since the last frame;
+//   a drawn line adds how long its bgfx::frame() took and how many size events were delivered queued since the last
+//   drawn frame (within kQueuedMs of the end of the watch's previous frame or of the previous queued one: with vsync,
+//   frames that wait for a drawable show as long bgfx::frame() times followed by queued events).
+//   RESIZE_COALESCE=1 (off by default; a measurement switch): such a queued size event is not drawn; the next event
+//   that arrives later (a step, the system's timer EXPOSED) or the loop's next turn draws the latest size, so the last
+//   step is always drawn (Diagnostics::resizeCoalesced counts them). A lone queued step then waits for that event.
+//   To test on a Mac with vsync: drag a window's corner fast with RESIZE_TRACE=1, then again with RESIZE_COALESCE=1
+//   too; drawn lines whose bgfx::frame() takes about a refresh (16 ms at 60 Hz) and are followed by queued events say
+//   the drawable queue is full and the picture trails the pointer, and whether coalescing shortens that is the answer.
 
 namespace funkgui::desktop::detail
 {
@@ -133,6 +146,8 @@ namespace funkgui::desktop::detail
 
         constexpr double kIdlePeriodMs = 100.0;      // Panel::idle at 10 Hz, as the other hosts
         constexpr double kWatchMinMs = 4.0;          // the event watch's frames are at least this far apart
+        constexpr double kQueuedMs = 1.0;            // a size event this soon after the watch's frame ended was
+                                                     // delivered late, queued while that frame ran (RESIZE_COALESCE)
         constexpr float  kDragPx = 4.0f;             // a press that moved this far is no multiple click
         constexpr int    kCaptureFrames = 8;         // bgfx::frame() calls a read-back may take
 
@@ -782,6 +797,18 @@ namespace funkgui::desktop::detail
         theme = Theme::byIndex(themeIdx);
     }
 
+    void HostWindow::syncLayerGround()
+    {
+#if defined(__APPLE__)
+        const Col g = theme.ground;
+        if (nwh == nullptr || (g.r == layerGround.r && g.g == layerGround.g && g.b == layerGround.b && layerGround.a == 255))
+            return;
+        if (funkgui::detail::setMetalLayerBackground(nwh, static_cast<float>(g.r) / 255.0f,
+                                                     static_cast<float>(g.g) / 255.0f, static_cast<float>(g.b) / 255.0f))
+            layerGround = { g.r, g.g, g.b, 255 };
+#endif
+    }
+
     bool HostWindow::isZoomStep(int percent) const noexcept
     {
         return std::binary_search(zoomSteps.begin(), zoomSteps.end(), percent);
@@ -853,13 +880,26 @@ namespace funkgui::desktop::detail
         // due at once after a vsync-paced one (the wait was inside bgfx::frame()). Under a pinned clock nothing waits.
         if (!open_ || !framed || pinned())
             return open_ ? 0.0 : std::numeric_limits<double>::max();
+        // bgfx owes frames (a resized secondary window's framebuffer on Windows, a closed window's view): the turn runs
+        // them now, not an idle period later; and a size the watch coalesced is drawn by the next turn.
+        const auto& ctx = BgfxContext::get();
+        if (owesSize || (ctx.valid() && (ctx.framePending() || (awaitingDrawable && ctx.drawable(nwh)))))
+            return 0.0;
         const double period = cadence.wantedFullRate() ? web::FrameCadence::kFullMinMs : web::FrameCadence::kIdleMinMs;
         return std::min(lastFrameMs + period - now, lastIdleMs + kIdlePeriodMs - now);
     }
 
     bool HostWindow::due(double now) const
     {
-        return open_ && (pinned() || cadence.due(now, false));
+        if (!open_)
+            return false;
+        if (pinned() || owesSize)
+            return true;
+        // A window that could not draw while its framebuffer was being made draws as soon as it can.
+        const auto& ctx = BgfxContext::get();
+        if (awaitingDrawable && ctx.valid() && ctx.drawable(nwh))
+            return true;
+        return cadence.due(now, false);
     }
 
     void HostWindow::idleIfDue(double now)
@@ -879,11 +919,15 @@ namespace funkgui::desktop::detail
                          : eventType == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED   ? "PIXEL_SIZE"
                          : eventType == SDL_EVENT_WINDOW_EXPOSED              ? "EXPOSED"
                                                                               : "event";
+        auto& ctx = BgfxContext::get();
         // A size the window has not drawn yet is never skipped, and a size event for the size the last frame drew
-        // draws nothing new (the top of this file, "Live resize").
+        // draws nothing new (the top of this file, "Live resize"). A size a frame read but could not draw (its
+        // framebuffer was being made: gpu/BgfxContext.h drawable()) is still owed while bgfx waits for frames.
         int pw = 0, ph = 0;
         const bool known = SDL_GetWindowSizeInPixels(window, &pw, &ph);
         const bool newSize = known && (pw != physW || ph != physH);
+        const bool undrawn = known && haveDrawn && (pw != diag.physW || ph != diag.physH);
+        const bool owed = newSize || (undrawn && ctx.valid() && (ctx.framePending() || awaitingDrawable));
         const bool sizeEvent = eventType == SDL_EVENT_WINDOW_RESIZED || eventType == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
         if (everyStep && known && !newSize && sizeEvent && framed && haveDrawn && pw == diag.physW && ph == diag.physH)
         {
@@ -892,7 +936,24 @@ namespace funkgui::desktop::detail
                 traceResize(what, now, "skipped: the last frame drew this size", now - lastFrameMs);
             return;
         }
-        if (framed && now - lastFrameMs < kWatchMinMs && !(everyStep && newSize))
+        // RESIZE_COALESCE=1: a size event delivered within kQueuedMs of the end of this watch's last frame (or of the
+        // last event coalesced so) was queued while that frame ran; it is left for the next event that comes later (a
+        // step, the system's timer EXPOSED) or the loop's next turn, which draw the latest size.
+        const bool queued = sizeEvent && burstMs >= 0.0 && now - burstMs <= kQueuedMs;
+        if (queued)
+        {
+            ++queuedSizes;
+            burstMs = now;
+        }
+        if (coalesce && queued && (newSize || undrawn))
+        {
+            ++diag.resizeCoalesced;
+            owesSize = true;
+            if (resizeTrace)
+                traceResize(what, now, "skipped: coalesced (queued while a frame ran)", now - lastFrameMs);
+            return;
+        }
+        if (framed && now - lastFrameMs < kWatchMinMs && !(everyStep && owed))
         {
             if (sizeEvent)
                 ++diag.resizeSkipped;
@@ -903,20 +964,51 @@ namespace funkgui::desktop::detail
         const TurnScope scope;                       // a window closed by this frame is let go after it
         gate.lost();                                 // whatever was on screen, the event says to draw again
         const double since = framed ? now - lastFrameMs : 0.0;
-        const bool submitted = frame(now);
+        const bool fresh = newSize || undrawn;
+        bool submitted = frame(now);
+        int pending = 0;
+        if (!submitted && open_ && ctx.valid() && ctx.framePending())
+        {
+            // bgfx waits for frames this window cannot submit (its framebuffer is made two frames after its old one
+            // went, on Windows): inside a system's modal size loop only this watch gives them, as Group::turn does
+            // outside it. A frame that makes the framebuffer is followed at once by the frame that draws into it.
+            const bool couldDraw = ctx.drawable(nwh);
+            bgfx::frame();
+            ctx.afterFrame();
+            ++diag.pendingFrames;
+            ++pending;
+            if (!couldDraw && open_ && ctx.owns(nwh) && ctx.drawable(nwh))
+                submitted = frame(now);
+        }
+        double frameMs = 0.0;
         if (submitted)
         {
+            const double before = nowMs();
             bgfx::frame();
-            BgfxContext::get().afterFrame();
-            if (newSize)
+            ctx.afterFrame();
+            frameMs = nowMs() - before;
+            if (fresh)
                 ++diag.resizeFrames;
         }
         else if (sizeEvent)
             ++diag.resizeSkipped;
+        if (submitted || pending > 0)
+            burstMs = nowMs();
         if (resizeTrace && open_)
-            traceResize(what, now, submitted ? (newSize ? "drawn (a new size)" : "drawn")
-                                             : "skipped: the frame drew nothing (hidden, occluded, no drawable)",
-                        since);
+        {
+            char status[160];
+            if (submitted)
+                std::snprintf(status, sizeof status, "%s  bgfx::frame %.3f ms  queued %u%s",
+                              fresh ? "drawn (a new size)" : "drawn", frameMs, queuedSizes,
+                              pending > 0 ? "  after a frame bgfx owed" : "");
+            else
+                std::snprintf(status, sizeof status, "%s",
+                              pending > 0 ? "skipped: no framebuffer yet (ran a frame bgfx owed)"
+                                          : "skipped: the frame drew nothing (hidden, occluded, no drawable)");
+            traceResize(what, now, status, since);
+        }
+        if (submitted)
+            queuedSizes = 0;
     }
 
     //==================================================================================================================
@@ -935,6 +1027,7 @@ namespace funkgui::desktop::detail
             ~Guard() { flag = false; }
         } guard(p.inFrame);
 
+        owesSize = false;                            // a coalesced size: this frame reads the latest one
         const float dt = cadence.advance(now);
         prevFrameMs = framed ? lastFrameMs : now;
         lastFrameMs = now;
@@ -952,6 +1045,7 @@ namespace funkgui::desktop::detail
                 followZoomPreference();
             }
             zoomApplied = zoomTarget;                // refreshDrawable() sizes the window for it
+            syncLayerGround();
         }
 
         // 2. A hidden or minimised window draws nothing and its Panel is not ticked (a window made to run hidden is
@@ -974,10 +1068,12 @@ namespace funkgui::desktop::detail
         }
         if (!ctx.valid() || !refreshDrawable() || !ctx.drawable(nwh))
         {
+            awaitingDrawable = ctx.valid() && ctx.owns(nwh) && !ctx.drawable(nwh);   // its framebuffer is being made
             gate.lost();
             cadence.requestRate(false);
             return false;
         }
+        awaitingDrawable = false;
         // From here to the end of the frame dpi() is this frame's: the drawable just read.
         struct Framing
         {
@@ -1122,6 +1218,15 @@ namespace funkgui::desktop::detail
         {
             // The picture's own scale (the top of this file, "Live resize"): window units -> px -> logical px.
             const double k = pixelDensity() / wantedScale();
+            p.x = static_cast<float>(static_cast<double>(wx) * k);
+            p.y = static_cast<float>(static_cast<double>(wy) * k);
+        }
+        else if (resizable && physH > 0 && logicalH > 0)
+        {
+            // A Panel its limits clamp (a window manager that ignores the window's minimum or maximum, a maximised
+            // window on a small screen) is drawn at physH / logicalH on both axes (frameDpi()): the pointer follows
+            // that picture, not the window's width over the Panel's.
+            const double k = pixelDensity() / static_cast<double>(frameDpi());
             p.x = static_cast<float>(static_cast<double>(wx) * k);
             p.y = static_cast<float>(static_cast<double>(wy) * k);
         }
@@ -1556,6 +1661,7 @@ namespace funkgui::desktop::detail
         resizeTrace = envIs("RESIZE_TRACE", "1");
         everyStep = !envIs("RESIZE_EVERY_STEP", "0");
         fixedScale = !envIs("RESIZE_FIXED_SCALE", "0");
+        coalesce = envIs("RESIZE_COALESCE", "1");
 
         // The preferences (their file store first) and the theme.
         if (spec.prefsFile)
@@ -1663,6 +1769,7 @@ namespace funkgui::desktop::detail
                                                      : gravity == "bottom" ? funkgui::detail::MetalGravity::bottom
                                                                            : funkgui::detail::MetalGravity::automatic;
             const char* set = funkgui::detail::anchorMetalLayer(nwh, mode);
+            syncLayerGround();                       // the uncovered strip shows the clear colour
             if (resizeTrace)
                 std::fprintf(stderr, "resize: the Metal layer's contentsGravity is %s (RESIZE_GRAVITY=%s)\n",
                              set[0] != 0 ? set : "unchanged (no CAMetalLayer)", g != nullptr ? g : "auto");
