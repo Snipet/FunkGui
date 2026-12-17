@@ -28,7 +28,8 @@
 //   modifier: comma-separated tokens, each "[shift+|cmd+|alt+|ctrl+]*<name|char>" (modifiers and names
 //   case-insensitive, surrounding spaces ignored); names tab up down left right escape return backspace delete space
 //   home end pageup pagedown; a single UTF-8 character is Key::character with ch = that character, or its lower case
-//   with cmd held (HR sends the key code and no text then). Unknown tokens are skipped, as HR skipped them.
+//   with cmd held (HR sends the key code and no text then). Unknown tokens are skipped, as HR skipped them, and
+//   (v0.29.0) counted in log.keysIgnored. type(utf8) (v0.29.0) sends one key per code point, as typed text.
 // - draw(): FrameInfo is the panel's size, the host's dpi and theme (its ground as the clear colour and its text
 //   gamma), seconds = the simulated clock, frame = frames ticked, dt = the last tick's dt, clock fixed, fps 0,
 //   rate = wantsFullRate(), no overflows.
@@ -62,7 +63,7 @@
 //   keeps its log and also fills the in-memory clipboard that clipboardText() answers.
 //   announce() logs every text that is not empty, whatever its priority (an empty one is what EditorHost does not
 //   post either); a11yFocus() logs every call, id 0 included.
-// - F1: the old pointer calls are the Button overloads with Button::left, which send the same events bit for bit
+// - The old pointer calls are the Button overloads with Button::left, which send the same events bit for bit
 //   (popup = ctrl || right is ctrl for left). wheel(WheelEvent) and magnify(MagnifyEvent) send their pointerMove with
 //   popup false whatever the Ctrl, and leave a press open, as wheel() does.
 
@@ -81,7 +82,7 @@ namespace funkgui
             return e;
         }
 
-        // F1: the same with a button; Button::right is a popup too (JUCE's isPopupMenu).
+        // The same with a button; Button::right is a popup too (JUCE's isPopupMenu).
         PointerEvent pointerAt(float x, float y, Mods m, int clicks, Button b)
         {
             PointerEvent e = pointerAt(x, y, m, clicks);
@@ -448,7 +449,46 @@ namespace funkgui
             KeyEvent ev;
             if (!token.empty() && keyFromToken(token, ev))
                 panel_.key(ev);
+            else
+                ++log.keysIgnored;                   // v0.29.0: counted, not sent
         }
+    }
+
+    int HeadlessHost::type(std::string_view utf8)
+    {
+        // v0.29.0: as HostWindow delivers SDL_EVENT_TEXT_INPUT (one Key::character per code point), with the three
+        // keys a typed string means as keys: Enter, Tab and the space bar (which a desktop delivers as Key::space).
+        const std::string s(utf8);                   // decodeUtf8 reads up to a NUL
+        int sent = 0;
+        const char* p = s.c_str();
+        const char* const end = p + s.size();
+        while (p < end)
+        {
+            const uint32_t cp = text::decodeUtf8(p);
+            KeyEvent ev;
+            if (cp == '\n')
+                ev.key = Key::enter;
+            else if (cp == '\t')
+                ev.key = Key::tab;
+            else if (cp == ' ')
+            {
+                ev.key = Key::space;
+                ev.ch = U' ';
+            }
+            else if (cp > 0x20u && cp != 0x7fu && cp <= 0x10ffffu && !(cp >= 0xd800u && cp <= 0xdfffu))
+            {
+                ev.key = Key::character;
+                ev.ch = static_cast<char32_t>(cp);
+            }
+            else
+            {
+                ++log.keysIgnored;                   // malformed (0), a control character, a surrogate
+                continue;
+            }
+            panel_.key(ev);
+            ++sent;
+        }
+        return sent;
     }
 
     std::vector<A11yItem> HeadlessHost::accessibility() const
@@ -714,5 +754,16 @@ namespace funkgui
         if (done)
             done({});
         return true;
+    }
+
+    float HeadlessHost::dpi() const
+    {
+        return dpi_ > 0.05f ? dpi_ : 1.0f;           // Canvas::begin's rule (NaN included)
+    }
+
+    void HeadlessHost::setWindowTitle(std::string_view utf8)
+    {
+        ++log.titles;
+        log.lastTitle.assign(utf8.data(), utf8.size());
     }
 }

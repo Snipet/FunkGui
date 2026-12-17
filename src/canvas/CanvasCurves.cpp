@@ -4,6 +4,8 @@
 
 #include <cmath>
 
+#include "Finite.h"
+
 // The recorder's curves (canvas/Canvas.h, "FSynth G1 additions"): an arc and a cubic Bezier, each flattened by
 // core/Flatten.h at the frame's dpi and the caller's tolerance, and a dotted arc, whose dots sit on the circle itself;
 // all three are recorded through polyline() as capsule segments. Nothing here is a new primitive: CanvasShapes.cpp's
@@ -40,6 +42,12 @@ namespace funkgui
 
     void Canvas::arc(Point centre, float r, float a0, float a1, float width, Col opaque, float tolDevicePx)
     {
+        const Call call(*this);
+        if (!detail::allFinite(centre.x, centre.y, r, a0, a1, width, tolDevicePx))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (!(r > 0.0f) || !(width > 0.0f) || !(tolDevicePx > 0.0f))
             return;
         Point pts[geom::kMaxCurvePoints];
@@ -49,6 +57,12 @@ namespace funkgui
 
     void Canvas::arcDotted(Point centre, float r, float a0, float a1, float stepPx, float dotW, Col opaque)
     {
+        const Call call(*this);
+        if (!detail::allFinite(centre.x, centre.y, r, a0, a1, stepPx, dotW))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (!(r > 0.0f) || !(stepPx > 0.0f) || !(dotW > 0.0f))
             return;
         const float length = r * std::fabs(a1 - a0);
@@ -68,6 +82,13 @@ namespace funkgui
 
     void Canvas::cubic(const Point p[4], float width, Col opaque, float tolDevicePx)
     {
+        const Call call(*this);
+        if (p != nullptr
+            && !detail::allFinite(p[0].x, p[0].y, p[1].x, p[1].y, p[2].x, p[2].y, p[3].x, p[3].y, width, tolDevicePx))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (p == nullptr || !(width > 0.0f) || !(tolDevicePx > 0.0f))
             return;
         Point pts[geom::kMaxCurvePoints];

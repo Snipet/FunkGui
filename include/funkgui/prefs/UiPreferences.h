@@ -26,7 +26,7 @@ namespace funkgui
     // <PREFS_FOLDER> is the product's (funkgui_configure_product PREFS_FOLDER,
     // 02 §1.8), so each product keeps its own preferences (Q7).
     //
-    // Generic integer keys (02 §5.9, G6): any product preference that is an
+    // Generic integer keys (02 §5.9, v0.6.0): any product preference that is an
     // int (FCompressor: meterScaleDb, historySpanTenths) lives in the same
     // file, as <VALUE name="<key>" val="<int>"/> beside the theme, with
     // setTheme()'s semantics: written through at once, a write of the value
@@ -84,12 +84,12 @@ namespace funkgui
         // The int held under `key`, clamped to [lo, hi] (bounds given in
         // either order); `fallback` (clamped the same way) when the key is
         // missing or its value is not a decimal integer that fits an int.
-        // A null or empty key reads as the fallback. (G6 addition.)
+        // A null or empty key reads as the fallback. (v0.6.0 addition.)
         int  getInt(const char* key, int fallback, int lo, int hi) const;
 
         // Stores `value` under `key` and saves immediately, ++revision (HR
         // setTheme semantics); nothing at all when the key already holds
-        // exactly this value. A null or empty key is ignored. (G6 addition.)
+        // exactly this value. A null or empty key is ignored. (v0.6.0 addition.)
         void setInt(const char* key, int value);
 
         // Re-read the file. The value held here is a snapshot from when this
@@ -107,14 +107,14 @@ namespace funkgui
 #if FUNKGUI_HAS_JUCE
         // The file this store reads and writes: <ENV_PREFIX>PREFS_DIR's
         // preferences.settings when that variable was set at the first get(),
-        // else defaultFile(). (G6 addition.) A null File when setBackend()
+        // else defaultFile(). (v0.6.0 addition.) A null File when setBackend()
         // replaced the properties file with another store (v0.12.0).
         juce::File file() const;
 
         // ~/Library/Application Support/<PREFS_FOLDER>/preferences.settings for
         // the product this source is compiled into; on Linux ~/.config/
         // <PREFS_FOLDER>/preferences.settings ($XDG_CONFIG_HOME is not read).
-        // (G6 addition; Linux v0.11.0.)
+        // (v0.6.0 addition; Linux v0.11.0.)
         static juce::File defaultFile();
 #endif
 

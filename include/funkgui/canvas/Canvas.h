@@ -2,18 +2,19 @@
 
 // The CPU recorder (02 §3.3): every draw call appends Prims to a PrimList; nothing here touches a GPU. The HR
 // primitives keep SdfCanvas.cpp's maths byte for byte, so BgfxSink's expansion of the list is bit-identical to what HR
-// submitted for the same calls (the recorder-parity spike, G3). The canvas is a member of its host, never constructed
+// submitted for the same calls (the recorder-parity spike, v0.3.0). The canvas is a member of its host, never constructed
 // per frame, so the list keeps its capacity (A §2.1). Text needs only atlas.baked() (C §3.1), no texture.
 //
-// Declared in G2 (v0.2.0, frozen at FZ1). Implemented by G3 (src/canvas/Canvas.cpp: the HR primitives, begin/end,
-// tags, text) and G4 (src/canvas/CanvasShapes.cpp: area, areaStrip, polyline, disc, dotted, axis); both append through
+// Declared in v0.2.0 (frozen since). Implemented in v0.3.0 (src/canvas/Canvas.cpp: the HR primitives, begin/end,
+// tags, text), v0.4.0 (src/canvas/CanvasShapes.cpp: area, areaStrip, polyline, disc, dotted, axis); both append through
 // emit(), which stamps the current tag and live flag.
 
 #include <funkgui/canvas/Axis.h>
+#include <funkgui/canvas/Gradient.h>
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/core/Col.h>
-#include <funkgui/core/Flatten.h>                    // FSynth G1: the curves' default tolerances
+#include <funkgui/core/Flatten.h>                    // v0.15.0: the curves' default tolerances
 #include <funkgui/core/Geometry.h>
 #include <funkgui/text/FontAtlasSdf.h>
 #include <funkgui/text/TextStyle.h>
@@ -45,6 +46,17 @@ namespace funkgui
         float textWidth(const char* utf8, const TextStyle&) const;         // == text::width (text/TextFit.h)
         float capCentreTop(float centreY, const TextStyle&) const;
         float sharedBaselineTop(float otherTop, const TextStyle& other, const TextStyle& mine) const;
+        // v0.29.0: a style whose font is not 0 (text/Fonts.h) is drawn in that face as a text run (canvas/PrimList.h
+        // TextRun, src/canvas/CanvasText.cpp), never as text primitives: laid out as text::width measures it (kerning,
+        // fallback faces), the baseline at yTop + text::metrics(style).ascent, each glyph placed at the pen as a bundled
+        // glyph is (its cell's bearing * px / 48 from the pen on the baseline, a tabular digit centred in the widest
+        // digit's slot), with the colour, weight, the feather aa = 1 / (dpi * 2 * kSpread * px / 48) and the frame's
+        // textGamma of bundled text; aligned as bundled text is. The glyphs are cut to the clip in force (as popClip
+        // cuts text primitives) and the run is recorded at this point in the order; a call none of whose glyphs is
+        // drawn records nothing. Codepoints that no face has, of an unloaded face, whose outline was refused, or that
+        // did not fit the full atlas count in missingGlyphs (with the first ones in PrimList::missingFirst), as for
+        // font 0. textWidth, capCentreTop and sharedBaselineTop answer for the style's face (text::metrics); with
+        // font 0 on both sides they are exactly what they were.
 
         // new primitives (02 §4)
         void area(float x0, float x1, float yTop0, float yTop1, float yBot0, float yBot1,
@@ -106,7 +118,7 @@ namespace funkgui
         float dpi() const;
         int   missingGlyphs() const;                   // this frame's codepoints not in the atlas
 
-        // ---- FSynth G1 additions: curves as runs of capsule segments (src/canvas/CanvasCurves.cpp) ------------------
+        // ---- v0.15.0 additions: curves as runs of capsule segments (src/canvas/CanvasCurves.cpp) --------------------
         // Flattened with geom:: (core/Flatten.h) at the frame's dpi() and recorded through polyline(), so there is no
         // new primitive kind, shader, dump field or SoftRaster branch, and BgfxSink and WebGlSink draw them as they
         // draw any segment. The colour must be opaque (premix() it over the ground): translucent capsules bead where
@@ -166,9 +178,68 @@ namespace funkgui
         void image(uint32_t id, const Rect& dst, float radius = 0.0f, float opacity = 1.0f,
                    const Rect& uv = { 0.0f, 0.0f, 1.0f, 1.0f });
 
+        // ---- v0.29.0 additions: gradients and shadows (src/canvas/CanvasPaint.cpp) ------------------------------------
+        // gradient: records a gradient draw (canvas/PrimList.h GradientDraw, whose rule every sink draws by): the
+        // rounded rectangle r (logical px) filled with g (canvas/Gradient.h, whose geometry is relative to r), its edge
+        // antialiased as rrect()'s, its alpha multiplied by opacity, at this point in the order as image() is. Kept
+        // with it: the clip in force (a scissor when drawn; the quad is never cut), the current tag and live flag.
+        // - Records nothing when r is not finite or not > 0 wide and high, when g is none (Kind::none, a kind outside
+        //   the enum, or no stop), or when the clip in force leaves nothing of r.
+        // - g is sanitised as canvas/Gradient.h says (stops clamped and ascending, geometry finite) and recorded so.
+        // - A radius that is negative or not finite is 0, and one larger than half the shorter side is that half (a
+        //   pill, as rrect()); opacity is clamped to 0..1 (not finite: 0) and recorded even when 0.
+        // Drawn by every sink: SoftRaster, BgfxSink and WebGlSink. Plain C++: the same everywhere.
+        void gradient(const Rect& r, const Gradient& g, float radius = 0.0f, float opacity = 1.0f);
+        void gradient(const Rect& r, const Gradient& g, float rTL, float rTR, float rBR, float rBL,
+                      float opacity = 1.0f);
+
+        // shadow: CSS's outer box-shadow of the box `box` with corner radius `radius` (or four radii, as rrect4):
+        // offset (dx, dy), blur radius `blur` (CSS's: a Gaussian of standard deviation sigma = blur / 2) and spread
+        // `spread` (grows the box on every side, shrinks it when negative; the radii grow by CSS's rule, so a sharp
+        // corner stays sharp), in `colour`. One rrect primitive with softness (the main batch: no new kind, no shader,
+        // no dump field), so it is drawn wherever an rrect is:
+        // - the shadow's box = box grown by spread and moved by (dx, dy); its radii are CSS's spread radii, then at
+        //   least kShadowCornerPerSigma * sigma (a Gaussian rounds a sharp corner), at most half the shorter side;
+        // - softness = kShadowSoftPerSigma * sigma, the width at which the rrect's smoothstep edge is nearest to the
+        //   Gaussian's (the largest difference over a straight edge is 0.02 of the colour's alpha);
+        // - the colour's alpha times erf(hw / (sigma sqrt 2)) erf(hh / (sigma sqrt 2)) / (the rrect's own coverage at
+        //   its centre), at most 1 (hw, hh: the shadow box's half sizes), so a box small against the blur is as faint
+        //   at its middle as the Gaussian makes it.
+        // Measured against a Gaussian blur of the same box at one sample a pixel (fg.canvas.shadow, nine boxes): the
+        // largest difference is 0.1 of the colour's alpha (at a rounded corner), 0.06 for a sharp box, 0.02 along a
+        // straight edge far from corners; the mean over the frame is below 0.01.
+        // CSS paints the shadow only outside the box's border box; this primitive cannot cut a hole, so the shadow
+        // also lies under the box: draw the box over it (an opaque box hides that; a translucent one shows it). There
+        // is no inset shadow. Records nothing when the box or an argument is not finite, the shadow's box is empty,
+        // blur < 0 or the colour's alpha is 0. Blur 0 is a crisp shadow (rrect()'s antialiased edge).
+        static constexpr float kShadowSoftPerSigma = 2.1f;
+        static constexpr float kShadowCornerPerSigma = 1.75f;
+        void shadow(const Rect& box, float radius, float dx, float dy, float blur, float spread, Col colour);
+        void shadow(const Rect& box, float rTL, float rTR, float rBR, float rBL, float dx, float dy, float blur,
+                    float spread, Col colour);
+
+        // ---- v0.29.0 addition: values that are not finite (the recorder as the last line of defence) ----------------
+        // No call records a primitive, a side draw or a glyph with a coordinate, size or varying that is not finite,
+        // and none hands a sink a clip that is not. A call with finite arguments that records only finite numbers
+        // records exactly what it always did, bit for bit. Otherwise the call records nothing at all (a composite
+        // call such as polyline, areaStrip, dotted, disc, the curves, hairlines or shadow: none of its pieces) and
+        // counts one in PrimList::rejected (rejected() here), when
+        // - a coordinate, size, radius, width, softness, the text's px, tracking or weight, a curve's angle or
+        //   tolerance, a shader draw's parameter, a polyline or area point is NaN or infinite; or
+        // - what it would record is not finite although its arguments are (a float overflow near FLT_MAX: a quad's
+        //   edge x + w; text whose px is 0, whose feather 1 / px is infinite).
+        // Kept as they were, because they are stated above and record finite numbers: image()'s and gradient()'s
+        // radius and opacity and image()'s uv, gradient()'s sanitised geometry, shadow()'s radii, area()'s stroke
+        // width that is NaN (no stroke). A text call that is refused still counts the codepoints it found missing.
+        // pushClip() of a rectangle that is not finite (or whose right or bottom edge overflows) pushes an empty clip
+        // (everything until its popClip is dropped, as a NaN clip always did) and counts one. begin() takes a dpi or a
+        // textGamma that is not finite as 1. Finite but huge values (1e30) are recorded: every sink bounds its work by
+        // the frame, never by a primitive (SoftRaster's loops run over the frame's samples only).
+        uint32_t rejected() const noexcept;            // this frame's refused calls (PrimList::rejected)
+
     protected:
-        // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind (K3 #16): the HR
-        // primitives (Canvas.cpp, G3) and the new ones (CanvasShapes.cpp, G4) both append through it.
+        // Appends one Prim stamped with the current tag and live flag and with d2[2] = kind: the HR
+        // primitives (Canvas.cpp, v0.3.0) and the new ones (CanvasShapes.cpp, v0.4.0) both append through it.
         Prim& emit(PrimKind);
 
     private:
@@ -176,7 +247,26 @@ namespace funkgui
         // clip and clipped as a ShaderDraw or an ImageDraw keeps them.
         bool clipFor(const Rect& r, Rect& clip, bool& clipped) const noexcept;
 
-        // Private state: completed by the implementing card (G3); not part of the frozen API.
+        // v0.29.0: Canvas::text for a style whose font is not 0 (src/canvas/CanvasText.cpp).
+        void textRun(const char* utf8, float x, float yTop, const TextStyle&, Col, Align);
+
+        // v0.29.0: one public record call, outermost only (a call made by another, such as rrect by dotted, belongs to
+        // it): at its end, when reject() was called during it or a primitive it recorded is not finite, every
+        // primitive it recorded is removed and PrimList::rejected counts one.
+        struct Call
+        {
+            explicit Call(Canvas&) noexcept;
+            ~Call();
+            Call(const Call&) = delete;
+            Call& operator=(const Call&) = delete;
+
+            Canvas&     c;
+            std::size_t first;                         // list_.prims.size() when the outermost call began
+            bool        outer;
+        };
+        void reject() noexcept;                        // inside a Call: refuse it whole; outside: count one
+
+        // Private state: not part of the frozen API.
         const FontAtlasSdf& atlas_;
         PrimList list_;
         Tag      tag_ = 0;
@@ -191,5 +281,9 @@ namespace funkgui
         };
         std::array<Clip, kMaxClips> clips_{};
         int clipDepth_ = 0;
+
+        int  callDepth_ = 0;                           // v0.29.0: open Calls
+        bool refused_ = false;                         // v0.29.0: reject() inside the outermost open Call
+
     };
 }

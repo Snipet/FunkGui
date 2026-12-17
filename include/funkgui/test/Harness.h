@@ -28,12 +28,12 @@
 //   constructor ("<layer>.<name>").
 // - There is no --bless. --bless-to <dir> writes the full measured row set as <dir>/<arch>/<scope>/<probe>.txt
 //   (plus <probe>.<key>.lines sidecars and, on drift, <probe>.diff), each through a temp file and rename().
-//   Only the lead's golden.py adopt moves candidates into the golden tree.
+//   Only a person's golden.py adopt moves candidates into the golden tree.
 // - Harness errors (exit 4, blocking): invalid or duplicate key, malformed golden, overlay without base, overlay-only
 //   key, xarch.* key in an overlay, unknown flag, bad or missing --golden-root/--arch, --bless-to equal to, inside or
 //   containing --golden-root, a non-finite num() value, harnessError() from the probe.
 //
-// Choices where 03 §3.2 is silent (recorded in the v0.0.1 handoff; G1's fg.harness.self pins them):
+// Choices where 03 §3.2 is silent (recorded in the v0.0.1 handoff; v0.1.0's fg.harness.self pins them):
 // - Positional arguments (the subcommand itself, a tool's own inputs) are ignored; every "--" token must be one of
 //   the flags above. --mode, when present, must equal the constructor's mode. --only may repeat (union of globs;
 //   `*` and `?`).
@@ -44,15 +44,15 @@
 // - golden_missing (exit 3) needs at least one golden row: a spec-only probe with no golden file passes.
 // - Candidates are not written under --only or --quick (the row set is partial), nor on a harness error; under
 //   --quick, golden rows the run did not produce are not counted as missing.
-// - A probe's candidate files always come from its latest run (S0 review R-G1 #4): after writing, every other
+// - A probe's candidate files always come from its latest run: after writing, every other
 //   <probe>.txt, <probe>.diff and <probe>.<key>.lines in <bless-to>/<arch>/<scope> is removed, including after a
 //   partial or failed run that writes none. A sidecar that belongs to a longer probe name (<probe>.<x>.txt or .diff
 //   exists beside it, golden.py's attribution rule) is left alone.
 // - --bless-to must not be --golden-root, lie inside it or contain it (compared after resolving symlinks and `..`, and
 //   by file identity on case-insensitive volumes): candidates at <root>/<arch>/<scope> would be the arch overlay, and
-//   the probe would bless itself (R-G1 #3).
-// - A num() row stores and compares exactly the "%.9g" text the golden file holds (R-G1 #6), so a freshly blessed
-//   candidate passes under le:0, ge:0, abs:0 and rel:0. num() refuses NaN and +-Inf (R-G1 #7); a value spelled as a
+//   the probe would bless itself.
+// - A num() row stores and compares exactly the "%.9g" text the golden file holds, so a freshly blessed
+//   candidate passes under le:0, ge:0, abs:0 and rel:0. num() refuses NaN and +-Inf; a value spelled as a
 //   non-finite number ([+-]inf, infinity, nan, nan(...), any case) is refused in text() rows and in golden files, and a
 //   golden row with a numeric tolerance must hold a finite number (golden.py refuses the same rows).
 // - Values are non-empty, at most 64 bytes, without whitespace or control characters. `lines` entries may hold any
@@ -76,7 +76,7 @@
 // - --arch wasm32 (v0.12.0): a probe compiled to WebAssembly (run under node) names its architecture like any other,
 //   so its overlay is <root>/wasm32/<scope>/<probe>.txt and its candidates go to <bless-to>/wasm32/. ScopedFtz does
 //   nothing there: WebAssembly has no flush-to-zero control, and its arithmetic keeps denormals.
-// - --kind <kind> (FSynth G1; FSynth docs/design/03-build-verify-process.md §3.2.2): the first component of a Mode
+// - --kind <kind> (v0.15.0; FSynth docs/design/03-build-verify-process.md §3.2.2): the first component of a Mode
 //   probe's scope, so a product with several kinds of Modes keeps their goldens apart: <kind>/<mode> in place of
 //   modes/<mode>, for the base file, the overlay, the sidecars, the candidates and the "scope=" of a candidate's
 //   header. A kind is [a-z][a-z0-9]{0,15} and not "global", the scope of the probes without a mode (global/<mode>
@@ -284,7 +284,7 @@ namespace funkgui::test
         bool loadGolden(const std::filesystem::path& p, std::vector<std::pair<std::string, Golden>>& out);
 
         std::string probe_, mode_, scope_, arch_;
-        std::string kind_;                           // --kind (FSynth G1); empty = not given: the scope is modes/<mode>
+        std::string kind_;                           // --kind (v0.15.0); empty = not given: the scope is modes/<mode>
         std::filesystem::path root_, blessTo_, results_;
         std::vector<std::string> only_;
         bool quick_ = false, verbose_ = false;
@@ -364,7 +364,7 @@ namespace funkgui::test
                                [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'; });
         }
 
-        // A scope kind (--kind, FSynth G1): [a-z][a-z0-9]{0,15}, and not "global" (the scope without a mode).
+        // A scope kind (--kind, v0.15.0): [a-z][a-z0-9]{0,15}, and not "global" (the scope without a mode).
         inline bool validKind(std::string_view k)
         {
             if (k.empty() || k.size() > 16 || !(k[0] >= 'a' && k[0] <= 'z') || k == "global")
@@ -393,7 +393,7 @@ namespace funkgui::test
         }
 
         // nullptr when the value is legal: non-empty, <= 64 bytes, no whitespace or control characters, not a spelling
-        // of a non-finite number (a NaN blessed as "nan<TAB>exact" would pass forever, R-G1 #7).
+        // of a non-finite number (a NaN blessed as "nan<TAB>exact" would pass forever).
         inline const char* valueProblem(std::string_view v)
         {
             if (v.empty())
@@ -887,7 +887,7 @@ namespace funkgui::test
         }
         if (haveMode && argMode != mode_)
             harnessError("--mode " + argMode + " disagrees with the probe's mode '" + mode_ + "'");
-        // --kind (FSynth G1): the first component of a Mode probe's scope. The mode is the probe's own, so the flag
+        // --kind (v0.15.0): the first component of a Mode probe's scope. The mode is the probe's own, so the flag
         // needs no --mode beside it; a probe without a mode has no scope to rename.
         if (haveKind)
         {
@@ -909,7 +909,7 @@ namespace funkgui::test
         else
             root_ = root;
         // Candidates go to <bless-to>/<arch>/<scope>/<probe>.txt, which inside the golden tree is the arch overlay:
-        // a probe run could then bless itself (R-G1 #3; 03 §3.2.5 "the probes cannot bless at all").
+        // a probe run could then bless itself (03 §3.2.5 "the probes cannot bless at all").
         if (haveRoot && !blessTo_.empty())
         {
             const std::filesystem::path r = detail::resolvedPath(root_), b = detail::resolvedPath(blessTo_);
@@ -996,7 +996,7 @@ namespace funkgui::test
             harnessError("num '" + std::string(key) + "': non-finite value " + detail::fmtNum(v));
             return;
         }
-        // Compared as the file holds it: the "%.9g" text read back, never the unrounded value (R-G1 #6).
+        // Compared as the file holds it: the "%.9g" text read back, never the unrounded value.
         std::string printed = detail::fmtNum(v);
         const double stored = std::strtod(printed.c_str(), nullptr);
         rows_.push_back({ std::string(key), std::move(printed), t, stored, true });
@@ -1318,7 +1318,7 @@ namespace funkgui::test
 
         // 4. candidates: the full measured row set, each file atomically (not under --only/--quick or an error). Then
         //    every other candidate file of this probe is removed, so what golden.py finds always belongs to the run
-        //    the results JSON describes (R-G1 #4).
+        //    the results JSON describes.
         if (locatable && !blessTo_.empty())
         {
             const fs::path dir = blessTo_ / arch_ / scope_;
@@ -1418,7 +1418,7 @@ namespace funkgui::test
                  + ",\"golden_new\":" + std::to_string(goldenNew)
                  + ",\"golden_missing_rows\":" + std::to_string(goldenMissingRows)
                  + ",\"ms\":" + std::to_string(ms);
-            if (!kind_.empty())                                        // FSynth G1: only with --kind
+            if (!kind_.empty())                                        // v0.15.0: only with --kind
                 o += ",\"kind\":" + detail::jsonString(kind_);
             for (const auto& [key, value] : notes_)
                 o += ",\"" + key + "\":" + value;

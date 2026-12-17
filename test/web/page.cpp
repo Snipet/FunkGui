@@ -40,6 +40,37 @@
 // restore of 6 proves the textures come back. After the hard edges, a picture replaced under its id is drawn in its new
 // pixels and a removed one draws nothing, both within the same bounds of SoftRaster (which reads the same registry).
 //
+// v0.29.0, text runs (Canvas::text in a loaded face; canvas/PrimList.h TextRun): after the gradients, per case a frame
+// of labels in Inter (test/unit/text_fixtures.h) over boxes, with a fallback face (CFF), bundled text, a gradient and a
+// run cut by a clip whose y edges lie on device pixels, compared with SoftRaster within the same bounds; then the same
+// frames with glyphs the atlas did not hold yet, so the sink's partial upload (after the first frame's whole one) is
+// drawn too. The labels are as sparse as the first frames' text: text is where SwiftShader's filtering differs from
+// SoftRaster's by a level or two most, so a frame dense with it passes 10 per mille over the tolerance whatever the face
+// (36 labels at dpi 1, 2026-12-16: 16.9 per mille in the bundled face, 11.9 in Inter). The page prints this scene in
+// the bundled face once, for scale, unjudged.
+//
+// v0.29.0, gradients and shadows (Canvas::gradient, Canvas::shadow): after the pictures, per case a frame of ten
+// gradient draws (every kind and spread, hard and translucent stops, one and four radii, a clip) among primitives, a
+// shadow, text and a picture, then the gradient draws alone, each compared with SoftRaster within the same bounds once
+// the ties on a gradient's own edges (hard stops, repeat seams, a conic's start through a pixel centre) are set aside
+// by takeSeamTies' rule. Measured on ANGLE/SwiftShader (Chromium, Linux, 2026-12-16): largest difference 4 (dpi 1),
+// 3 (1.25), 5 (2); at most 1.41 per mille over 2 (dpi 2); ties 33 samples at dpi 1 (0.057 per mille), 0 at 1.25,
+// 123 at dpi 2 (0.053 per mille), all on hard stops and seams. Not yet measured on Metal.
+//
+// v0.29.0 (FIX-GPU): after the text runs, a frame of them kept and submitted again after the glyph atlas was rebuilt
+// draws its runs as nothing and counts each in staleTextRuns(), as fonts::generation() changes; at the end, a sink
+// built with its gradient program refused (WebGlSink::refuseGradientProgramForTesting: a fragment shader that does not
+// compile) is still ok(), says why in gradientError(), draws the first case byte for byte as the first sink did, and
+// draws the gradients' scene byte for byte as the same scene without its gradients, counting each in
+// gradientsNotDrawn().
+//
+// v0.29.0, gradient runs (web/WebGlSink.h; opt-in): last, a new sink is off by default (60 consecutive gradients: 60
+// calls, byte for byte as off); then it draws the gradients' scene and runs of 60 and 600
+// consecutive gradient draws per case, batched (the scene with always: its runs are shorter than automatic's 8) and
+// unbatched (GradientBatching::off): the same pixels within 1 but for
+// at most 0.5 per mille of seam samples, one draw call for the 60, three for the 600; a sink built with the batched
+// program refused draws one call per gradient, byte for byte the reference.
+//
 // The bounds are measured, not derived. SoftRaster evaluates in float on the CPU and rounds a frame once at the end; a
 // GPU rounds to 8 bits after every primitive, interpolates the varyings itself, filters the atlas with fixed-point
 // weights and has its own sqrt, inversesqrt and pow. Measured with Chrome 154 on an Apple M5 (2026-10-01), all frames:
@@ -63,6 +94,7 @@
 // their y edges left on pixel centres.
 
 #include <funkgui/canvas/Canvas.h>
+#include <funkgui/canvas/Gradient.h>
 #include <funkgui/canvas/Images.h>
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
@@ -72,10 +104,14 @@
 #include <funkgui/core/Theme.h>
 #include <funkgui/core/TypeScale.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 #include <funkgui/web/WebGlSink.h>
+
+#include "../unit/text_fixtures.h"
 
 #include <emscripten/em_js.h>
 #include <emscripten/em_macros.h>
+#include <emscripten/emscripten.h>
 #include <emscripten/eventloop.h>
 
 #include <algorithm>
@@ -486,15 +522,61 @@ namespace
         return "?";
     }
 
+    // A gradient's discontinuities (a hard stop, a repeat's seam, a conic's start) are edges of their own, and one
+    // through a pixel centre is a tie that a float decides either way (the hard edges of 4 below are the same tie for
+    // quads). A sample over kWorst is taken as such a tie, and given SoftRaster's value before the comparison, when
+    // SoftRaster's own 3 x 3 neighbourhood of it holds an edge (two of its values differ by more than kWorst in that
+    // channel) and WebGL's value lies within that neighbourhood's range (with kWorst of room): the other side of an
+    // edge, one pixel away. Anything else over kWorst still fails, and at most kTiesPerMille per mille may be ties.
+    constexpr double kTiesPerMille = 1.0;
+
+    std::size_t takeSeamTies(Image& gl, const Image& soft)
+    {
+        if (gl.w != soft.w || gl.h != soft.h || gl.rgba.size() != soft.rgba.size()
+            || gl.rgba.size() != static_cast<std::size_t>(gl.w) * static_cast<std::size_t>(gl.h) * 4u)
+            return 0;
+        std::size_t ties = 0;
+        const Image glBefore = gl;
+        for (int y = 0; y < gl.h; ++y)
+            for (int x = 0; x < gl.w; ++x)
+                for (int ch = 0; ch < 4; ++ch)
+                {
+                    const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(gl.w)
+                                           + static_cast<std::size_t>(x)) * 4u + static_cast<std::size_t>(ch);
+                    const int g = glBefore.rgba[i], r = soft.rgba[i];
+                    if (std::abs(g - r) <= kWorst)
+                        continue;
+                    int lo = 255, hi = 0;
+                    for (int ny = std::max(0, y - 1); ny <= std::min(gl.h - 1, y + 1); ++ny)
+                        for (int nx = std::max(0, x - 1); nx <= std::min(gl.w - 1, x + 1); ++nx)
+                        {
+                            const int v = soft.rgba[(static_cast<std::size_t>(ny) * static_cast<std::size_t>(gl.w)
+                                                     + static_cast<std::size_t>(nx)) * 4u
+                                                    + static_cast<std::size_t>(ch)];
+                            lo = std::min(lo, v);
+                            hi = std::max(hi, v);
+                        }
+                    if (hi - lo > kWorst && g >= lo - kWorst && g <= hi + kWorst)
+                    {
+                        gl.rgba[i] = static_cast<uint8_t>(r);
+                        ++ties;
+                    }
+                }
+        return ties;
+    }
+
     // One list through the sink and through SoftRaster. `label` names it in the log; the WebGL image is returned.
-    Image drawAndCompare(const std::string& label, const PrimList& list, bool mustDraw)
+    // `seams` lets a gradient's discontinuities tie (takeSeamTies above); only the gradient frames ask for it.
+    Image drawAndCompare(const std::string& label, const PrimList& list, bool mustDraw, bool seams = false)
     {
         const Image soft = funkgui::rasterise(list, *page.atlas, 1);
         const uint32_t framesBefore = page.sink->frameCount();
         const WebGlSink::Result result = page.sink->submit(list, soft.w, soft.h);
         const Image gl = page.sink->readPixels();
         const bool drew = result == WebGlSink::Result::submitted && page.sink->frameCount() == framesBefore + 1
-                       && page.sink->lastVertexCount() == (list.prims.size() + list.images.size()) * 6u;
+                       && page.sink->lastVertexCount()
+                              == (list.prims.size() + list.images.size() + list.gradients.size()
+                                  + list.runGlyphs.size()) * 6u;
         if (!drew)
         {
             fail(label + ": submit() returned " + resultName(result) + " (frame count "
@@ -502,7 +584,19 @@ namespace
                  + std::to_string(page.sink->lastVertexCount()) + ", error '" + page.sink->error() + "')");
             return gl;
         }
-        const Diff d = compare(gl, soft);
+        Image judged = gl;
+        const std::size_t ties = seams ? takeSeamTies(judged, soft) : 0u;
+        const Diff d = compare(judged, soft);
+        if (seams)
+        {
+            const double tiesPerMille = d.samples > 0 ? static_cast<double>(ties) * 1000.0
+                                                            / static_cast<double>(d.samples) : 0.0;
+            say("         %s: %zu samples over %d taken as ties on a gradient's edge (%.3f per mille)", label.c_str(),
+                ties, kWorst, tiesPerMille);
+            if (tiesPerMille > kTiesPerMille)
+                fail(label + ": " + std::to_string(ties) + " samples on a gradient's edges differ by more than "
+                     + std::to_string(kWorst) + ", more than ties make");
+        }
         const std::size_t glDrawn = drawnPixels(gl, list.info.clear), softDrawn = drawnPixels(soft, list.info.clear);
         say("         %s: %d x %d px, %zu prims, %zu pictures, %u vertices, frame %u; pixels drawn WebGL %zu, "
             "SoftRaster %zu",
@@ -725,6 +819,443 @@ namespace
         check(sameImage(back, first), "the pictures registered again draw the first frame byte for byte");
     }
 
+    // ---- v0.29.0: gradients and shadows (Canvas::gradient, Canvas::shadow) -------------------------------------------
+    // Every kind and spread, smooth, translucent and hard stops, rounded (one and four radii), translucent, one under a
+    // clip on device px, interleaved with primitives, a shadow and a picture. Hard edges are kept off pixel centres
+    // where a box can do it (fractional boxes, a conic centre off the pixel grid), but a slanted hard stop crosses
+    // some centre at every dpi: those ties are what takeSeamTies sets aside, not a difference of the sinks.
+    void gradientScene(Canvas& c, const Theme& th)
+    {
+        using funkgui::Gradient;
+        using funkgui::Rect;
+        const Col red{ 230, 30, 40, 255 }, blue{ 30, 60, 230, 255 }, yellow{ 250, 220, 20, 255 };
+        const Col clear{ 30, 200, 120, 0 }, half{ 255, 255, 255, 128 };
+        c.rrect(4.0f, 4.0f, 472.0f, 292.0f, 8.0f, th.ink16);
+        c.shadow(Rect{ 16.3f, 16.2f, 100.0f, 60.0f }, 10.0f, 3.0f, 5.0f, 12.0f, 0.0f, Col{ 0, 0, 0, 160 });
+        c.gradient(Rect{ 16.3f, 16.2f, 100.0f, 60.0f },
+                   Gradient::linear(120.0f, { { 0, red }, { 0.5f, half }, { 1, blue } }), 10.0f);
+        c.rrect(30.0f, 50.0f, 30.0f, 10.0f, 3.0f, yellow);
+        c.gradient(Rect{ 132.1f, 16.4f, 100.0f, 60.0f },
+                   Gradient::radial({ { 0, yellow }, { 0.6f, red }, { 1, clear } }, 0.41f, 0.53f, 0.4f, 0.6f), 4.0f,
+                   20.0f, 0.0f, 12.0f);
+        c.image(kPictureChecker, { 150.0f, 40.0f, 30.0f, 30.0f }, 6.0f, 0.8f);
+        c.gradient(Rect{ 248.3f, 16.1f, 90.0f, 60.0f },
+                   Gradient::conic(41.0f, { { 0, red }, { 0.25f, red }, { 0.25f, blue }, { 0.5f, yellow } }, 0.507f,
+                                   0.493f)
+                       .withSpread(Gradient::Spread::repeat),
+                   30.0f);
+        c.gradient(Rect{ 352.2f, 16.3f, 110.0f, 60.0f },
+                   Gradient::conic(200.0f, { { 0, yellow }, { 1, blue } }, 0.3f, 0.6f), 6.0f, 0.75f);
+        c.gradient(Rect{ 16.3f, 96.2f, 100.0f, 60.0f },
+                   Gradient::diamond({ { 0, yellow }, { 0.3f, blue }, { 0.6f, red } }, 0.5f, 0.5f, 0.3f, 0.4f)
+                       .withSpread(Gradient::Spread::reflect),
+                   8.0f, 0.7f);
+        {
+            const Canvas::ClipScope clip(c, Rect{ 136.0f, 108.0f, 80.0f, 40.0f });
+            c.gradient(Rect{ 132.1f, 96.3f, 100.0f, 60.0f },
+                       Gradient::linear(10.0f, { { 0.2f, blue }, { 0.3f, yellow } }).withSpread(Gradient::Spread::repeat),
+                       12.0f);
+            c.rrect(150.0f, 120.0f, 20.0f, 20.0f, 10.0f, red);
+        }
+        c.gradient(Rect{ 248.3f, 96.1f, 90.0f, 60.0f },
+                   Gradient::radial(red, blue).withSpread(Gradient::Spread::repeat), 0.0f);
+        c.gradient(Rect{ 352.2f, 96.3f, 110.0f, 60.0f },
+                   Gradient::diamond({ { 0, red }, { 1, clear } }, 0.4f, 0.6f, 0.5f, 0.5f), 30.0f);
+        c.gradient(Rect{ 16.3f, 176.2f, 446.0f, 50.0f },
+                   Gradient::linear(90.0f, { { 0, Col{ 10, 10, 10, 255 } }, { 1, Col{ 240, 240, 240, 255 } } }),
+                   25.0f);
+        c.text("GRADIENT", 180.0f, 190.0f, funkgui::type::kLabel, th.ink100);
+        c.gradient(Rect{ 16.3f, 240.2f, 446.0f, 40.0f },
+                   Gradient::linear(75.0f, { { 0, red }, { 0.33f, yellow }, { 0.66f, blue }, { 1, half } })
+                       .withSpread(Gradient::Spread::reflect),
+                   4.0f, 4.0f, 18.0f, 18.0f, 0.9f);
+    }
+
+    void gradients()
+    {
+        for (const Case& k : kCases)
+        {
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            gradientScene(*page.canvas, th);
+            const PrimList list = page.canvas->end();
+            say("frame    gradients, %s: %zu gradient draws, %zu prims, %zu pictures", k.name, list.gradients.size(),
+                list.prims.size(), list.images.size());
+            if (list.gradients.size() != 10)
+                fail(std::string("gradients, ") + k.name + ": the scene did not record its ten gradient draws");
+            drawAndCompare(std::string("gradients, ") + k.name, list, true, true);
+            for (std::size_t i = 0; i < list.gradients.size(); ++i)
+            {
+                PrimList alone;
+                alone.info = list.info;
+                alone.gradients.push_back(list.gradients[i]);
+                alone.gradients[0].at = alone.gradients[0].shaderAt = alone.gradients[0].imageAt = 0;
+                drawAndCompare("gradient " + std::to_string(i) + " alone, " + k.name, alone, true, true);
+            }
+        }
+    }
+
+    // ---- v0.29.0: text runs (Canvas::text in a loaded face) ----------------------------------------------------------
+
+    void textScene(Canvas& c, const Theme& th, uint16_t face, const char* extra)
+    {
+        funkgui::TextStyle label;
+        label.px = 15.6f;
+        label.font = face;
+        const Col box = th.ink16, ink = th.ink100;
+        for (int i = 0; i < 16; ++i)
+        {
+            const float x = 12.3f + static_cast<float>(i % 4) * 116.0f, y = 10.2f + static_cast<float>(i / 4) * 44.0f;
+            c.rrect(x, y, 110.0f, 19.0f, 4.0f, box);
+            c.text(("Label " + std::to_string(i) + (i % 3 == 0 ? " AVA \xe2\x86\x92" : " fox")).c_str(), x + 5.0f,
+                   y + 1.3f, label, ink);
+        }
+        c.gradient(funkgui::Rect{ 12.0f, 210.0f, 220.0f, 40.0f },
+                   funkgui::Gradient::linear(90.0f, { { 0, box }, { 1, Col{ 30, 90, 160, 255 } } }), 6.0f);
+        funkgui::TextStyle big = label;
+        big.px = 29.0f;
+        c.text("\xe2\x80\x9cProportional\xe2\x80\x9d", 20.4f, 214.3f, big, ink);
+        c.text("Bundled 0123", 250.0f, 216.0f, funkgui::TextStyle{ 13.0f }, ink);
+        {
+            // y edges on device pixels at every dpi of kCases (x 1.25: 260 -> 325, 284 -> 355).
+            Canvas::ClipScope clip(c, funkgui::Rect{ 250.0f, 260.0f, 100.0f, 24.0f });
+            c.text("Clipped words go on", 240.0f, 258.0f, big, ink);
+        }
+        c.text(extra, 360.0f, 216.0f, label, ink);
+    }
+
+    void textRuns()
+    {
+        namespace fx = text_fixtures;
+        const uint16_t face = funkgui::fonts::load({ fx::latinTtf, sizeof fx::latinTtf }, "latin");
+        const uint16_t symbols = funkgui::fonts::load({ fx::symbolsOtf, sizeof fx::symbolsOtf }, "symbols");
+        const uint16_t chain[] = { symbols };
+        funkgui::fonts::setFallbacks(face, chain);
+        if (!check(face != 0 && symbols != 0, "the font fixtures load (TrueType and CFF)"))
+            return;
+        // For scale, once: the same scene with every label in the bundled face (its text primitives), measured the
+        // same way and printed, not judged.
+        {
+            const Case& k = kCases[0];
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            textScene(*page.canvas, th, 0, "");
+            const PrimList list = page.canvas->end();
+            const Image soft = funkgui::rasterise(list, *page.atlas, 1);
+            page.sink->submit(list, soft.w, soft.h);
+            say("note     the text runs' scene in the bundled face, %s: %s", k.name,
+                describe(compare(page.sink->readPixels(), soft)).c_str());
+        }
+        const char* extras[] = { "", "\xc3\xa9\xc3\xa7\xc3\xb1\xc3\xbc\xc3\x9f \xe2\x82\xac" };
+        for (const char* extra : extras)
+            for (const Case& k : kCases)
+            {
+                const Theme th = Theme::byIndex(k.theme);
+                FrameInfo info;
+                info.logicalW = kLogicalW;
+                info.logicalH = kLogicalH;
+                info.dpi = k.dpi;
+                info.clear = th.ground;
+                info.textGamma = th.textGamma;
+                info.theme = k.theme;
+                info.fixedClock = true;
+                page.canvas->begin(info);
+                textScene(*page.canvas, th, face, extra);
+                const PrimList list = page.canvas->end();
+                const funkgui::fonts::AtlasStats st = funkgui::fonts::atlasStats();
+                say("frame    text runs%s, %s: %zu runs, %zu glyphs, %zu prims, missing glyphs %u; atlas %d px, "
+                    "generation %u, %d glyphs",
+                    *extra != 0 ? " (new glyphs)" : "", k.name, list.textRuns.size(), list.runGlyphs.size(),
+                    list.prims.size(), static_cast<unsigned>(list.missingGlyphs), st.side,
+                    static_cast<unsigned>(st.generation), st.glyphs);
+                if (list.textRuns.size() < 18 || list.missingGlyphs != 0)
+                    fail(std::string("text runs, ") + k.name + ": the scene did not record its runs");
+                drawAndCompare(std::string("text runs") + (*extra != 0 ? " (new glyphs), " : ", ") + k.name, list,
+                               true);
+            }
+        // v0.29.0 (FIX-GPU): a kept frame after the atlas was rebuilt.
+        {
+            const Case& k = kCases[0];
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            textScene(*page.canvas, th, face, "");
+            const PrimList kept = page.canvas->end();
+            PrimList bare = kept;
+            bare.textRuns.clear();
+            bare.runGlyphs.clear();
+            page.sink->submit(bare, kLogicalW, kLogicalH);
+            const Image without = page.sink->readPixels();
+            const uint32_t stale0 = page.sink->staleTextRuns();
+            const uint64_t g0 = funkgui::fonts::generation();
+            funkgui::fonts::setAtlasLimits(funkgui::fonts::atlasLimits());
+            funkgui::fonts::prewarm(face, "x");      // an atlas of the new generation for the sink to hold
+            page.sink->submit(kept, kLogicalW, kLogicalH);
+            const Image again = page.sink->readPixels();
+            const uint32_t stale = page.sink->staleTextRuns() - stale0;
+            check(funkgui::fonts::generation() != g0 && stale == kept.textRuns.size() && sameImage(again, without),
+                  "a kept frame submitted after the atlas was rebuilt draws its " + std::to_string(stale)
+                      + " text runs as nothing, counted as stale, and fonts::generation() changed");
+        }
+        funkgui::fonts::unload(face);
+        funkgui::fonts::unload(symbols);
+    }
+
+    // v0.29.0 (FIX-GPU): a sink whose gradient program did not build still draws every frame.
+    void gradientRefused()
+    {
+        page.sink.reset();
+        WebGlSink::refuseGradientProgramForTesting(true);
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink::refuseGradientProgramForTesting(false);
+        WebGlSink& sink = *page.sink;
+        if (!check(sink.ok() && sink.error()[0] == '\0' && sink.gradientError()[0] != '\0',
+                   std::string("a sink whose gradient program does not compile is ok() and says why: ")
+                       + sink.gradientError()))
+            return;
+        const PrimList first = record(*page.canvas, kCases[0]);
+        sink.submit(first, kLogicalW, kLogicalH);
+        check(!page.before.empty() && sameImage(sink.readPixels(), page.before[0]),
+              "without its gradient program the sink draws the first case byte for byte as before");
+        const Case& k = kCases[0];
+        const Theme th = Theme::byIndex(k.theme);
+        FrameInfo info;
+        info.logicalW = kLogicalW;
+        info.logicalH = kLogicalH;
+        info.dpi = k.dpi;
+        info.clear = th.ground;
+        info.textGamma = th.textGamma;
+        info.theme = k.theme;
+        info.fixedClock = true;
+        page.canvas->begin(info);
+        gradientScene(*page.canvas, th);
+        const PrimList withGradients = page.canvas->end();
+        PrimList without = withGradients;
+        without.gradients.clear();
+        sink.submit(without, kLogicalW, kLogicalH);
+        const Image bare = sink.readPixels();
+        const uint32_t before = sink.gradientsNotDrawn();
+        sink.submit(withGradients, kLogicalW, kLogicalH);
+        const Image drawn = sink.readPixels();
+        const uint32_t counted = sink.gradientsNotDrawn() - before;
+        check(sameImage(drawn, bare) && counted == withGradients.gradients.size(),
+              "without its gradient program the sink draws the gradients' scene as the scene without them, and "
+              "counts the " + std::to_string(counted) + " gradients it did not draw");
+    }
+
+    // v0.29.0: gradient runs (web/WebGlSink.h). The gradients' scene of every case and runs of 60 and 600 gradient
+    // draws, each drawn by the same sink batched and unbatched (GradientBatching::off, the reference): every channel
+    // within 1 but for at most kSeamPerMille per mille (a sample on a hard stop or seam may change side: the same
+    // arithmetic in another program); 60 consecutive gradients are one draw call, 600 are one per 256. A sink built
+    // with the batched program refused draws every gradient one call each, byte for byte as the reference.
+    struct Difference
+    {
+        int most = 255;
+        std::size_t overOne = 0, samples = 0;
+    };
+
+    Difference difference(const Image& a, const Image& b)
+    {
+        Difference d;
+        if (a.w == 0 || a.w != b.w || a.h != b.h || a.rgba.size() != b.rgba.size())
+            return d;
+        d.most = 0;
+        for (std::size_t i = 0; i < a.rgba.size(); ++i)
+        {
+            const int v = std::abs(static_cast<int>(a.rgba[i]) - static_cast<int>(b.rgba[i]));
+            d.most = std::max(d.most, v);
+            d.overOne += v > 1 ? 1u : 0u;
+            ++d.samples;
+        }
+        return d;
+    }
+
+    void consecutiveGradients(Canvas& c, int n)
+    {
+        using funkgui::Gradient;
+        const Col colours[] = { { 230, 30, 40, 255 }, { 30, 60, 230, 255 }, { 250, 220, 20, 255 },
+                                { 30, 200, 120, 0 }, { 255, 255, 255, 128 } };
+        const int perRow = n <= 60 ? 10 : 30;
+        const float w = static_cast<float>(kLogicalW) / static_cast<float>(perRow);
+        for (int i = 0; i < n; ++i)
+        {
+            Gradient g;
+            g.kind = static_cast<Gradient::Kind>(1 + i % 4);
+            g.spread = static_cast<Gradient::Spread>((i / 4) % 3);
+            g.count = static_cast<uint8_t>(2 + i % 7);
+            g.angle = static_cast<float>((i * 37) % 360);
+            for (int k = 0; k < g.count; ++k)
+                g.stops[k] = Gradient::Stop{ (g.spread == Gradient::Spread::pad ? 1.0f : 0.45f) * static_cast<float>(k)
+                                                 / static_cast<float>(g.count - 1),
+                                             colours[(i + k) % 5] };
+            const float x = static_cast<float>(i % perRow) * w, y = static_cast<float>(i / perRow) * w * 0.8f;
+            c.gradient(funkgui::Rect{ x + 1.0f, y + 1.0f, w - 2.0f, w * 0.8f - 2.0f }, g, 3.0f);
+        }
+    }
+
+    void gradientRuns()
+    {
+        constexpr double kSeamPerMille = 0.5;
+        page.sink.reset();
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink& sink = *page.sink;
+        if (!check(sink.ok() && sink.gradientBatchReady(), "a new sink built its batched gradient program"))
+            return;
+        const auto frame = [&](const Case& k, int n) {
+            const Theme th = Theme::byIndex(k.theme);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = k.dpi;
+            info.clear = th.ground;
+            info.textGamma = th.textGamma;
+            info.theme = k.theme;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            if (n == 0)
+                gradientScene(*page.canvas, th);
+            else
+                consecutiveGradients(*page.canvas, n);
+            return page.canvas->end();
+        };
+        // The default (no GRADIENT_BATCH in a page): off, so 60 consecutive gradients are 60 calls, none batched,
+        // byte for byte what off draws.
+        {
+            const PrimList list = frame(kCases[0], 60);
+            check(sink.gradientBatching() == WebGlSink::GradientBatching::off, "a new sink's gradient batching is off");
+            sink.submit(list, kLogicalW, kLogicalH);
+            const Image byDefault = sink.readPixels();
+            const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
+            sink.setGradientBatching(WebGlSink::GradientBatching::off);
+            sink.submit(list, kLogicalW, kLogicalH);
+            check(calls == 60 && batchedCalls == 0 && sameImage(byDefault, sink.readPixels()),
+                  "by default 60 consecutive gradients are 60 draw calls, none batched, byte for byte as off");
+        }
+        for (const Case& k : kCases)
+            for (const int n : { 0, 60, 600 })
+            {
+                const PrimList list = frame(k, n);
+                const int physW = static_cast<int>(std::lround(kLogicalW * k.dpi));
+                const int physH = static_cast<int>(std::lround(kLogicalH * k.dpi));
+                sink.setGradientBatching(WebGlSink::GradientBatching::off);
+                sink.submit(list, physW, physH);
+                const Image reference = sink.readPixels();
+                const uint32_t referenceCalls = sink.lastGradientCalls();
+                // The scene's runs (4 and 3 long) are shorter than automatic's threshold: always, to compare them.
+                sink.setGradientBatching(n == 0 ? WebGlSink::GradientBatching::always
+                                                : WebGlSink::GradientBatching::automatic);
+                sink.submit(list, physW, physH);
+                const Image batched = sink.readPixels();
+                const uint32_t calls = sink.lastGradientCalls(), batchedCalls = sink.lastGradientBatchedCalls();
+                const Difference d = difference(batched, reference);
+                const char* what = n == 0 ? "the gradients' scene" : n == 60 ? "60 consecutive" : "600 consecutive";
+                const std::string name = std::string(what) + ", " + k.name;
+                say("frame    gradient runs, %s: %zu gradient draws, %u calls batched (%u of the batched program), "
+                    "%u unbatched; largest difference %d, %zu of %zu samples over 1",
+                    name.c_str(), list.gradients.size(), static_cast<unsigned>(calls),
+                    static_cast<unsigned>(batchedCalls), static_cast<unsigned>(referenceCalls), d.most, d.overOne,
+                    d.samples);
+                check(d.samples > 0 && static_cast<double>(d.overOne) * 1000.0
+                                           <= kSeamPerMille * static_cast<double>(d.samples),
+                      name + ": batched and unbatched draw the same pixels (within 1 but for seam samples)");
+                if (n == 60)
+                    check(calls == 1 && batchedCalls == 1 && referenceCalls == 60,
+                          name + ": one draw call batched, 60 unbatched");
+                if (n == 600)
+                    check(calls == 3 && batchedCalls == 3 && referenceCalls == 600,
+                          name + ": three draw calls batched (256 a table), 600 unbatched");
+                if (n == 0)
+                    check(batchedCalls >= 1 && calls < referenceCalls,
+                          name + ": its runs are batched, fewer calls than unbatched");
+            }
+        // Many short runs (each run of n gradients, then a box: 200 runs), batched against one call each: the time
+        // of 20 frames each, after two to warm up, read back at the end. Printed, not judged (gpu/BgfxSink.h's
+        // threshold comes from these figures).
+        for (const int n : { 2, 3, 4, 8, -2, -4, -8 })
+        {
+            const float side = n < 0 ? 3.0f : 18.0f;  // a negative count: boxes of 3 x 3 px, the draws' cost alone
+            const int runLength = n < 0 ? -n : n;
+            const Theme th = Theme::byIndex(0);
+            FrameInfo info;
+            info.logicalW = kLogicalW;
+            info.logicalH = kLogicalH;
+            info.dpi = 1.0f;
+            info.clear = th.ground;
+            info.fixedClock = true;
+            page.canvas->begin(info);
+            for (int r = 0; r < 200; ++r)
+            {
+                const float x = static_cast<float>(r % 20) * 24.0f, y = static_cast<float>(r / 20) * 30.0f;
+                for (int g = 0; g < runLength; ++g)
+                    page.canvas->gradient(funkgui::Rect{ x + 1.0f + static_cast<float>(g) * 2.0f, y + 1.0f, side,
+                                                         side * 1.33f },
+                                          funkgui::Gradient::linear(static_cast<float>(r * 13 + g * 40),
+                                                                    th.accent, th.signal),
+                                          3.0f);
+                page.canvas->rrect(x + 4.0f, y + 18.0f, 14.0f, 6.0f, 2.0f, th.ink100);
+            }
+            const PrimList list = page.canvas->end();
+            double ms[2] = {};
+            uint32_t calls[2] = {};
+            for (int mode = 0; mode < 2; ++mode)
+            {
+                sink.setGradientBatching(mode == 0 ? WebGlSink::GradientBatching::off
+                                                   : WebGlSink::GradientBatching::always);
+                for (int i = 0; i < 2; ++i)
+                    sink.submit(list, kLogicalW, kLogicalH);
+                static_cast<void>(sink.readPixels());
+                const double t0 = emscripten_get_now();
+                for (int i = 0; i < 20; ++i)
+                    sink.submit(list, kLogicalW, kLogicalH);
+                static_cast<void>(sink.readPixels());
+                ms[mode] = (emscripten_get_now() - t0) / 20.0;
+                calls[mode] = sink.lastGradientCalls();
+            }
+            say("measure  200 runs of %d gradients of %.0f px: one call each %.3f ms a frame (%u gradient calls), "
+                "batched %.3f ms (%u calls)", runLength, side, ms[0], static_cast<unsigned>(calls[0]), ms[1],
+                static_cast<unsigned>(calls[1]));
+        }
+        sink.setGradientBatching(WebGlSink::GradientBatching::automatic);
+
+        // The batched program refused: one call per gradient, the reference's pixels.
+        const PrimList list = frame(kCases[0], 60);
+        sink.setGradientBatching(WebGlSink::GradientBatching::off);
+        sink.submit(list, kLogicalW, kLogicalH);
+        const Image reference = sink.readPixels();
+        page.sink.reset();
+        WebGlSink::refuseGradientBatchForTesting(true);
+        page.sink = std::make_unique<WebGlSink>(kCanvas);
+        WebGlSink::refuseGradientBatchForTesting(false);
+        WebGlSink& refused = *page.sink;
+        refused.submit(list, kLogicalW, kLogicalH);
+        check(refused.ok() && !refused.gradientBatchReady() && refused.lastGradientCalls() == 60
+                  && refused.lastGradientBatchedCalls() == 0 && sameImage(refused.readPixels(), reference),
+              "a sink without its batched gradient program draws one call per gradient, byte for byte the reference");
+    }
+
     // A sink that cannot have a context: it must say so and refuse, never throw.
     void refuses(const char* selector, const char* what)
     {
@@ -754,6 +1285,8 @@ namespace
             const Image again = drawAndCompare(std::string("second sink, ") + kCases[0].name, list, true);
             check(!page.before.empty() && sameImage(again, page.before[0]),
                   "the second sink draws the first case byte for byte");
+            gradientRefused();                       // v0.29.0 (FIX-GPU)
+            gradientRuns();                          // v0.29.0: gradient runs in one call
         }
         verdict();
     }
@@ -896,6 +1429,8 @@ namespace
         drawCases("first", true, page.before);
         hardEdges();
         pictures();
+        gradients();                                 // v0.29.0
+        textRuns();                                  // v0.29.0
 
         // ---- 5. the loss (continues in afterLoss, once the browser has delivered the event)
         if (fg_page_lose() == 0)

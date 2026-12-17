@@ -8,6 +8,7 @@
 // and no preferences file access in tick() or draw().
 
 #include <funkgui/a11y/A11yItem.h>
+#include <funkgui/core/Geometry.h>
 #include <funkgui/panel/Input.h>
 
 #include <cstdint>
@@ -40,7 +41,7 @@ namespace funkgui
         virtual void  pointerUp(const PointerEvent&) {}
         virtual void  doubleClick(const PointerEvent&) {}
         virtual bool  wheel(const WheelEvent&) { return false; }
-        virtual bool  magnify(const MagnifyEvent&) { return false; }   // F1: true = consumed (else the parent's)
+        virtual bool  magnify(const MagnifyEvent&) { return false; }   // true = consumed (else the parent's)
         virtual bool  key(const KeyEvent&) { return false; }       // true = consumed (Logic/Live must not swallow it)
         virtual Cursor cursor() const { return Cursor::normal; }
         virtual void  accessibility(std::vector<A11yItem>&) const = 0;
@@ -50,7 +51,7 @@ namespace funkgui
         virtual bool  filesInterest(const std::vector<std::string>&) const { return false; }
         virtual void  filesDropped(const std::vector<std::string>&) {}
 
-        // A file drag over the window (G7b additions, v0.7.1; defaults ignore it). Only a drag whose files
+        // A file drag over the window (additions, v0.7.1; defaults ignore it). Only a drag whose files
         // filesInterest() accepted arrives: filesDragEnter once, filesDragMove while it moves, then either
         // filesDragExit (it left, or was cancelled) or filesDropped (no exit follows a drop; the last move's position
         // is the drop position). Positions are the Panel's logical px. EditorHost nudges the frame pump to full rate
@@ -85,5 +86,21 @@ namespace funkgui
         // HeadlessHost and WebHost draw whenever they are asked to, as before. Called on the host's thread, after
         // tick() and never during draw().
         virtual bool  needsDraw() const { return true; }
+
+        // v0.29.0. A key released: keyUp gets the keys that key() gets as keys (named keys, the space bar, chords),
+        // never typed text. Called by the desktop hosts (desktop/App.h, desktop/DesktopHost.h) and by EditorHost
+        // (gpu/EditorHost.h, "Keys"); WebHost and HeadlessHost never call it.
+        virtual void  keyUp(const KeyEvent&) {}
+
+        // Text input and input methods. wantsTextInput(): whether the window takes text now (the host starts and stops
+        // the system's text input, and with it an input method and an on-screen keyboard, as the answer changes);
+        // true by default, which is how every host behaved before. textInputRect(): where the text being typed is, in
+        // the Panel's logical px, so an input method puts its candidate window beside it; empty: the host says
+        // nothing. textComposition(): an input method's text in progress (Input.h TextComposition), for the Panel to
+        // draw at its caret; committed text still arrives as Key::character events. Polled after each tick and input
+        // event; called on the host's thread, never during draw().
+        virtual bool  wantsTextInput() const { return true; }
+        virtual Rect  textInputRect() const { return {}; }
+        virtual void  textComposition(const TextComposition&) {}
     };
 }

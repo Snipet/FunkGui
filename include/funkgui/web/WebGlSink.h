@@ -55,12 +55,39 @@
 // images::remove() or a replacement, with the sink, and with a lost context (uploaded again after the restore). A
 // frame of image draws alone is `submitted`; lastVertexCount() counts their vertices too.
 //
+// Gradient draws (v0.29.0, Canvas::gradient; canvas/PrimList.h GradientDraw): drawn as on the native sink, each one
+// draw call at its place (drawSteps), with FunkGui's gradient program as GLSL ES 3.00 text generated from
+// shaders/vs_custom.sc and fs_gradient.sc (<funkgui/shaders/ui.es300.h> vs_custom_es300, fs_gradient_es300), the same
+// uniforms (canvas/Expand.h gradientShading) and scissor (gradientPixels) as BgfxSink, no texture. A frame of gradient
+// draws alone is `submitted`; lastVertexCount() counts their vertices too. The gradient program is optional: when it
+// does not compile or link, the sink is still ok() and draws every frame, each gradient draw drawing nothing and
+// counted (gradientsNotDrawn()), and gradientError() says why.
+//
+// Gradient runs (v0.29.0; gpu/BgfxSink.h "Gradient runs"), opt-in as there (GradientBatching::off is the default, for
+// the reasons and figures given there and below): as on the native sink, gradient draws that follow each other
+// in the plan with nothing between them are one instanced draw call (glDrawElementsInstanced over a unit quad) of the
+// batched gradient program (<funkgui/shaders/ui.es300.h> vs_gradient_batch_es300, fs_gradient_batch_es300), one 80-byte
+// record each in an instance buffer and their numbers in an RGBA32F table texture (texelFetch: WebGL2 samples RGBA32F
+// with NEAREST and no extension), at most 256 a call; gradientPixels in GL's rows from the bottom, as gl_FragCoord
+// counts them. Same GradientBatching rule and GRADIENT_BATCH variable. Optional like the gradient program: built only
+// with it, and a batched program or table the browser refuses leaves every gradient one call each.
+//
+// Text runs (v0.29.0, Canvas::text in a loaded face; canvas/PrimList.h TextRun): drawn as on the native sink: each
+// run's glyphs are the text primitives canvas/Expand.h glyphPrim makes, after the gradient draws' vertices in the one
+// buffer, drawn with the UI program and this sink's R8 texture of the dynamic glyph atlas (text/Fonts.h; linear,
+// clamped, no mips; brought up to date with fonts::syncAtlas at each submit(): made again when the atlas grew or was
+// rebuilt, else the rectangle that changed uploaded with texSubImage2D; deleted with the sink and with a lost
+// context), in funkgui::coalesceText's order, one draw call per text step. A run of another atlas generation draws
+// nothing, and is counted (staleTextRuns(); text/Fonts.h generation() tells a host to record it again). A frame of
+// text runs alone is `submitted`; lastVertexCount() counts their vertices too.
+//
 // This header is plain C++ (it compiles on every host); the class is defined only in FunkGui::web. Main thread only.
 // No pacing, no input and no canvas sizing policy here: those are the web host's.
 
 #include <funkgui/canvas/Expand.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/canvas/SoftRaster.h>
+#include <funkgui/text/Fonts.h>
 
 #include <cstdint>
 #include <string>
@@ -115,6 +142,38 @@ namespace funkgui
         uint32_t restoreCount() const noexcept { return restores_; }
         uint32_t lastVertexCount() const noexcept { return lastVertices_; }
 
+        // v0.29.0: what the sink could not draw, over its life. gradientError: why the gradient program is missing
+        // ("" when it was built; the sink is ok() either way). gradientsNotDrawn: gradient draws that drew nothing for
+        // want of it. staleTextRuns: text runs drawn as nothing because their atlas generation was not the atlas's.
+        const char* gradientError() const noexcept { return gradientError_.c_str(); }
+        uint32_t gradientsNotDrawn() const noexcept { return gradientsNotDrawn_; }
+        uint32_t staleTextRuns() const noexcept { return staleTextRuns_; }
+
+        // For tests: sinks built (or rebuilt after a restore) from now on give the gradient program a fragment shader
+        // that does not compile, as a browser that refused it would; false stops. Main thread.
+        static void refuseGradientProgramForTesting(bool on) noexcept;
+
+        // v0.29.0: gradient runs (the header). off, the default: every gradient one call, exactly the sink's draws
+        // before gradient runs existed (no table, no instance buffer, no other uniform). Off by default because
+        // batching saves draw calls and costs a table read per pixel, and here, measured in headless Chromium
+        // (SwiftShader, software, 2026-12-16, a shared machine; no real GPU measured), the reads won: 200 runs of n
+        // gradients, a frame's ms one call each / batched: boxes of 3 px (the calls' cost alone), n = 2 8.3 / 8.6,
+        // 4.9 / 6.5 and 4.5 / 5.2; 4 12.2 / 12.2, 6.1 / 7.6 and 5.8 / 5.9; 8 17.3 / 13.5, 12.8 / 9.6 and 11.0 / 7.6;
+        // boxes of 18 px, 2 7.3 / 8.3, 3 8.1 / 11.5, 4 11.1 / 13.5, 8 18.7 / 23.2. automatic: a run of eight or more
+        // drawing gradient draws is one call (BgfxSink batches from 4); always: a run of one too. A sink starts as the
+        // environment's GRADIENT_BATCH says (funkgui::env: 1 or auto automatic, always always, else off).
+        // gradientBatchReady: the batched program and its table were built. lastGradientCalls / lastGradientBatchedCalls: the draw calls the last
+        // submit() made for gradient draws, and those of them that were batched.
+        enum class GradientBatching : uint8_t { automatic, off, always };
+        void setGradientBatching(GradientBatching mode) noexcept { batching_ = mode; }
+        GradientBatching gradientBatching() const noexcept { return batching_; }
+        bool gradientBatchReady() const noexcept { return gradientBatchProgram_ != 0; }
+        uint32_t lastGradientCalls() const noexcept { return lastGradientCalls_; }
+        uint32_t lastGradientBatchedCalls() const noexcept { return lastGradientBatched_; }
+        // For tests: sinks built (or rebuilt) from now on build no batched gradient program, as a browser that refused
+        // it; false stops. Main thread.
+        static void refuseGradientBatchForTesting(bool on) noexcept;
+
         // For tests: the drawing buffer as an Image (canvas/SoftRaster.h: RGBA8 rows from the top-left; alpha is 255,
         // the canvas is opaque) at the size of the last submit(). Call it in the task that called submit(): the
         // browser clears an unpreserved drawing buffer once it has presented it. An Image with w == 0 when nothing was
@@ -156,9 +215,33 @@ namespace funkgui
         uint64_t imagesSwept_ = 0;
         uint32_t imageTexture(uint32_t id, int& w, int& h);  // its GL name and size; 0 when id is not registered
         void sweepImages();
+        // v0.29.0: the gradient program (vs_custom + fs_gradient), its vertex array over buffer_, its uniforms.
+        uint32_t gradientProgram_ = 0;
+        uint32_t gradientVertexArray_ = 0;
+        int      uGradViewSize_ = -1, uGradRect_ = -1, uGradRadii_ = -1, uGradGeom_ = -1, uGradParams_ = -1,
+                 uGradRange_ = -1, uGradPos_ = -1, uGradCol_ = -1;
+        std::string gradientError_;                  // v0.29.0: why gradientProgram_ is 0 ("" when built)
+        // v0.29.0: the batched gradient program, its vertex array (the unit quad, its indices, the instance buffer),
+        // the table texture, and the gradient runs of the last submit().
+        static GradientBatching batchingFromEnvironment() noexcept;
+        void buildGradientBatch();
+        GradientBatching batching_ = batchingFromEnvironment();
+        uint32_t gradientBatchProgram_ = 0;
+        uint32_t gradientBatchVertexArray_ = 0;
+        uint32_t quadBuffer_ = 0, quadIndices_ = 0, instanceBuffer_ = 0, tableTexture_ = 0;
+        int      uBatchViewSize_ = -1;
+        uint32_t lastGradientCalls_ = 0, lastGradientBatched_ = 0;
+        std::vector<float> batchRecords_, batchTexels_;
+        uint32_t gradientsNotDrawn_ = 0;
+        uint32_t staleTextRuns_ = 0;
+        // v0.29.0: the dynamic glyph atlas's texture (0 = none yet), what it holds, and the GPU plan.
+        uint32_t textTexture_ = 0;
+        fonts::AtlasUpload textUpload_;
+        uint32_t textAtlas(uint32_t& generation, int& side);   // brings the texture up to date; its GL name or 0
+        std::vector<DrawStep> plan_;                 // steps_ with text steps joined (coalesceText)
         std::vector<DrawStep> steps_;                // the frame's draw calls (drawSteps), capacity kept
 
-        std::vector<Vtx> scratch_;                   // 6 * (prims + image draws), capacity kept across frames
+        std::vector<Vtx> scratch_;                   // 6 * (prims + image + gradient draws), capacity kept
         uint32_t frames_ = 0;
         uint32_t restores_ = 0;
         uint32_t lastVertices_ = 0;

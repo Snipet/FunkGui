@@ -10,7 +10,7 @@
 // and keys as RuleSlider; double-click and Delete write the Mode default; locked, derived and n/a refuse every write
 // (the popup click still opens the host menu). Typed values are the product's (a field over valueBox()).
 //
-// FSynth G2 (FSynth docs/design/02-funkgui-and-ui.md §4.1, §14.1; the states table is §14.1's). Choices where 02 is
+// v0.16.0 (FSynth docs/design/02-funkgui-and-ui.md §4.1, §14.1; the states table is §14.1's). Choices where 02 is
 // silent (fg.dial.input and fg.modoverlay pin them):
 // - Angles are screen angles as Canvas::arc takes them (radians, 0 = 3:00, clockwise): track position t sits at
 //   135 + 270 t degrees, so 0 is 7:30, 0.5 is 12:00 and 1 is 4:30. A stepped view's detent i sits at its cell centre,
@@ -126,7 +126,7 @@ namespace funkgui
         static constexpr float kDragPx = 240.0f, kFinePx = 1200.0f, kUltraPx = 6000.0f;
 
     private:
-        // Private state: completed by G2; not part of the API.
+        // Private state: not part of the API.
         enum class Drag : uint8_t { none, continuous, stepped, hybrid };
         enum class Write : uint8_t { tap, drag, wheel };
 

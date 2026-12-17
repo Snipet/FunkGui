@@ -5,7 +5,7 @@
 // Escape mean (commit, cancel), which key() leaves to it. And text::printable, which makes typed or imported text
 // something the atlas can draw.
 //
-// G6 (HR's editKey and keyPressed, made a value type; fg.lineedit pins every rule):
+// v0.6.0 (HR's editKey and keyPressed, made a value type; fg.lineedit pins every rule):
 // - buffer holds printable ASCII (32..126, what the atlas draws for typed text); set() and key() keep it so. caret is a
 //   byte offset, clamped into the buffer by every key() call.
 // - allSelected: a pre-filled buffer is selected, as a native field would have it (set() selects a non-empty text).
@@ -44,11 +44,11 @@ namespace funkgui::text
     public:
         bool key(const KeyEvent&, int maxLength);
 
-        // G6 addition (HR beginEdit): buffer = printable(text) cut to maxLength characters, caret at the end, and the
+        // v0.6.0 (HR beginEdit): buffer = printable(text) cut to maxLength characters, caret at the end, and the
         // whole text selected when it is not empty.
         void set(std::string_view text, int maxLength);
 
-        // FSynth G1 addition. Paste: inserts printable(text) at the caret, cut so the buffer stays within maxLength
+        // v0.15.0 addition. Paste: inserts printable(text) at the caret, cut so the buffer stays within maxLength
         // characters; while allSelected the pasted text replaces the whole buffer. A line break (CR LF as one, a lone
         // CR, a lone LF) and a tab each become one space first; every other character outside ASCII 32..126 becomes
         // '?', as printable() writes it. The caret ends after the last character inserted and the selection is

@@ -15,7 +15,7 @@ namespace funkgui
     enum class A11yRole : uint8_t { slider, toggleButton, button, radioGroup, radioButton, comboBox,
                                     listItem, staticText, image, progressBar };
 
-    // ---- FSynth G1 additions: six roles as typed constants, values 10 to 15 ------------------------------------------
+    // ---- v0.15.0 additions: six roles as typed constants, values 10 to 15 --------------------------------------------
     // group: a named container of other items (a node of a graph and its ports). list: a container of listItems.
     // table, row, cell: a grid with one Tab stop (the table fields of A11yItem below). editableText: a text field,
     // whose value is its text.
@@ -41,7 +41,7 @@ namespace funkgui
         double      v = 0, lo = 0, hi = 1, step = 0;     // value interface; stepped = index space (F §8.2)
         bool        enabled = true, readOnly = false, visible = true, checkable = false, checked = false;
 
-        // ---- FSynth G1 additions: table geometry ---------------------------------------------------------------------
+        // ---- v0.15.0 additions: table geometry -----------------------------------------------------------------------
         // A `table` item gives the WHOLE table's size (its rows may be listed only while visible). A `row` item gives
         // its row index and has the table as its parent. An item whose parent is a row is a cell of that row and gives
         // its column; its role is `cell`, or the role of the control it is (a slider, a button, a toggle), which the
@@ -57,12 +57,12 @@ namespace funkgui
     //     table=<rows>x<cols> row=<row> col=<col>
     //
     // - role: the A11yRole's number, right-aligned in 2 columns (HR printed the JUCE role number the same way); the
-    //   six FSynth G1 roles print 10 to 15, with no shift of the line.
+    //   six v0.15.0 roles print 10 to 15, with no shift of the line.
     // - title, then the bounds "x,y,w,h", each left-aligned and padded with spaces to 24 and 20 columns (counted in
     //   codepoints); a longer field is written whole and pushes the rest right.
     // - then "checked" or "unchecked" for a checkable item, else "value=<value>" when value is not empty; " [ro]" when
     //   readOnly; " [off]" when !enabled; " help=<help>" when help is not empty. Absent parts leave no space.
-    // - then (FSynth G1) " table=<rows>x<cols>" when rows > 0 or cols > 0, " row=<row>" when row >= 0 and
+    // - then (v0.15.0) " table=<rows>x<cols>" when rows > 0 or cols > 0, " row=<row>" when row >= 0 and
     //   " col=<col>" when col >= 0, whatever the role: plain integers. An item that sets none of them prints the line
     //   it always did.
     // - Numbers are plain decimals (no exponent, ASCII '-', no locale) with the fewest decimals, at most 9, that give

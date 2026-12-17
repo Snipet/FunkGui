@@ -731,6 +731,9 @@ namespace funkgui
             case Key::home:                  home = true; break;
             case Key::end:                   end = true; break;
             case Key::del: case Key::backspace: reset = true; break;
+            // v0.29.0: never this widget's
+            case Key::f1: case Key::f2: case Key::f3: case Key::f4: case Key::f5: case Key::f6:
+            case Key::f7: case Key::f8: case Key::f9: case Key::f10: case Key::f11: case Key::f12: case Key::insert:
             case Key::character: case Key::tab: case Key::escape: case Key::enter: case Key::space:
                 return false;
         }

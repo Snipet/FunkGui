@@ -21,11 +21,17 @@
 //   menu.*      showMenu() draws a menu into the window's frame (its surface's colour read back from the GPU); a
 //               click on an item answers with its id, on the main thread, after the menu closed; the Panel gets no
 //               pointer event meanwhile but one pointerExit; dismissMenus() drops the callback
+//   dpi.*       HostServices::dpi() (v0.29.0): at attach() the display's scale; in every tick() the dpi that frame's
+//               draw() records at (Canvas::dpi()); between frames the last frame's
 //   resize.*    a fixed Panel that changes its own size has the window follow, and the next frame is the new size
-//   zoom.*      a zoom step chosen is applied at the next frame: the same logical size, more pixels
+//   zoom.*      a zoom step chosen is applied at the next frame: the same logical size, more pixels; dpi() answers
+//               the zoomed dpi at once, and is the frame's in tick() once the window has its size
 //   resizable.* a resizable Panel in a resizable window: a new window size reaches it as resize() in logical px, not
 //               under its minimum
 //   close.*     close() closes the Panel's gestures; pump() answers false after it; a second open() works
+// A size the host gives its window arrives asynchronously on X11 (the window manager answers the request; SDL waits up
+// to 100 ms for it, DesktopHost.h), so after a size change the rows pump until the frame has the size, for at most
+// 10 seconds (pumpUntil), and judge what it then is: a loaded machine's window manager can answer later than SDL waits.
 // Spec rows only.
 
 #include <funkgui/a11y/A11yItem.h>
@@ -67,17 +73,26 @@ namespace
         float lastDt = 0.0f;
         funkgui::HostServices* host = nullptr;
         std::vector<std::string> events;             // one line an input event
+        float attachDpi = 0.0f, tickDpi = 0.0f;
+        int   dpiMismatches = 0;                     // draw()s whose Canvas::dpi() was not dpi() in their tick()
 
-        void attach(funkgui::HostServices& s) override { host = &s; }
+        void attach(funkgui::HostServices& s) override
+        {
+            host = &s;
+            attachDpi = s.dpi();
+        }
         int  width() const override { return w; }
         int  height() const override { return h; }
         void tick(float dt) override
         {
             ++ticks;
             lastDt = dt;
+            tickDpi = host != nullptr ? host->dpi() : 0.0f;
         }
         void draw(funkgui::Canvas& c, const funkgui::Theme&) override
         {
+            if (c.dpi() != tickDpi)
+                ++dpiMismatches;
             ++draws;
             c.rrect(20.0f, 20.0f, 80.0f, 60.0f, 0.0f, kRed);
             c.rrect(120.0f, 20.0f, 80.0f, 60.0f, 0.0f, kGreen);
@@ -161,6 +176,27 @@ namespace
             host.nudgeFullRate();
     }
 
+    // Pumps until `done(diagnostics)` holds after a turn, then `settle` turns more; at most 10 seconds (SDL's clock,
+    // 5 ms between turns). Returns the turns it took to hold (-1: it never did), for a NOTE.
+    template <class Done>
+    int pumpUntil(funkgui::desktop::DesktopHost& host, Done done, int settle = 2)
+    {
+        const uint64_t until = SDL_GetTicks() + 10000;
+        for (int turn = 1; host.pump(); ++turn)
+        {
+            host.nudgeFullRate();
+            if (done(host.diagnostics()))
+            {
+                pump(host, settle);
+                return turn;
+            }
+            if (SDL_GetTicks() > until)
+                break;
+            SDL_Delay(5);
+        }
+        return -1;
+    }
+
     // A window coordinate for a logical one (the window's units per logical px, from its size).
     float toWindow(SDL_Window* window, float logical, int logicalSize, bool vertical)
     {
@@ -233,6 +269,8 @@ int main(int argc, char** argv)
     P.eq("frame.has_pixels", d.physW >= 1 && d.physH >= 1, 1);
     P.near("frame.dpi_is_pixels_per_logical", d.scale, static_cast<double>(d.physH) / 200.0, 1.0e-6);
     P.eq("frame.no_overflow", static_cast<int64_t>(d.overflows), 0);
+    P.near("dpi.at_attach_is_the_display_scale", static_cast<double>(panel.attachDpi), d.displayScale, 0.01);
+    P.near("dpi.between_frames_is_the_last_frames", static_cast<double>(host.dpi()), d.scale, 1.0e-6);
     std::printf("NOTE     %d x %d px for 320 x 200 logical, display scale %.3f\n", d.physW, d.physH, d.displayScale);
 
     // ---- capture ----------------------------------------------------------------------------------------------------
@@ -529,12 +567,16 @@ int main(int argc, char** argv)
     }
 
     // ---- a fixed Panel that changes its size ------------------------------------------------------------------------
+    const double scaleBefore = d.scale;
     panel.w = 400;
     panel.h = 240;
-    pump(host, 6);
+    const int grewIn = pumpUntil(host, [&](const funkgui::desktop::DesktopHost::Diagnostics& g)
+                                 { return g.logicalW == 400 && g.physH != d.physH; });
+    std::printf("NOTE     the window took the Panel's new size in %d turns\n", grewIn);
     d = host.diagnostics();
     P.eq("resize.logical_follows", d.logicalW == 400 && d.logicalH == 240, 1);
     std::printf("NOTE     after the Panel grew: %d x %d px, scale %.3f\n", d.physW, d.physH, d.scale);
+    P.near("resize.same_scale", d.scale, scaleBefore, 0.01);
     if (host.capture(rgba, cw, ch, why))
         P.eq("resize.captured_at_the_new_size", cw == d.physW && ch == d.physH, 1);
     else
@@ -554,15 +596,21 @@ int main(int argc, char** argv)
             P.eq("zoom.steps", zh.zoomSteps().size() == 2 && zh.zoomPercent() == 100 && before.zoomPercent == 100, 1);
             zh.setZoomPercent(125);                  // not a step: nothing moves
             P.eq("zoom.unlisted_ignored", zh.zoomPercent(), 100);
+            P.near("zoom.dpi_before", static_cast<double>(zh.dpi()), before.scale, 1.0e-6);
             zh.setZoomPercent(150);
             P.eq("zoom.answers_at_once", zh.zoomPercent(), 150);
-            pump(zh, 6);
+            P.near("zoom.dpi_answers_at_once", static_cast<double>(zh.dpi()), 1.5 * before.scale, 0.02);
+            const int zoomedIn = pumpUntil(zh, [&](const funkgui::desktop::DesktopHost::Diagnostics& g)
+                                           { return g.zoomPercent == 150 && g.physH != before.physH; });
             const funkgui::desktop::DesktopHost::Diagnostics after = zh.diagnostics();
-            std::printf("NOTE     zoom 150: %d x %d px (was %d x %d), scale %.3f\n", after.physW, after.physH,
-                        before.physW, before.physH, after.scale);
+            std::printf("NOTE     zoom 150: %d x %d px (was %d x %d), scale %.3f, in %d turns\n", after.physW,
+                        after.physH, before.physW, before.physH, after.scale, zoomedIn);
             P.eq("zoom.applied", after.zoomPercent == 150 && after.logicalW == 320 && after.logicalH == 200, 1);
             P.near("zoom.more_pixels", static_cast<double>(after.physH), 1.5 * static_cast<double>(before.physH), 1.5);
             P.near("zoom.dpi_follows", after.scale, 1.5 * before.scale, 0.02);
+            P.near("zoom.dpi_is_the_frames", static_cast<double>(zh.dpi()), after.scale, 1.0e-6);
+            P.near("zoom.tick_saw_the_frames_dpi", static_cast<double>(zoomed.tickDpi), after.scale, 1.0e-6);
+            P.eq("zoom.tick_is_the_frames", zoomed.dpiMismatches, 0);
             zh.close();
         }
         else
@@ -583,7 +631,8 @@ int main(int argc, char** argv)
             SDL_GetWindowSize(rh.window(), &ww, &wh);
             SDL_SetWindowSize(rh.window(), ww * 3 / 2, wh * 2);
             SDL_SyncWindow(rh.window());
-            pump(rh, 6);
+            pumpUntil(rh, [&](const funkgui::desktop::DesktopHost::Diagnostics& g)
+                      { return g.physW == before.physW * 3 / 2 && g.physH == before.physH * 2; });
             const funkgui::desktop::DesktopHost::Diagnostics after = rh.diagnostics();
             std::printf("NOTE     resized: %d x %d logical, %d x %d px (was %d x %d)\n", after.logicalW, after.logicalH,
                         after.physW, after.physH, before.physW, before.physH);
@@ -594,13 +643,16 @@ int main(int argc, char** argv)
             P.near("resizable.same_scale", after.scale, before.scale, 0.01);
             SDL_SetWindowSize(rh.window(), 10, 10);  // under the minimum: the window system or the host holds it
             SDL_SyncWindow(rh.window());
-            pump(rh, 6);
+            pumpUntil(rh, [&](const funkgui::desktop::DesktopHost::Diagnostics& g)
+                      { return g.physH != before.physH * 2; });
             P.eq("resizable.not_under_the_minimum", grows.w >= 200 && grows.h >= 120, 1);
             rh.close();
         }
         else
             P.eq("resizable.opened", 0, 1);
     }
+
+    P.eq("dpi.tick_is_the_frames", panel.dpiMismatches, 0);
 
     // ---- close ------------------------------------------------------------------------------------------------------
     const int ticksBefore = panel.ticks;

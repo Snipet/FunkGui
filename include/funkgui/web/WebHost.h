@@ -1,6 +1,6 @@
 #pragma once
 
-// The live host of a Panel in a browser (v0.13.0; FunkGui::web, Emscripten only; FCompressor ADR-93, web Sprint C):
+// The live host of a Panel in a browser (v0.13.0; FunkGui::web, Emscripten only; FCompressor ADR-93):
 // EditorHost's counterpart (gpu/EditorHost.h) over a canvas element. It owns the canvas's one WebGlSink, sizes the
 // canvas, runs the frame clock on requestAnimationFrame, records each frame with a member Canvas and submits it
 // through the sink, converts the browser's pointer, wheel and key events into the Panel's plain input structs, and
@@ -180,6 +180,13 @@ namespace funkgui
         void   dismissMenus() override;
         bool   copyText(std::string_view utf8) override;
         bool   commandKeyIsMeta() const override;
+        // v0.29.0 (HostServices.h): in a frame, its drawing buffer's height over the logical height (FrameInfo::dpi);
+        // between frames, the next one's: the device pixel ratio (or the uiScale pin) times the zoom it applies, as
+        // the browser measured the canvas when nothing has changed since.
+        float  dpi() const override;
+        // v0.29.0: setWindowTitle is deliberately HostServices' default (nothing): the canvas is one element of a page
+        // whose title (document.title) is the page's, which may hold other canvases, other hosts or a product's own
+        // page around them. A page that wants it sets document.title itself.
 
         // The DOM's side (src/web/WebHost.cpp): called through function pointers from the listeners' JavaScript.
         static int  onPointer(void* self, int type, double clientX, double clientY, double left, double top,

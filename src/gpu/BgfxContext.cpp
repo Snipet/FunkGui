@@ -1,6 +1,9 @@
 #include <funkgui/gpu/BgfxContext.h>
 
+#include "BgfxContextDetail.h"
 #include "BgfxReset.h"
+#include "GradientGpu.h"
+#include "TextGpu.h"
 #include "ImageGpu.h"
 #include "ShaderLibraryDetail.h"
 
@@ -31,6 +34,28 @@
 
 namespace funkgui
 {
+    namespace detail
+    {
+        namespace
+        {
+            bool deferredForTests = false;           // BgfxContextDetail.h
+        }
+
+        void setDeferredRebuildForTests(bool on) noexcept
+        {
+            deferredForTests = on;
+        }
+
+        bool deferredRebuild() noexcept
+        {
+#if defined(_WIN32)
+            return true;
+#else
+            return deferredForTests;
+#endif
+        }
+    }
+
     namespace
     {
         struct ShaderPair
@@ -249,6 +274,8 @@ namespace funkgui
         // v0.20.0: the image program and the picture textures likewise (src/gpu/ImageGpu.h); the pictures stay in the
         // registry and are uploaded again at their first draw after the next initialisation.
         images::gpu::releaseGpu();
+        gradients::gpu::releaseGpu();                // v0.29.0: the gradient program likewise (src/gpu/GradientGpu.h)
+        fonts::gpu::releaseGpu();                    // v0.29.0: the dynamic glyph atlas's texture (src/gpu/TextGpu.h)
         drop(progUiInst_);                           // v0.26.0, before the fragment shader it shares
         drop(vsUiInst_);
         drop(quad_);
@@ -381,9 +408,9 @@ namespace funkgui
 
     void BgfxContext::afterFrame()
     {
-#if defined(_WIN32)
         // A resized window's framebuffer, two frames after its old one went (resizeWindow): Direct3D has let the old
-        // swap chain go, so the new one is the window's only one when bgfx makes it at the next frame.
+        // swap chain go, so the new one is the window's only one when bgfx makes it at the next frame. (Windows only,
+        // or a test's BgfxContextDetail.h switch: elsewhere no window waits.)
         for (int i = 0; i < windowCount_; ++i)
         {
             Window& w = windows_[i];
@@ -393,7 +420,6 @@ namespace funkgui
                 w.revision = stamp();
             }
         }
-#endif
         int kept = 0;
         for (int i = 0; i < retiredCount_; ++i)
         {
@@ -539,19 +565,21 @@ namespace funkgui
             else
             {
                 if (bgfx::isValid(w.fb)) bgfx::destroy(w.fb);
-#if defined(_WIN32)
-                // Direct3D 11 (v0.24.0): one flip-model swap chain per window, and bgfx makes a frame's framebuffers
-                // before it destroys that frame's, so a framebuffer made now would meet the old one (DXGI refuses the
-                // second, a fatal error in bgfx). It is made two frames from now (afterFrame); a resize meanwhile only
-                // changes the size it is made at, and the editor submits nothing until then (drawable()).
-                w.fb = BGFX_INVALID_HANDLE;
-                if (w.rebuild == 0)
-                    w.rebuild = 2;
-#else
-                w.fb = bgfx::createFrameBuffer(nwh,
-                                               static_cast<uint16_t>(physW),
-                                               static_cast<uint16_t>(physH));
-#endif
+                if (detail::deferredRebuild())
+                {
+                    // Direct3D 11 (v0.24.0): one flip-model swap chain per window, and bgfx makes a frame's
+                    // framebuffers before it destroys that frame's, so a framebuffer made now would meet the old one
+                    // (DXGI refuses the second, a fatal error in bgfx). It is made two frames from now (afterFrame); a
+                    // resize meanwhile only changes the size it is made at, and the editor submits nothing until then
+                    // (drawable()). The host owes those frames while framePending() says so, drawn or not.
+                    w.fb = BGFX_INVALID_HANDLE;
+                    if (w.rebuild == 0)
+                        w.rebuild = detail::kDeferredRebuildFrames;
+                }
+                else
+                    w.fb = bgfx::createFrameBuffer(nwh,
+                                                   static_cast<uint16_t>(physW),
+                                                   static_cast<uint16_t>(physH));
             }
             return;
         }

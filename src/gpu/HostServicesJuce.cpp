@@ -6,8 +6,8 @@
 #include <utility>
 #include <vector>
 
-// HostServicesJuce (Web Sprint B; panel/HostServices.h). What FCompressor's EditControls, PresetStrip, PresetBrowser
-// and Settings did with JUCE at v1.2, behind HostServices' rules. Choices where the card is silent:
+// HostServicesJuce (v0.12.0; panel/HostServices.h). What FCompressor's EditControls, PresetStrip, PresetBrowser
+// and Settings did with JUCE at v1.2, behind HostServices' rules. Choices the design leaves open:
 //
 // - One MenuLook, made with the first menu and re-themed for each (the views each kept one the same way).
 // - 0.25.0: every field of the request reaches JUCE. The rows through MenuLook::popupMenuFor (headers, submenus, whose

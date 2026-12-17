@@ -12,7 +12,7 @@
 // shutdown); the look's destructor takes its own listeners (the keys, the rows in the margin) off every one of its
 // windows that is still there, so a look may go before them.
 //
-// G6: HR's MenuLook, moved into FunkGui, constructed from a Theme; setTheme() is HR's (an addition to 02's one-line
+// v0.6.0: HR's MenuLook, moved into FunkGui, constructed from a Theme; setTheme() is HR's (an addition to 02's one-line
 // declaration). The typeface is made once per MenuLook from the embedded face; when it cannot be made the menu falls
 // back to JUCE's default face at the same height.
 //

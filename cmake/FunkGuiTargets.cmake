@@ -5,10 +5,12 @@
 # FunkGuiCore, FunkGuiGpu, FunkPresets), FunkGui, FunkGuiFonts, FunkGuiShaders, the tool targets, FUNKGUI_VERSION,
 # FUNKGUI_GENERATED_DIR, and the functions funkgui_configure_product, funkgui_compile_shaders, funkgui_add_font and
 # funkgui_add_tool. Added in v0.12.0: FunkGuiShaderText (every configuration) and FunkGui::web (FunkGuiWeb, Emscripten).
+# Added in v0.29.0: the function funkgui_add_fragment_shader (configurations with bgfx).
 #
-# Every source list is a per-directory glob with CONFIGURE_DEPENDS, so later cards add files, never CMake edits
-# (03 §1.1, K3 #2):
-#   src/{core,text,canvas,panel,params,widgets,a11y,live,prefs,juce}/**   -> FunkGuiCore  (C++ only, no bgfx, no ObjC)
+# Every source list is a per-directory glob with CONFIGURE_DEPENDS, so new sources are added as files, never CMake
+# edits (03 §1.1):
+#   src/{core,text,canvas,panel,params,widgets,a11y,live,prefs,media,ui,juce}/**   -> FunkGuiCore  (C++ only, no bgfx,
+#                                                                              no ObjC)
 #     FUNKGUI_WITH_JUCE=OFF (v0.12.0): src/nojuce/** in place of src/juce/**. Everything in core that includes JUCE
 #     lives under src/juce/ (the atlas bake, the PNG encoder, the properties-file preferences, JuceParamPort,
 #     MenuLook, …); src/nojuce/ holds what a JUCE-free build defines instead. The other nine directories are
@@ -159,28 +161,139 @@ function(funkgui_compile_shaders target)
   add_dependencies(${target} FunkGuiShaders)
 endfunction()
 
-# funkgui_add_font(<target>): the OFL licence of the bundled face (-> Resources/) and the bgfx, bx, bimg and bgfx.cmake
-# licences taken from ${bgfx_SOURCE_DIR} at configure time (-> Resources/licences/), as MACOSX_PACKAGE_LOCATION sources
-# of each of <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app
-# bundle (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HR
-# CMakeLists.txt:379-400). GPU configurations only: a headless consumer has no GPU code and no bundled font to credit.
+# funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>) (v0.29.0): a custom fragment shader of the
+# consumer's (gpu/ShaderLibrary.h) compiled at build time and embedded in <target>. SOURCE (relative to the calling
+# directory) is the shader's body: its main() and any helpers, which this puts after FunkGui's prelude
+# (shaders/fs_custom_prelude.sc: `$input v_uv, v_px`, <bgfx_shader.sh>, u_viewSize, u_rect, u_params), joined at
+# configure time (the joined file is rewritten only when it changes, and either file changing configures again). The
+# build's own shaderc (the stamped prebuilt FUNKGUI_SHADERC, or the `shaderc` target) compiles it with
+# shaders/varying_custom.def.sc and bgfx's src/ for this platform's renderer: Metal on Apple, Direct3D 11 (s_5_0) on
+# Windows, Vulkan (SPIR-V) elsewhere, the one BgfxContext runs. The output is <symbol>.bin.h, on <target>'s include
+# path (PRIVATE), holding `static const uint8_t <symbol>[]`: hand it to funkgui::shaders::set(id, <symbol>,
+# sizeof <symbol>, why) once bgfx runs. shaderc's errors fail the build. Call it once a shader; several shaders in one
+# target need several NAMEs. A configuration without bgfx has no shaderc: the call is a FATAL_ERROR there.
+#
+#   funkgui_add_fragment_shader(MyApp NAME fs_plasma SOURCE shaders/plasma.main.sc)   # #include "fs_plasma.bin.h"
+if(FUNKGUI_WITH_BGFX AND NOT FUNKGUI_HARNESS_ONLY)
+  # What the function needs in the consumer's scope (cmake/FunkGuiDeps.cmake has chosen shaderc and bgfx by now).
+  if(FUNKGUI_SHADERC)
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND "${FUNKGUI_SHADERC}")
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS "${FUNKGUI_SHADERC}")
+  else()
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND "$<TARGET_FILE:shaderc>")
+    set_property(GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS shaderc)
+  endif()
+  set_property(GLOBAL PROPERTY FUNKGUI_BGFX_SHADER_INCLUDE "${_fg_bgfx_src}/bgfx/src")
+endif()
+function(funkgui_add_fragment_shader target)
+  cmake_parse_arguments(PARSE_ARGV 1 _fs "" "NAME;SOURCE" "")
+  set(_usage "funkgui_add_fragment_shader(<target> NAME <symbol> SOURCE <main.sc>)")
+  if(NOT TARGET ${target})
+    message(FATAL_ERROR "${_usage}: '${target}' is not a target")
+  endif()
+  if(_fs_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "${_usage}: unexpected '${_fs_UNPARSED_ARGUMENTS}'")
+  endif()
+  if(NOT _fs_NAME MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+    message(FATAL_ERROR "${_usage}: NAME '${_fs_NAME}' is not a C identifier")
+  endif()
+  if("${_fs_SOURCE}" STREQUAL "")
+    message(FATAL_ERROR "${_usage}: SOURCE is required")
+  endif()
+  get_property(_gpu GLOBAL PROPERTY FUNKGUI_GPU)
+  if(NOT _gpu)
+    message(FATAL_ERROR "${_usage}: FUNKGUI_WITH_BGFX is OFF, so there is no shaderc to compile ${_fs_SOURCE} with")
+  endif()
+  get_filename_component(_body "${_fs_SOURCE}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  if(NOT EXISTS "${_body}")
+    message(FATAL_ERROR "${_usage}: SOURCE ${_body} does not exist")
+  endif()
+  get_property(_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
+  get_property(_shaderc GLOBAL PROPERTY FUNKGUI_SHADERC_COMMAND)
+  get_property(_shaderc_dep GLOBAL PROPERTY FUNKGUI_SHADERC_DEPENDS)
+  get_property(_bgfx_include GLOBAL PROPERTY FUNKGUI_BGFX_SHADER_INCLUDE)
+  if(APPLE)
+    set(_platform --platform osx -p metal)
+  elseif(WIN32)
+    set(_platform --platform windows -p s_5_0)
+  else()
+    set(_platform --platform linux -p spirv)
+  endif()
+
+  set(_dir ${CMAKE_CURRENT_BINARY_DIR}/funkgui-shaders/${target})
+  set(_sc ${_dir}/${_fs_NAME}.sc)
+  set(_out ${_dir}/${_fs_NAME}.bin.h)
+  set(_prelude ${_root}/shaders/fs_custom_prelude.sc)
+  set(_varyings ${_root}/shaders/varying_custom.def.sc)
+  file(READ "${_prelude}" _prelude_text)
+  file(READ "${_body}" _body_text)
+  file(WRITE "${_sc}.new" "${_prelude_text}${_body_text}")
+  configure_file("${_sc}.new" "${_sc}" COPYONLY)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_prelude}" "${_body}")
+  add_custom_command(OUTPUT ${_out}
+      COMMAND ${_shaderc} -f ${_sc} -o ${_out} --type fragment ${_platform} --varyingdef ${_varyings}
+              -i ${_bgfx_include} --bin2c ${_fs_NAME}
+      DEPENDS ${_shaderc_dep} ${_sc} ${_varyings}
+      COMMENT "FunkGui shaderc: ${_fs_SOURCE} -> ${_fs_NAME}.bin.h"
+      VERBATIM)
+  target_sources(${target} PRIVATE ${_out})
+  target_include_directories(${target} PRIVATE ${_dir})
+endfunction()
+
+# funkgui_add_font(<target>): the OFL licence of the bundled face (-> Resources/) and FUNKGUI_LICENCE_FILES
+# (-> Resources/licences/): with bgfx, the bgfx, bx, bimg and bgfx.cmake licences taken from ${bgfx_SOURCE_DIR} at
+# configure time; in every configuration with FunkGui::core (v0.29.0), stb-LICENSE.txt (stb_image, stb_truetype) and
+# nanosvg-LICENSE.txt from third_party/, which core compiles in. They are MACOSX_PACKAGE_LOCATION sources of each of
+# <target>_AU, <target>_VST3 and <target>_Standalone that exists, or of <target> itself when it is an app bundle
+# (02 §1.6). Resources, never a POST_BUILD copy: a copy after JUCE's ad-hoc codesign broke the seal (HardwareReverb's
+# CMakeLists.txt:379-400). v0.29.0: a configuration without bgfx bundles them too (FunkGui::core holds the bundled face
+# and the vendored decoders there as well; before, the call did nothing without bgfx); only a FUNKGUI_HARNESS_ONLY one,
+# which has no core and so nothing to credit, does nothing.
 #
 # Linux (v0.11.0) has no bundle resources to declare and no seal to break, so the files are copied at PRE_LINK: into
 # the VST3 bundle's Contents/Resources (the macOS layout, beside JUCE's moduleinfo.json), and into licences/ beside any
 # other target's executable (the Standalone, an app). PRE_LINK, not POST_BUILD: JUCE's COPY_PLUGIN_AFTER_BUILD step is a
 # POST_BUILD command registered by juce_add_plugin, before this call, and would install the bundle without them.
+#
+# It copies no font by itself: the bundled face is compiled in, and a face loaded at run time (text/Fonts.h) is the
+# application's to ship. v0.29.0 (additive; a call without these arguments does exactly what it did):
+#   funkgui_add_font(<target> [INTER] [FONTS <file>...])
+# INTER also ships FunkGui's Latin subset of Inter (fonts/Inter/Inter-Regular-Latin.ttf) as fonts/ beside the licences
+# (Resources/fonts/ in a macOS bundle, so App::basePath() + "fonts/Inter-Regular-Latin.ttf" names it everywhere), and
+# its OFL as licences/Inter-LICENSE.txt. FONTS copies the application's own files (faces and their licences; a
+# relative path is from the calling CMakeLists.txt's directory) into the same fonts/ folder.
 function(funkgui_add_font target)
   if(NOT TARGET ${target})
     message(FATAL_ERROR "funkgui_add_font: '${target}' is not a target")
   endif()
-  get_property(_gpu GLOBAL PROPERTY FUNKGUI_GPU)
-  if(NOT _gpu)
-    message(STATUS "FunkGui: funkgui_add_font(${target}): FUNKGUI_WITH_BGFX is OFF, no font licences to bundle")
+  cmake_parse_arguments(_af "INTER" "" "FONTS" ${ARGN})
+  if(_af_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "funkgui_add_font(${target}): unknown arguments ${_af_UNPARSED_ARGUMENTS} "
+                        "(usage: funkgui_add_font(<target> [INTER] [FONTS <file>...]))")
+  endif()
+  get_property(_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
+  if(NOT _licences)
+    message(STATUS "FunkGui: funkgui_add_font(${target}): no FunkGui::core in this configuration, no licences to bundle")
     return()
   endif()
   get_property(_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
-  get_property(_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
   set(_font_licence "${_root}/fonts/JetBrainsMono-LICENSE.txt")
+
+  # v0.29.0: the faces to ship (INTER, FONTS), and Inter's licence under a name of its own among the licences.
+  set(_faces "")
+  if(_af_INTER)
+    list(APPEND _faces "${_root}/fonts/Inter/Inter-Regular-Latin.ttf")
+    set(_inter_licence "${CMAKE_CURRENT_BINARY_DIR}/funkgui-fonts/${target}/Inter-LICENSE.txt")
+    configure_file("${_root}/fonts/Inter/LICENSE.txt" "${_inter_licence}" COPYONLY)
+    list(APPEND _licences "${_inter_licence}")
+  endif()
+  foreach(_f IN LISTS _af_FONTS)
+    get_filename_component(_f "${_f}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT EXISTS "${_f}")
+      message(FATAL_ERROR "funkgui_add_font(${target}): FONTS file ${_f} does not exist")
+    endif()
+    list(APPEND _faces "${_f}")
+  endforeach()
 
   set(_bundles "")
   foreach(_fmt AU VST3 Standalone)
@@ -205,6 +318,11 @@ function(funkgui_add_font target)
                                   PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
       set_source_files_properties(${_licences} TARGET_DIRECTORY ${_b}
                                   PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licences)
+      if(_faces)
+        target_sources(${_b} PRIVATE ${_faces})
+        set_source_files_properties(${_faces} TARGET_DIRECTORY ${_b}
+                                    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/fonts)
+      endif()
     else()
       if(_b MATCHES "_VST3$")                        # <name>.vst3/Contents/<arch>-linux/<name>.so
         set(_font_dir "$<TARGET_FILE_DIR:${_b}>/../Resources")
@@ -218,13 +336,24 @@ function(funkgui_add_font target)
           COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_font_licence}" "${_font_dir}"
           COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_licences} "${_lic_dir}"
           VERBATIM)
+      if(_faces)
+        if(_b MATCHES "_VST3$")
+          set(_faces_dir "$<TARGET_FILE_DIR:${_b}>/../Resources/fonts")
+        else()
+          set(_faces_dir "$<TARGET_FILE_DIR:${_b}>/fonts")
+        endif()
+        add_custom_command(TARGET ${_b} PRE_LINK
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_faces_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_faces} "${_faces_dir}"
+            VERBATIM)
+      endif()
     endif()
   endforeach()
 endfunction()
 
 # Internal: FunkGui's own tools and tests. They link the JUCE modules precompiled once into FunkGuiJuce (below)
-# instead of compiling every module again per executable; they build with -ffp-contract=off (arch-neutral goldens,
-# K2 #26g) and FunkGui's own sources, including SOURCES given here, get FUNKGUI_STRICT_WARNINGS.
+# instead of compiling every module again per executable; they build with -ffp-contract=off (arch-neutral goldens)
+# and FunkGui's own sources, including SOURCES given here, get FUNKGUI_STRICT_WARNINGS.
 function(_funkgui_internal_target target)
   set_target_properties(${target} PROPERTIES FUNKGUI_PRECOMPILED_JUCE ON)
   get_property(_fp GLOBAL PROPERTY FUNKGUI_FP_CONTRACT_OFF)
@@ -326,7 +455,11 @@ set(_fg_text_header ${FUNKGUI_GENERATED_DIR}/funkgui/shaders/ui.es300.h)
 set(_fg_text_inputs ${PROJECT_SOURCE_DIR}/shaders/vs_ui.sc ${PROJECT_SOURCE_DIR}/shaders/fs_ui.sc
                     ${PROJECT_SOURCE_DIR}/shaders/varying.def.sc
                     ${PROJECT_SOURCE_DIR}/shaders/vs_custom.sc ${PROJECT_SOURCE_DIR}/shaders/fs_image.sc
-                    ${PROJECT_SOURCE_DIR}/shaders/varying_custom.def.sc)   # v0.20.0: the image program too
+                    ${PROJECT_SOURCE_DIR}/shaders/varying_custom.def.sc    # v0.20.0: the image program too
+                    ${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc           # v0.29.0: and the gradient program
+                    ${PROJECT_SOURCE_DIR}/shaders/vs_gradient_batch.sc     # v0.29.0: and its batched twin
+                    ${PROJECT_SOURCE_DIR}/shaders/fs_gradient_batch.sc
+                    ${PROJECT_SOURCE_DIR}/shaders/varying_gradient_batch.def.sc)
 file(MAKE_DIRECTORY ${FUNKGUI_GENERATED_DIR}/funkgui/shaders)
 add_custom_command(OUTPUT ${_fg_text_header}
   COMMAND ${CMAKE_COMMAND} -DFUNKGUI_SHADER_DIR=${PROJECT_SOURCE_DIR}/shaders -DFUNKGUI_SHADER_OUT=${_fg_text_header}
@@ -343,7 +476,9 @@ endif()
 #=======================================================================================================================
 # Source globs, per directory (02 §1.1: anything that includes bgfx or Objective-C lives under gpu/)
 #=======================================================================================================================
-set(_fg_core_modules core text canvas panel params widgets a11y live prefs)
+# v0.29.0: media (decoders: PNG, JPEG, GIF, SVG, over the vendored third_party/) and ui (styles, flexbox layout,
+# elements, style sheets, components): plain C++, in every configuration.
+set(_fg_core_modules core text canvas panel params widgets a11y live prefs media ui)
 if(FUNKGUI_WITH_JUCE)
   list(APPEND _fg_core_modules juce)                 # what includes JUCE outside gpu/ and presets/
 else()
@@ -360,7 +495,7 @@ endif()
 # the custom shaders, the image program, gpuInfo() and, on Apple's platforms, the Metal shader check. Every other
 # file there includes JUCE (EditorHost, FramePump, HostServicesJuce, A11yBridge, GpuPicture, the render views, the
 # cursors, the display link) and joins only with JUCE.
-set(_fg_gpu_without_juce "/src/gpu/(BgfxContext|BgfxSink|ShaderLibrary|ImageGpu|GpuInfo)\\.cpp$|/src/gpu/nojuce/")
+set(_fg_gpu_without_juce "/src/gpu/(BgfxContext|BgfxSink|ShaderLibrary|ImageGpu|GradientGpu|TextGpu|GpuInfo)\\.cpp$|/src/gpu/nojuce/")
 set(_fg_gpu_mm_without_juce "/src/gpu/ShaderCheckMetal\\.mm$")
 set(_fg_core_sources "")
 set(_fg_all_sources "")
@@ -380,6 +515,14 @@ foreach(_m IN LISTS _fg_core_modules _fg_other_modules)
   endif()
   if(NOT WIN32)
     list(FILTER _cpp EXCLUDE REGEX "/src/${_m}/win/")
+  endif()
+  # v0.29.0: src/gpu/MetalLayerSetup.mm is FunkGui::desktop's one Objective-C file (the window's
+  # CAMetalLayer; src/gpu/MetalLayerSetup.h). It lives under src/gpu/ (where Objective-C may) but compiles only into
+  # the desktop target on Apple's platforms, never into FunkGui::gpu (a JUCE build compiles what it did before).
+  if(_m STREQUAL "gpu")
+    list(FILTER _mm EXCLUDE REGEX "/src/gpu/MetalLayerSetup\\.mm$")
+  elseif(_m STREQUAL "desktop" AND APPLE)
+    list(APPEND _mm ${PROJECT_SOURCE_DIR}/src/gpu/MetalLayerSetup.mm)
   endif()
   if(_m STREQUAL "gpu")
     if(FUNKGUI_WITH_JUCE)
@@ -455,8 +598,8 @@ else()
   target_compile_features(FunkGuiFonts PRIVATE cxx_std_20)
 endif()
 # juce_add_binary_data makes a STATIC library with default visibility; linked into a plug-in, its funkguifonts::
-# symbols (the font arrays, getNamedResource, ...) would be exported, and release.sh's `nm -gU` check (03 §5, K2 #26f)
-# would fail. Hidden, like bgfx, bx and bimg (S0 review R-G1 #2).
+# symbols (the font arrays, getNamedResource, ...) would be exported, and release.sh's `nm -gU` check (03 §5)
+# would fail. Hidden, like bgfx, bx and bimg.
 set_target_properties(FunkGuiFonts PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 #=======================================================================================================================
@@ -494,9 +637,26 @@ if(FUNKGUI_WITH_JUCE)
 else()
   target_compile_definitions(FunkGuiCore INTERFACE FUNKGUI_HAS_JUCE=0)
 endif()
-# F1: funkgui::version() (core/Version.h) answers project(FunkGui VERSION ...), which src/core/Version.cpp reads from
+# funkgui::version() (core/Version.h) answers project(FunkGui VERSION ...), which src/core/Version.cpp reads from
 # FUNKGUI_VERSION_STRING.
 target_compile_definitions(FunkGuiCore INTERFACE "FUNKGUI_VERSION_STRING=\"${FUNKGUI_VERSION}\"")
+
+# v0.29.0: the licences of the vendored code FunkGui::core compiles in every configuration (third_party/README.md:
+# stb_image and stb_truetype under stb/LICENSE, nanosvg under nanosvg/LICENSE.txt), staged beside bgfx's as
+# <name>-LICENSE.txt. They are FUNKGUI_LICENCE_FILES in a build without bgfx; the bgfx block below puts its own first.
+set(_fg_core_licences "")
+foreach(_pair stb=stb/LICENSE nanosvg=nanosvg/LICENSE.txt)
+  string(REPLACE "=" ";" _pair "${_pair}")
+  list(GET _pair 0 _name)
+  list(GET _pair 1 _rel)
+  if(NOT EXISTS "${PROJECT_SOURCE_DIR}/third_party/${_rel}")
+    message(FATAL_ERROR "FunkGui: missing licence ${PROJECT_SOURCE_DIR}/third_party/${_rel}")
+  endif()
+  configure_file("${PROJECT_SOURCE_DIR}/third_party/${_rel}" "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt"
+                 COPYONLY)
+  list(APPEND _fg_core_licences "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt")
+endforeach()
+set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_core_licences}")
 
 #=======================================================================================================================
 # FunkGuiGpu (FunkGui::gpu), FunkGuiShaders, licences: only with bgfx (02 §1.2, §1.5, §1.6)
@@ -511,7 +671,7 @@ if(FUNKGUI_WITH_BGFX)
     set(_fg_shaderc "$<TARGET_FILE:shaderc>")
     set(_fg_shaderc_dep shaderc)
   endif()
-  # HR's hrvb_compile_shader (HR CMakeLists.txt:328-344), generalised, embedded with --bin2c as <name>.<ext>.h holding
+  # HardwareReverb's hrvb_compile_shader (its CMakeLists.txt:328-344), generalised, embedded with --bin2c as <name>.<ext>.h holding
   # <name>_<ext>. Every profile on every host (v0.11.0): shaderc's output depends on the pinned bgfx only, not on the
   # host (the Metal pair compiled on Linux is byte for byte the pair compiled on macOS), so fg.shader.hash has one set
   # of golden rows everywhere. BgfxContext.cpp includes its platform's pair: Metal on macOS, SPIR-V (Vulkan) on Linux,
@@ -531,13 +691,19 @@ if(FUNKGUI_WITH_BGFX)
   # v0.20.0 added fs_image (Canvas::image's fragment shader, linked with vs_custom: canvas/PrimList.h ImageDraw).
   # 0.25.0 added a second test program, fs_texture_test (test/shaders/fs_texture_test.main.sc: custom shaders'
   # samplers, fg.shader.texture and fg.shader.sampler), built the same way.
+  # v0.29.0 added fs_gradient (Canvas::gradient's fragment shader, linked with vs_custom: canvas/PrimList.h
+  # GradientDraw), and the batched gradient program, vs_gradient_batch with fs_gradient_batch (a run of gradient draws
+  # in one instanced call: src/gpu/GradientGpu.h), compiled with shaders/varying_gradient_batch.def.sc.
   # v0.26.0 added vs_ui_inst (the UI program's instanced vertex shader, linked with fs_ui: gpu/BgfxContext.h), compiled
   # with shaders/varying_inst.def.sc, which declares vs_ui's varyings and the instance data i_data0..i_data4.
   set(_fg_shader_list vs_ui=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_ui.sc=varying.def
                       fs_ui=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_ui.sc=varying.def
                       vs_ui_inst=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_ui_inst.sc=varying_inst.def
                       vs_custom=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_custom.sc=varying_custom.def
-                      fs_image=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_image.sc=varying_custom.def)
+                      fs_image=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_image.sc=varying_custom.def
+                      fs_gradient=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_gradient.sc=varying_custom.def
+                      vs_gradient_batch=vertex=${PROJECT_SOURCE_DIR}/shaders/vs_gradient_batch.sc=varying_gradient_batch.def
+                      fs_gradient_batch=fragment=${PROJECT_SOURCE_DIR}/shaders/fs_gradient_batch.sc=varying_gradient_batch.def)
   if(FUNKGUI_BUILD_TESTS)
     foreach(_fg_test_name IN ITEMS fs_custom_test fs_texture_test)
       set(_fg_test_sc ${FunkGui_BINARY_DIR}/funkgui-test-shaders/${_fg_test_name}.sc)
@@ -612,7 +778,7 @@ if(FUNKGUI_WITH_BGFX)
 
   # <funkgui/shaders/shaderc_stamp.h>: the stamp of the shaderc in use (cmake/FunkGuiDeps.cmake) and the one the pin
   # requires, which fg.shader.hash compares in a spec row: a shaderc from another bgfx fails that test instead of
-  # showing as a hash DRIFT candidate (03 §2.5; R-G1 #9). Rewritten only when its content changes.
+  # showing as a hash DRIFT candidate (03 §2.5). Rewritten only when its content changes.
   string(REPLACE "\\" "\\\\" _fg_stamp_c "${FUNKGUI_SHADERC_STAMP}")
   string(REPLACE "\"" "\\\"" _fg_stamp_c "${_fg_stamp_c}")
   file(CONFIGURE OUTPUT ${_fg_out}/shaderc_stamp.h CONTENT [=[
@@ -622,7 +788,8 @@ if(FUNKGUI_WITH_BGFX)
 #define FUNKGUI_SHADERC_PIN_STAMP "bgfx.cmake @FUNKGUI_BGFX_SHA@"
 ]=] @ONLY)
 
-  # Third-party licences, staged from the bgfx sources in use (never copied from HR; K1 #16).
+  # Third-party licences, staged from the bgfx sources in use (never copied from HardwareReverb). They come first in
+  # FUNKGUI_LICENCE_FILES, then the vendored ones of FunkGui::core (_fg_core_licences, above).
   set(_fg_licences "")
   foreach(_pair bgfx=bgfx/LICENSE bx=bx/LICENSE bimg=bimg/LICENSE bgfx.cmake=LICENSE)
     string(REPLACE "=" ";" _pair "${_pair}")
@@ -634,7 +801,7 @@ if(FUNKGUI_WITH_BGFX)
     configure_file("${_fg_bgfx_src}/${_rel}" "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt" COPYONLY)
     list(APPEND _fg_licences "${FUNKGUI_GENERATED_DIR}/licences/${_name}-LICENSE.txt")
   endforeach()
-  set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_licences}")
+  set_property(GLOBAL PROPERTY FUNKGUI_LICENCE_FILES "${_fg_licences};${_fg_core_licences}")
 
   add_library(FunkGuiGpu INTERFACE)
   add_library(FunkGui::gpu ALIAS FunkGuiGpu)
@@ -648,7 +815,7 @@ if(FUNKGUI_WITH_BGFX)
 endif()
 
 #=======================================================================================================================
-# FunkPresets (FunkGui::presets): the placeholder until src/presets/ has sources (G8), then the real target, the only
+# FunkPresets (FunkGui::presets): the placeholder until src/presets/ has sources, then the real target, the only
 # one that links SQLite (02 §1.2)
 #=======================================================================================================================
 if(FUNKGUI_WITH_PRESETS)
@@ -660,7 +827,7 @@ if(FUNKGUI_WITH_PRESETS)
     target_compile_features(FunkPresets INTERFACE cxx_std_20)
     _funkgui_link_juce(FunkPresets juce_audio_processors juce_data_structures)
     if(WIN32)
-      # Windows' own SQLite (winsqlite3) and Normaliz, as HR's preset layer used; Sqlite.h switches on FUNKGUI_WINSQLITE
+      # Windows' own SQLite (winsqlite3) and Normaliz, as HardwareReverb's preset layer used; Sqlite.h switches on FUNKGUI_WINSQLITE
       # (v0.8.1; untested on Windows by FunkGui's own CI, which is macOS-only).
       target_link_libraries(FunkPresets INTERFACE winsqlite3 Normaliz)
       target_compile_definitions(FunkPresets INTERFACE FUNKGUI_WINSQLITE=1)
@@ -744,7 +911,7 @@ if(PROJECT_IS_TOP_LEVEL AND NOT FUNKGUI_WITH_JUCE)
 endif()
 
 #=======================================================================================================================
-# Tools (02 §1.2; K2 #26d): every tools/*.cpp is a tool target, every tools/*/CMakeLists.txt a subdirectory
+# Tools (02 §1.2): every tools/*.cpp is a tool target, every tools/*/CMakeLists.txt a subdirectory
 #=======================================================================================================================
 if(FUNKGUI_BUILD_TOOLS)
   file(GLOB _fg_tool_sources CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tools/*.cpp)
@@ -756,7 +923,7 @@ if(FUNKGUI_BUILD_TOOLS)
       set(_tool FunkGui${_stem})
     endif()
     set(_extra "")
-    if(_stem STREQUAL "GalleryProbe")                       # the gallery sections live under test/gallery (G3)
+    if(_stem STREQUAL "GalleryProbe")                       # the gallery sections live under test/gallery
       file(GLOB _extra CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/test/gallery/*.cpp)
     endif()
     # Windows (v0.28.0, FunkGui's own build there): a tool whose source calls POSIX's open_memstream, which Windows'

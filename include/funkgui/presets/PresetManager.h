@@ -3,7 +3,7 @@
 // One per plugin instance, owned by the processor. Applies a preset to the parameters, captures the parameters as a
 // preset, and remembers which preset is loaded and what its values were — so the editor can say "modified", and a
 // recalled session can say which preset it was built on. No database: this is safe from a host's program-change call on
-// whatever thread that arrives. (HardwareReverb Source/presets/PresetManager.h; G8 replaced the product rules with
+// whatever thread that arrives. (HardwareReverb Source/presets/PresetManager.h; v0.8.0 replaced the product rules with
 // PresetHooks, 01 §9.2.)
 
 #include <funkgui/presets/PresetTypes.h>
@@ -24,7 +24,7 @@ namespace funkgui::presets
         // Mode-filtered parameters (not "mode", which the "modeId" attribute carries).
         std::function<bool(const juce::String& id)> isPresetParameter;
 
-        // apply()'s order, always exactly this (01 §9.2, K2 #23):
+        // apply()'s order, always exactly this (01 §9.2):
         //   1. beginApply()          FCompressor: processor.beginBatch()
         //   2. applyBefore(preset)   FCompressor: set `mode` from attr("modeId")
         //   3. every preset parameter is written; absent (or not finite) -> the parameter's default

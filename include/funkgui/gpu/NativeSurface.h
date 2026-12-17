@@ -67,7 +67,7 @@ namespace funkgui
     void*  nativeDisplay();
 
     // The Objective-C runtime name of the render view's class in this binary: FUNKGUI_OBJC_PREFIX "RenderView_" and a
-    // random hex suffix, registered once per binary on first use (G7; 02 §1.8, K2 #16). Diagnostics and fg.objc.names;
+    // random hex suffix, registered once per binary on first use (v0.7.0; 02 §1.8). Diagnostics and fg.objc.names;
     // nothing looks the class up by this name. Linux defines no class: "" (v0.11.0). Windows: the render view's window
     // class, named by the same rule (v0.24.0).
     const char* renderViewClassName();

@@ -1,6 +1,7 @@
 #include <funkgui/web/WebGlSink.h>
 
 #include <funkgui/canvas/Images.h>
+#include <funkgui/core/Env.h>
 #include <funkgui/shaders/ui.es300.h>
 #include <funkgui/text/FontService.h>
 
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string_view>
 
 // WebGlSink (v0.12.0; FCompressor ADR-93, docs/sprints/web/map-render.md): BgfxSink::submit and the part of
 // BgfxContext it draws with (the vertex layout, the program, the uniform, the font texture), call for call on WebGL2
@@ -144,6 +146,21 @@ namespace funkgui
             return 0;
         }
 
+        // v0.29.0: WebGlSink::refuseGradientProgramForTesting, and the fragment shader it substitutes.
+        bool gRefuseGradient = false;
+        bool gRefuseGradientBatch = false;           // v0.29.0: refuseGradientBatchForTesting
+
+        // v0.29.0: the batched gradient program's table (shaders/fs_gradient_batch.sc): a row of 21 RGBA32F texels per
+        // gradient draw, at most kTableRows rows a call (BgfxSink's kGradientTableRows), and its 80-byte record.
+        constexpr int kTableTexels = 21;
+        constexpr int kTableRows = 256;
+        constexpr int kRecordFloats = 20;
+        // automatic: the shortest run batched. 8 here, not BgfxSink's 4: headless Chromium (SwiftShader) gained at 8
+        // and not at 4 (web/WebGlSink.h).
+        constexpr std::size_t kMinRun = 8;
+        constexpr const char* kBrokenFragment = "#version 300 es\nprecision highp float;\n"
+                                                "void main() { this does not compile; }\n";
+
         // Points the program's attributes of kAttributes at the bound buffer (one vertex array is bound).
         void pointAttributes(GLuint program)
         {
@@ -266,6 +283,32 @@ namespace funkgui
         imageTextures_.clear();
         imageProgram_ = imageVertexArray_ = 0;
         uImageViewSize_ = uImageRect_ = uImageUv_ = uImageClamp_ = uImageMask_ = -1;
+        // v0.29.0: the gradient program.
+        if (gradientProgram_ != 0)
+            glDeleteProgram(gradientProgram_);
+        if (gradientVertexArray_ != 0)
+            glDeleteVertexArrays(1, &gradientVertexArray_);
+        gradientProgram_ = gradientVertexArray_ = 0;
+        // v0.29.0: the batched gradient program and what it draws with.
+        if (gradientBatchProgram_ != 0)
+            glDeleteProgram(gradientBatchProgram_);
+        if (gradientBatchVertexArray_ != 0)
+            glDeleteVertexArrays(1, &gradientBatchVertexArray_);
+        for (uint32_t* b : { &quadBuffer_, &quadIndices_, &instanceBuffer_ })
+            if (*b != 0)
+                glDeleteBuffers(1, b);
+        if (tableTexture_ != 0)
+            glDeleteTextures(1, &tableTexture_);
+        gradientBatchProgram_ = gradientBatchVertexArray_ = quadBuffer_ = quadIndices_ = instanceBuffer_ = 0;
+        tableTexture_ = 0;
+        uBatchViewSize_ = -1;
+        // v0.29.0: the glyph atlas texture; the next one uploads the whole atlas.
+        if (textTexture_ != 0)
+            glDeleteTextures(1, &textTexture_);
+        textTexture_ = 0;
+        textUpload_ = fonts::AtlasUpload{};
+        uGradViewSize_ = uGradRect_ = uGradRadii_ = uGradGeom_ = uGradParams_ = uGradRange_ = uGradPos_ = uGradCol_
+            = -1;
         imagesSwept_ = 0;
         lastW_ = lastH_ = 0;                         // nothing this context drew is left to read back
     }
@@ -274,6 +317,7 @@ namespace funkgui
     {
         drop();
         error_.clear();
+        gradientError_.clear();
         if (context_ == 0 || emscripten_is_webgl_context_lost(context_))
             return false;                            // nothing to build on; a restore builds
         emscripten_webgl_make_context_current(context_);
@@ -313,6 +357,39 @@ namespace funkgui
         glBindVertexArray(imageVertexArray_);
         glBindBuffer(GL_ARRAY_BUFFER, buffer_);
         pointAttributes(imageProgram_);
+        // ---- v0.29.0: the gradient program (shaders/vs_custom.sc + fs_gradient.sc), its own vertex array over the
+        // same buffer, no texture. Optional: without it every frame still draws, its gradients drawing nothing.
+        const char* gradientText = gRefuseGradient ? kBrokenFragment : shaders::fs_gradient_es300;
+        gradientProgram_ = link(shaders::vs_custom_es300, gradientText, "gradient", context_, gradientError_);
+        if (gradientProgram_ == 0 && emscripten_is_webgl_context_lost(context_))
+        {
+            drop();
+            return false;
+        }
+        if (gradientProgram_ == 0)
+        {
+            if (gradientError_.empty())
+                gradientError_ = "the gradient program was not built";
+            while (glGetError() != GL_NO_ERROR) {}   // a failed compile's errors are not the build's
+        }
+        else
+        {
+            glUseProgram(gradientProgram_);
+            uGradViewSize_ = glGetUniformLocation(gradientProgram_, "u_viewSize");
+            uGradRect_ = glGetUniformLocation(gradientProgram_, "u_gradRect");
+            uGradRadii_ = glGetUniformLocation(gradientProgram_, "u_gradRadii");
+            uGradGeom_ = glGetUniformLocation(gradientProgram_, "u_gradGeom");
+            uGradParams_ = glGetUniformLocation(gradientProgram_, "u_gradParams");
+            uGradRange_ = glGetUniformLocation(gradientProgram_, "u_gradRange");
+            uGradPos_ = glGetUniformLocation(gradientProgram_, "u_gradPos");
+            uGradCol_ = glGetUniformLocation(gradientProgram_, "u_gradCol");
+            glGenVertexArrays(1, &gradientVertexArray_);
+            glBindVertexArray(gradientVertexArray_);
+            glBindBuffer(GL_ARRAY_BUFFER, buffer_);
+            pointAttributes(gradientProgram_);
+            if (!gRefuseGradientBatch)
+                buildGradientBatch();                // v0.29.0: optional too
+        }
         glBindVertexArray(vertexArray_);
         glUseProgram(program_);
 
@@ -356,6 +433,7 @@ namespace funkgui
     WebGlSink::Result WebGlSink::submit(const PrimList& list, int physW, int physH)
     {
         lastVertices_ = 0;
+        lastGradientCalls_ = lastGradientBatched_ = 0;
         if (context_ == 0)
             return Result::unavailable;
         if (lost())
@@ -385,8 +463,16 @@ namespace funkgui
         glClear(GL_COLOR_BUFFER_BIT);
         ++frames_;
         sweepImages();                               // v0.20.0: textures of removed or replaced pictures go
-        if (list.prims.empty() && list.images.empty())
+        if (list.prims.empty() && list.images.empty() && list.gradients.empty() && list.textRuns.empty())
             return Result::empty;
+
+        // v0.29.0: the dynamic glyph atlas up to date before the glyphs' uvs are made from its side.
+        uint32_t atlasGeneration = 0;
+        int atlasSide = 0;
+        const uint32_t glyphAtlas = list.textRuns.empty() ? 0u : textAtlas(atlasGeneration, atlasSide);
+        if (glyphAtlas != 0)
+            for (const TextRun& r : list.textRuns)
+                staleTextRuns_ += r.atlas != atlasGeneration ? 1u : 0u;   // v0.29.0: drawn as nothing, counted
 
         // The primitives' vertices, then (v0.20.0) each image draw's six, in list order, in one buffer.
         expand(list, scratch_);
@@ -399,6 +485,31 @@ namespace funkgui
             {
                 expandImage(m, dst);
                 dst += kVerticesPerPrim;
+            }
+        }
+        const auto gradientVertices = static_cast<GLint>(scratch_.size());
+        if (!list.gradients.empty())
+        {
+            // v0.29.0: each gradient draw's six after those, in list order.
+            scratch_.resize(scratch_.size() + list.gradients.size() * static_cast<std::size_t>(kVerticesPerPrim));
+            Vtx* dst = scratch_.data() + gradientVertices;
+            for (const GradientDraw& g : list.gradients)
+            {
+                expandGradient(g, dst);
+                dst += kVerticesPerPrim;
+            }
+        }
+        const auto textVertices = static_cast<GLint>(scratch_.size());
+        for (const TextRun& r : list.textRuns)
+        {
+            // v0.29.0: each run's glyphs after those (BgfxSink's rule: another generation's glyphs are empty quads).
+            for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+            {
+                Prim p = glyphPrim(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i], atlasSide);
+                if (r.atlas != atlasGeneration || glyphAtlas == 0)
+                    p.x1 = p.x0;
+                scratch_.resize(scratch_.size() + static_cast<std::size_t>(kVerticesPerPrim));
+                expand(p, scratch_.data() + scratch_.size() - kVerticesPerPrim);
             }
         }
         const auto n = static_cast<GLsizei>(scratch_.size());
@@ -422,6 +533,7 @@ namespace funkgui
         // The draw calls in drawing order (drawSteps). Shader draws draw nothing here and split no run: the runs on
         // either side of one are one draw call, so a frame without image draws is the one call it always was.
         drawSteps(list, steps_);
+        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
         GLint runFirst = 0;
         GLsizei runCount = 0;
         const auto flushRun = [&]()
@@ -437,10 +549,109 @@ namespace funkgui
             glDrawArrays(GL_TRIANGLES, runFirst, runCount);
             runCount = 0;
         };
-        for (const DrawStep& step : steps_)
+        // v0.29.0: one gradient draw (BgfxSink's call for call: canvas/PrimList.h GradientDraw).
+        const auto drawGradient = [&](uint32_t index)
         {
+            const GradientDraw& g = list.gradients[index];
+            if (gradientProgram_ == 0)
+            {
+                ++gradientsNotDrawn_;                // v0.29.0: no program (gradientError()): the frame draws on
+                return;
+            }
+            const PixelRect px = gradientPixels(g, info, physW, physH);
+            if (px.w <= 0 || px.h <= 0)
+                return;
+            const GradientShading sh = gradientShading(g);
+            glUseProgram(gradientProgram_);
+            glBindVertexArray(gradientVertexArray_);
+            glUniform4f(uGradViewSize_, static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), aa,
+                        info.seconds);
+            glUniform4fv(uGradRect_, 1, sh.rect);
+            glUniform4fv(uGradRadii_, 1, sh.radii);
+            glUniform4fv(uGradGeom_, 1, sh.geom);
+            glUniform4fv(uGradParams_, 1, sh.params);
+            glUniform4fv(uGradRange_, 1, sh.range);
+            glUniform4fv(uGradPos_, Gradient::kMaxStops, &sh.pos[0][0]);
+            glUniform4fv(uGradCol_, Gradient::kMaxStops, &sh.col[0][0]);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(px.x, physH - px.y - px.h, px.w, px.h);
+            glDrawArrays(GL_TRIANGLES, gradientVertices + static_cast<GLint>(index) * kVerticesPerPrim,
+                         kVerticesPerPrim);
+            ++lastGradientCalls_;
+        };
+        // v0.29.0: the drawing gradient draws of one run, in kTableRows chunks, each one instanced call (the header).
+        const auto drawRun = [&](const std::vector<uint32_t>& run)
+        {
+            for (std::size_t first = 0; first < run.size(); first += static_cast<std::size_t>(kTableRows))
+            {
+                const std::size_t count = std::min(run.size() - first, static_cast<std::size_t>(kTableRows));
+                batchRecords_.assign(count * static_cast<std::size_t>(kRecordFloats), 0.0f);
+                batchTexels_.assign(count * static_cast<std::size_t>(kTableTexels) * 4u, 0.0f);
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    const GradientDraw& d = list.gradients[run[first + k]];
+                    const PixelRect px = gradientPixels(d, info, physW, physH);
+                    Vtx quad[kVerticesPerPrim];
+                    expandGradient(d, quad);
+                    float* r = batchRecords_.data() + k * static_cast<std::size_t>(kRecordFloats);
+                    const float record[12] = { quad[0].x, quad[0].y, quad[2].x, quad[2].y,
+                                               quad[0].d0[2], quad[0].d0[3], quad[2].d0[2], quad[2].d0[3],
+                                               static_cast<float>(px.x), static_cast<float>(physH - px.y - px.h),
+                                               static_cast<float>(px.x + px.w), static_cast<float>(physH - px.y) };
+                    std::memcpy(r, record, sizeof record);
+                    r[12] = static_cast<float>(k);   // its row
+                    const GradientShading sh = gradientShading(d);
+                    float* t = batchTexels_.data() + k * static_cast<std::size_t>(kTableTexels) * 4u;
+                    std::memcpy(t, sh.rect, sizeof sh.rect);
+                    std::memcpy(t + 4, sh.radii, sizeof sh.radii);
+                    std::memcpy(t + 8, sh.geom, sizeof sh.geom);
+                    std::memcpy(t + 12, sh.params, sizeof sh.params);
+                    std::memcpy(t + 16, sh.range, sizeof sh.range);
+                    std::memcpy(t + 20, sh.col, sizeof sh.col);
+                    std::memcpy(t + 20 + 4 * Gradient::kMaxStops, sh.pos, sizeof sh.pos);
+                }
+                glUseProgram(gradientBatchProgram_);
+                glBindVertexArray(gradientBatchVertexArray_);
+                glUniform4f(uBatchViewSize_, static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), aa,
+                            info.seconds);
+                glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+                glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(batchRecords_.size() * sizeof(float)),
+                             batchRecords_.data(), GL_STREAM_DRAW);
+                glBindTexture(GL_TEXTURE_2D, tableTexture_);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kTableTexels, static_cast<GLsizei>(count), 0, GL_RGBA,
+                             GL_FLOAT, batchTexels_.data());
+                glDisable(GL_SCISSOR_TEST);
+                glDrawElementsInstanced(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(count));
+                ++lastGradientCalls_;
+                ++lastGradientBatched_;
+            }
+        };
+        std::vector<uint32_t> run;
+        for (std::size_t at = 0; at < plan_.size(); ++at)
+        {
+            const DrawStep& step = plan_[at];
             if (step.kind == DrawStep::Kind::shader)
                 continue;
+            if (step.kind == DrawStep::Kind::text)
+            {
+                // v0.29.0: the runs' glyphs with the UI program and the glyph atlas.
+                flushRun();
+                if (glyphAtlas == 0 || step.first + step.count > list.textRuns.size())
+                    continue;
+                const uint32_t g0 = list.textRuns[step.first].first;
+                const TextRun& last = list.textRuns[step.first + step.count - 1];
+                const auto glyphs = static_cast<GLsizei>(last.first + last.count - g0);
+                glUseProgram(program_);
+                glBindVertexArray(vertexArray_);
+                glUniform4f(uViewSize_, static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), aa,
+                            info.seconds);
+                glBindTexture(GL_TEXTURE_2D, glyphAtlas);
+                glDisable(GL_SCISSOR_TEST);
+                glDrawArrays(GL_TRIANGLES, textVertices + static_cast<GLint>(g0) * kVerticesPerPrim,
+                             glyphs * kVerticesPerPrim);
+                continue;
+            }
             if (step.kind == DrawStep::Kind::prims)
             {
                 const auto first = static_cast<GLint>(step.first) * kVerticesPerPrim;
@@ -450,6 +661,29 @@ namespace funkgui
                 continue;
             }
             flushRun();
+            if (step.kind == DrawStep::Kind::gradient)
+            {
+                // v0.29.0: one gradient draw, or the run that starts here in batched calls (the header).
+                std::size_t end = at;
+                run.clear();
+                for (; end < plan_.size() && plan_[end].kind == DrawStep::Kind::gradient; ++end)
+                {
+                    const PixelRect px = gradientPixels(list.gradients[plan_[end].first], info, physW, physH);
+                    if (px.w > 0 && px.h > 0)
+                        run.push_back(plan_[end].first);
+                }
+                const bool batched = gradientProgram_ != 0 && gradientBatchProgram_ != 0
+                                     && batching_ != GradientBatching::off && !run.empty()
+                                     && (run.size() >= kMinRun || batching_ == GradientBatching::always);
+                if (!batched)
+                {
+                    drawGradient(step.first);
+                    continue;
+                }
+                drawRun(run);
+                at = end - 1;                        // the run's other steps are drawn
+                continue;
+            }
             // v0.20.0: one image draw (BgfxSink's call for call: canvas/PrimList.h ImageDraw).
             const ImageDraw& m = list.images[step.first];
             int w = 0, h = 0;
@@ -478,6 +712,133 @@ namespace funkgui
         glDisable(GL_SCISSOR_TEST);
         lastVertices_ = static_cast<uint32_t>(n);
         return Result::submitted;
+    }
+
+    void WebGlSink::refuseGradientProgramForTesting(bool on) noexcept { gRefuseGradient = on; }
+
+    // ---- v0.29.0: gradient runs (web/WebGlSink.h) -------------------------------------------------------------------
+
+    void WebGlSink::refuseGradientBatchForTesting(bool on) noexcept { gRefuseGradientBatch = on; }
+
+    WebGlSink::GradientBatching WebGlSink::batchingFromEnvironment() noexcept
+    {
+        // Off unless asked for (web/WebGlSink.h): 1 or auto automatic, always always, else off.
+        const char* v = env("GRADIENT_BATCH");
+        const std::string_view value(v != nullptr ? v : "");
+        if (value == "1" || value == "auto")
+            return GradientBatching::automatic;
+        if (value == "always")
+            return GradientBatching::always;
+        return GradientBatching::off;
+    }
+
+    // The batched program, its vertex array (the unit quad's corners and indices, the records as instanced attributes
+    // i_data0..i_data4 over one buffer) and the table texture, made with a row to see that the browser takes RGBA32F.
+    // Anything refused leaves none of it, and the errors it raised are cleared: the gradients then draw one call each.
+    void WebGlSink::buildGradientBatch()
+    {
+        std::string why;
+        gradientBatchProgram_ = link(shaders::vs_gradient_batch_es300, shaders::fs_gradient_batch_es300,
+                                     "batched gradient", context_, why);
+        if (gradientBatchProgram_ == 0)
+        {
+            while (glGetError() != GL_NO_ERROR) {}
+            return;
+        }
+        while (glGetError() != GL_NO_ERROR) {}
+        glUseProgram(gradientBatchProgram_);
+        uBatchViewSize_ = glGetUniformLocation(gradientBatchProgram_, "u_viewSize");
+        glUniform1i(glGetUniformLocation(gradientBatchProgram_, "s_gradTable"), 0);
+        glGenVertexArrays(1, &gradientBatchVertexArray_);
+        glBindVertexArray(gradientBatchVertexArray_);
+        const float corners[8] = { 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f };
+        const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };      // expand()'s triangles a, b, c and a, c, d
+        glGenBuffers(1, &quadBuffer_);
+        glBindBuffer(GL_ARRAY_BUFFER, quadBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, sizeof corners, corners, GL_STATIC_DRAW);
+        const GLint position = glGetAttribLocation(gradientBatchProgram_, "a_position");
+        if (position >= 0)
+        {
+            glEnableVertexAttribArray(static_cast<GLuint>(position));
+            glVertexAttribPointer(static_cast<GLuint>(position), 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+        }
+        glGenBuffers(1, &quadIndices_);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, quadIndices_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof indices, indices, GL_STATIC_DRAW);
+        glGenBuffers(1, &instanceBuffer_);
+        glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+        const char* names[5] = { "i_data0", "i_data1", "i_data2", "i_data3", "i_data4" };
+        for (int k = 0; k < 5; ++k)
+        {
+            const GLint at = glGetAttribLocation(gradientBatchProgram_, names[k]);
+            if (at < 0)
+                continue;                            // not read
+            glEnableVertexAttribArray(static_cast<GLuint>(at));
+            glVertexAttribPointer(static_cast<GLuint>(at), 4, GL_FLOAT, GL_FALSE, kRecordFloats * sizeof(float),
+                                  reinterpret_cast<const void*>(static_cast<std::uintptr_t>(k) * 4u * sizeof(float)));
+            glVertexAttribDivisor(static_cast<GLuint>(at), 1);
+        }
+        glGenTextures(1, &tableTexture_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tableTexture_);
+        const std::vector<float> row(static_cast<std::size_t>(kTableTexels) * 4u, 0.0f);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, kTableTexels, 1, 0, GL_RGBA, GL_FLOAT, row.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindVertexArray(0);
+        if (glGetError() == GL_NO_ERROR)
+            return;
+        while (glGetError() != GL_NO_ERROR) {}
+        glDeleteProgram(gradientBatchProgram_);
+        glDeleteVertexArrays(1, &gradientBatchVertexArray_);
+        for (uint32_t* b : { &quadBuffer_, &quadIndices_, &instanceBuffer_ })
+            glDeleteBuffers(1, b);
+        glDeleteTextures(1, &tableTexture_);
+        gradientBatchProgram_ = gradientBatchVertexArray_ = quadBuffer_ = quadIndices_ = instanceBuffer_ = 0;
+        tableTexture_ = 0;
+        uBatchViewSize_ = -1;
+    }
+
+    // ---- v0.29.0: the glyph atlas texture (web/WebGlSink.h) ---------------------------------------------------------
+
+    uint32_t WebGlSink::textAtlas(uint32_t& generation, int& side)
+    {
+        fonts::AtlasUpload& u = textUpload_;
+        if (fonts::syncAtlas(u))
+        {
+            glActiveTexture(GL_TEXTURE0);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            if (u.whole || textTexture_ == 0)
+            {
+                if (textTexture_ != 0)
+                    glDeleteTextures(1, &textTexture_);
+                textTexture_ = 0;
+                if (u.side > 0)
+                {
+                    glGenTextures(1, &textTexture_);
+                    glBindTexture(GL_TEXTURE_2D, textTexture_);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, u.side, u.side, 0, GL_RED, GL_UNSIGNED_BYTE,
+                                 u.pixels.size() == static_cast<std::size_t>(u.side) * static_cast<std::size_t>(u.side)
+                                     ? u.pixels.data()
+                                     : nullptr);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                }
+            }
+            else if (u.w > 0 && u.h > 0)
+            {
+                glBindTexture(GL_TEXTURE_2D, textTexture_);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, u.x, u.y, u.w, u.h, GL_RED, GL_UNSIGNED_BYTE, u.pixels.data());
+            }
+        }
+        generation = u.generation;
+        side = u.side;
+        return textTexture_;
     }
 
     // ---- v0.20.0: picture textures (web/WebGlSink.h) ----------------------------------------------------------------

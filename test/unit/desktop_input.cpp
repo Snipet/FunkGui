@@ -15,6 +15,9 @@
 //   wheel.*   SDL's sign and units as JUCE's: a notch = 50 / 256 up, not smooth; a fraction of one smooth; on Apple's
 //             platforms 5 / 256 a unit, smooth; x to the right is a negative dx; flipped is reversed; never inertial;
 //             no wheel on an axis is +0
+//   more.*    v0.29.0: extraKeyFromSdl's F1..F12 and Insert with their modifiers, nothing else; Key's and Cursor's
+//             appended values keep the old ones' numbers; KeyEvent::repeat defaults to false
+//   cursor.*  v0.29.0: sdlCursorFor, every Cursor onto SDL's system cursor (the v0.28.0 nine unchanged)
 // Spec rows only.
 
 #include <funkgui/desktop/DesktopInput.h>
@@ -183,5 +186,42 @@ int main(int argc, char** argv)
         w = D::wheelFromSdl(0.0f, 0.0f, false, false);
         P.eq("wheel.none_is_plus_zero", sameBits(w.dx, 0.0f) && sameBits(w.dy, 0.0f), 1);
     }
+    // ---- v0.29.0: more keys and cursors -----------------------------------------------------------------------------
+    {
+        KeyEvent ev;
+        P.eq("more.f1", D::extraKeyFromSdl(0x4000003au, 0, false, ev) && ev.key == Key::f1, 1);
+        P.eq("more.f12", D::extraKeyFromSdl(0x40000045u, 0, false, ev) && ev.key == Key::f12, 1);
+        P.eq("more.f7_with_shift", D::extraKeyFromSdl(0x40000040u, kLShift, false, ev) && ev.key == Key::f7
+                                       && bits(ev.mods) == kShift, 1);
+        P.eq("more.insert_with_ctrl", D::extraKeyFromSdl(0x40000049u, kLCtrl, false, ev) && ev.key == Key::insert
+                                          && bits(ev.mods) == (kCmd | kCtrl), 1);
+        P.eq("more.f13_refused", D::extraKeyFromSdl(0x40000068u, 0, false, ev), 0);       // SDLK_F13
+        P.eq("more.letter_refused", D::extraKeyFromSdl('a', 0, false, ev), 0);
+        P.eq("more.escape_not_extra", D::extraKeyFromSdl(D::kKeyEscape, 0, false, ev), 0);
+        P.eq("more.old_keys_numbered", static_cast<int>(Key::space) == 14 && static_cast<int>(Key::f1) == 15
+                                           && static_cast<int>(Key::insert) == 27, 1);
+        P.eq("more.repeat_default", KeyEvent{}.repeat, 0);
+    }
+    {
+        using funkgui::Cursor;
+        P.eq("cursor.old_numbered", static_cast<int>(Cursor::notAllowed) == 8 && static_cast<int>(Cursor::text) == 9
+                                        && static_cast<int>(Cursor::progress) == 14, 1);
+        P.eq("cursor.normal", D::sdlCursorFor(Cursor::normal), D::kSdlCursorDefault);
+        P.eq("cursor.left_right", D::sdlCursorFor(Cursor::leftRight), D::kSdlCursorEw);
+        P.eq("cursor.up_down", D::sdlCursorFor(Cursor::upDown), D::kSdlCursorNs);
+        P.eq("cursor.pointing", D::sdlCursorFor(Cursor::pointingHand), D::kSdlCursorPointer);
+        P.eq("cursor.crosshair", D::sdlCursorFor(Cursor::crosshair), D::kSdlCursorCrosshair);
+        P.eq("cursor.grab_is_pointer", D::sdlCursorFor(Cursor::grab), D::kSdlCursorPointer);
+        P.eq("cursor.grabbing_is_move", D::sdlCursorFor(Cursor::grabbing), D::kSdlCursorMove);
+        P.eq("cursor.copy_is_default", D::sdlCursorFor(Cursor::copy), D::kSdlCursorDefault);
+        P.eq("cursor.not_allowed", D::sdlCursorFor(Cursor::notAllowed), D::kSdlCursorNotAllowed);
+        P.eq("cursor.text", D::sdlCursorFor(Cursor::text), D::kSdlCursorText);
+        P.eq("cursor.nwse", D::sdlCursorFor(Cursor::resizeNwSe), D::kSdlCursorNwse);
+        P.eq("cursor.nesw", D::sdlCursorFor(Cursor::resizeNeSw), D::kSdlCursorNesw);
+        P.eq("cursor.all", D::sdlCursorFor(Cursor::resizeAll), D::kSdlCursorMove);
+        P.eq("cursor.wait", D::sdlCursorFor(Cursor::wait), D::kSdlCursorWait);
+        P.eq("cursor.progress", D::sdlCursorFor(Cursor::progress), D::kSdlCursorProgress);
+    }
+
     return P.finish();
 }

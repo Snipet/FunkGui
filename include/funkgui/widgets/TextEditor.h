@@ -62,7 +62,8 @@
 // marks itself changed too. setPalette() maps style indices to inks of the theme, weights and underlines
 // (defaultPalette() fits KeywordHighlighter's indices); index 0 and any index past the palette are plain ink100.
 //
-// Drawing (tags EDIT_FRAME, EDIT_GUTTER, EDIT_TEXT, EDIT_SELECT, EDIT_CARET): a 1 px ink16 frame with 2 px corners;
+// Drawing (tags EDIT_FRAME, EDIT_GUTTER, EDIT_TEXT, EDIT_SELECT, EDIT_CARET): a 1 px ink16 frame with 2 px corners
+// (unless options().frame is false);
 // line numbers right-aligned in ink32 (the caret's line ink70) on the first row of each line, with an ink16 rule; the
 // caret's line banded in ink16 while focused (highlightLine; every row of it when it wraps); the selection in
 // accentDim (ink16 while not focused), a space width past a line end when the selection crosses it; the text; a
@@ -275,6 +276,9 @@ namespace funkgui
         float       minimapWidth = 64.0f;                // px, at least 16, at most half the box
         bool        markColumn = false;                  // a column at the gutter's left for the line marks
         DecorationInks inks{};                           // the underlines' and the line marks' inks
+
+        // v0.29.0: false: the 1 px frame is not drawn (a host that draws its own border); the geometry is unchanged
+        bool        frame = true;
     };
 
     class TextEditor
