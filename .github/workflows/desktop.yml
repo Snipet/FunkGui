@@ -96,7 +96,10 @@ jobs:
       - name: Packages (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # The runner's image also lists repositories this job installs nothing from (Microsoft's, for one). One of
+          # them refusing (a 403 on its InRelease made `apt-get update` exit 100) must not fail the job: an update
+          # error is a warning, and the install below decides whether Ubuntu's own lists were fetched.
+          sudo apt-get update || echo "::warning::apt-get update reported an error; installing from the lists that were fetched"
           sudo apt-get install -y --no-install-recommends \
             clang ninja-build ccache pkg-config \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
