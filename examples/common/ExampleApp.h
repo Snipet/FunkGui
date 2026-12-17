@@ -4,7 +4,8 @@
 // App.h) with the command line that CI and the tests run every example with. Its open() and run() are App's; in your
 // own application write `funkgui::desktop::App app;` and nothing else changes.
 //
-//   funkgui_example_<name> [--frames <n>] [--shot <file.png>] [--theme <0|1>] [--size <w>x<h>] [--hidden] [--help]
+//   funkgui_example_<name> [--frames <n>] [--shot <file.png>] [--theme <0|1>] [--size <w>x<h>] [--hidden]
+//                          [--resize-sweep <folder>] [--help]
 //
 // - --frames n: runs n frames on a pinned clock (1/60 s a frame, every window drawn every frame), then exits: 0, or 1
 //   when a window's frame could not be read back from the GPU or is blank (a single colour).
@@ -15,6 +16,13 @@
 //   fixed one keeps its own): small pictures of a layout that adapts.
 // - --hidden: every window is made hidden and still ticks and draws (WindowOptions::hidden and runHidden): what a
 //   machine on a shared display uses.
+// - --resize-sweep folder (v0.29.0, MAC-RESIZE): after the frames, the first window (a resizable Panel) is resized by
+//   the program through a sweep of logical sizes (down to its smallest in uneven steps, then up again, one by one px
+//   for a few steps), each followed by turns of the loop until the window has drawn that size; every such frame is
+//   written to <folder>/resize-<nnn>-<w>x<h>.png, and a line per step says the size asked, the Panel's and the
+//   drawable's sizes, the scale drawn at and the window's live-resize counts (Diagnostics::resizeFrames and
+//   resizeSkipped). Exits 1 when a step never reached its size or a frame could not be written. With RESIZE_TRACE=1
+//   (FUNKGUI_RESIZE_TRACE in the environment) the host also traces every resize event (src/desktop/HostWindow.cpp).
 // Without --frames and --shot, run() is App::run(): the application, until its last window closes. Either way every
 // window is closed when run() returns, so a Panel declared after the App (destroyed first) is never called again.
 
@@ -22,12 +30,14 @@
 #include <funkgui/desktop/App.h>
 #include <funkgui/panel/Panel.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -85,6 +95,13 @@ namespace examples
             while (first->isOpen() && static_cast<long>(first->diagnostics().ticks) < frames && pump())
             {
             }
+            if (!line_.sweep.empty())
+            {
+                const int swept = resizeSweep(*first);
+                for (funkgui::desktop::Window* w : windows())
+                    w->close();
+                return swept;
+            }
             if (windows().empty())
             {
                 std::fprintf(stderr, "%s: every window closed before the frames were done\n", line_.program.c_str());
@@ -128,12 +145,13 @@ namespace examples
         struct CommandLine
         {
             std::string program, shot;
+            std::string sweep;                       // --resize-sweep
             long frames = 0;
             int  theme = -1;
             int  width = 0, height = 0;              // --size
             bool hidden = false;
 
-            bool machine() const noexcept { return frames > 0 || !shot.empty(); }
+            bool machine() const noexcept { return frames > 0 || !shot.empty() || !sweep.empty(); }
         };
 
         App(CommandLine line, funkgui::desktop::AppOptions options)
@@ -162,6 +180,8 @@ namespace examples
                         || c.width < 1 || c.height < 1)
                         bad = true;
                 }
+                else if (std::strcmp(argv[i], "--resize-sweep") == 0 && more)
+                    c.sweep = argv[++i];
                 else if (std::strcmp(argv[i], "--hidden") == 0)
                     c.hidden = true;
                 else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0)
@@ -175,7 +195,7 @@ namespace examples
             {
                 std::fprintf(bad ? stderr : stdout,
                              "usage: %s [--frames <n>] [--shot <file.png>] [--theme <0|1>] [--size <w>x<h>] [--hidden] "
-                             "[--help]\n",
+                             "[--resize-sweep <folder>] [--help]\n",
                              c.program.c_str());
                 std::exit(bad ? 2 : 0);              // before anything is open
             }
@@ -209,6 +229,55 @@ namespace examples
             if (line_.theme >= 0)
                 options.themeIndex = line_.theme;
             return options;
+        }
+
+        // --resize-sweep (the top of this file). 0, or 1 when a step failed.
+        int resizeSweep(funkgui::desktop::Window& w)
+        {
+            std::error_code ec;
+            const std::filesystem::path dir(line_.sweep);
+            std::filesystem::create_directories(dir, ec);
+            const int w0 = w.diagnostics().logicalW, h0 = w.diagnostics().logicalH;
+            std::vector<std::pair<int, int>> sizes;
+            for (int i = 1; i <= 4; ++i)                 // one px at a time, odd and even
+                sizes.emplace_back(w0 - i, h0 - i);
+            for (int i = 1; i <= 24; ++i)                // down in uneven steps (the limits stop it at the smallest)
+                sizes.emplace_back(w0 - 4 - 37 * i, h0 - 4 - 19 * i);
+            for (int i = 1; i <= 24; ++i)                // and up again
+                sizes.emplace_back(w0 - 4 - 37 * 24 + 37 * i, h0 - 4 - 19 * 24 + 19 * i);
+            int code = 0, n = 0;
+            for (const auto& [sw, sh] : sizes)
+            {
+                ++n;
+                if (!w.isOpen() || !w.setSize(std::max(1, sw), std::max(1, sh)))
+                {
+                    std::fprintf(stderr, "%s: the window cannot be resized (a fixed Panel?)\n", line_.program.c_str());
+                    return 1;
+                }
+                // Turns until the window has drawn a size that no longer changes (the limits may clamp the one asked).
+                int lastW = -1, lastH = -1, still = 0;
+                for (int turn = 0; turn < 120 && still < 3 && pump(); ++turn)
+                {
+                    const auto d = w.diagnostics();
+                    still = d.physW == lastW && d.physH == lastH ? still + 1 : 0;
+                    lastW = d.physW;
+                    lastH = d.physH;
+                }
+                const auto d = w.diagnostics();
+                char file[64];
+                std::snprintf(file, sizeof file, "resize-%03d-%dx%d.png", n, d.logicalW, d.logicalH);
+                std::string why;
+                const bool written = w.writePng((dir / file).string(), &why);
+                const bool reached = (d.logicalW == sw || sw < d.logicalW) && (d.logicalH == sh || sh < d.logicalH);
+                std::printf("%s: step %03d asked %dx%d  panel %dx%d  drawable %dx%d  scale %.4f  resizeFrames %u  "
+                            "resizeSkipped %u  %s%s\n",
+                            line_.program.c_str(), n, sw, sh, d.logicalW, d.logicalH, d.physW, d.physH, d.scale,
+                            d.resizeFrames, d.resizeSkipped, written ? (dir / file).string().c_str() : why.c_str(),
+                            reached ? "" : "  (NOT REACHED)");
+                if (!written || !reached)
+                    code = 1;
+            }
+            return code;
         }
 
         // More than one colour: anything was drawn on the ground.

@@ -102,7 +102,11 @@ namespace funkgui::desktop::detail
         bool   due(double now) const;
         void   idleIfDue(double now);
         bool   frame(double now);                    // records and submits; true: submitted (bgfx::frame() owed)
-        void   frameAlone(double now);               // frame() and, if it submitted, bgfx::frame()
+        // frame() and, if it submitted, bgfx::frame(): the event watch's frame for `eventType` (an SDL event type:
+        // EXPOSED, RESIZED, PIXEL_SIZE_CHANGED). The minimum spacing never skips a frame for a size the window has not
+        // drawn yet, and a size event for the size just drawn draws nothing (MAC-RESIZE; RESIZE_EVERY_STEP=0 restores
+        // v0.28.0's rule: every event drawn unless within 4 ms of the last frame).
+        void   frameAlone(double now, uint32_t eventType);
         void   handle(const SDL_Event&);
         void   woke();                               // the process's wake event: a chooser's answer, a nudge
         void   nudge() { cadence.nudge(); }
@@ -179,6 +183,7 @@ namespace funkgui::desktop::detail
 
         web::FrameCadence cadence;
         double   lastFrameMs = 0.0;
+        double   prevFrameMs = 0.0;                  // the frame before it (RESIZE_TRACE's spacing)
         bool     framed = false;
         double   lastIdleMs = 0.0;
         bool     firstFrameDone = false;
@@ -188,6 +193,11 @@ namespace funkgui::desktop::detail
 
         int    physW = 0, physH = 0;
         int    logicalW = 0, logicalH = 0;
+        // MAC-RESIZE (v0.29.0): the live-resize remedies and their trace, read once from funkgui::env at open() (the
+        // top of HostWindow.cpp, "Live resize").
+        bool   resizeTrace = false;                  // RESIZE_TRACE=1
+        bool   everyStep = true;                     // RESIZE_EVERY_STEP=0 turns off
+        bool   fixedScale = true;                    // RESIZE_FIXED_SCALE=0 turns off
         double sizedFor = 0.0;
         bool   resizable = false;
         bool   framing = false;                      // from step 3 of a frame to its end: dpi() is that frame's
@@ -229,6 +239,8 @@ namespace funkgui::desktop::detail
         double wantedScale() const;
         double scaleFor(int zoomPercent) const;
         float  frameDpi() const;
+        bool   scaleIsFixed() const;                 // frameDpi() is wantedScale() (MAC-RESIZE)
+        void   traceResize(const char* what, double now, const char* status, double sinceMs) const;
         int    windowUnits(int logical, double s) const;
         int    minW() const;
         int    minH() const;

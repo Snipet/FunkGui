@@ -19,8 +19,8 @@ fingerprints or rasterises from finite input differs, and no shader file that ex
 `fg.ui.fixtext.review`, `fg.media.decode`, `fg.media.picture`,
 `fg.media.robust`, `fg.media.svg`, `fg.media.budget`, `fg.canvas.gradient`, `fg.canvas.gradient_guard`,
 `fg.canvas.guard`, `fg.canvas.shadow`, `fg.canvas.textrun`, `fg.text.fonts`, `fg.text.hostile`, `fg.text.ellipsis`,
-`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options`, `fg.consumer.fixes` and `fg.examples`; with
-`FUNKGUI_WITH_DESKTOP` `fg.desktop.app`, `fg.desktop.consumer`,
+`fg.host.services.dpi`, `fg.host.services.title`, `fg.desktop.options`, `fg.consumer.fixes`, `fg.examples` and
+`fg.examples.resize`; with `FUNKGUI_WITH_DESKTOP` `fg.desktop.app`, `fg.desktop.consumer`, `fg.desktop.resize`,
 `fg.desktop.gradient`, `fg.desktop.gradient_batch`, `fg.desktop.guard`, `fg.desktop.text`, `fg.desktop.text_stale`,
 `fg.ui.desktop` and `fg.examples.run.<name>`; with JUCE and bgfx `fg.ui.editorhost` and `fg.editorhost.keys`; under
 Emscripten the page `fg.web.view` (label `live`). `fg.desktop.menu`'s 40 golden rows are still candidates from v0.28.0
@@ -205,6 +205,20 @@ Fixes and hardening, by area (each found by this release's reviews before it shi
   configure does not read `FUNKGUI_DEPS_DIR`; `FETCHCONTENT_SOURCE_DIR_BGFX`, `_SDL3` and `FUNKGUI_SHADERC` avoid the
   clones and the 2,000 CPU-second `shaderc` build), and warnings where the user was surprised: a component's click
   bubbles, the components follow the `accent` token, `tabs()` with an empty panel is the segmented control.
+- **A live resize on the desktop** (reported on a Retina Mac with the Notes example: the GUI shook while a window edge
+  was dragged; found from the sources, not reproduced): the frame drawn from inside the system's resize loop is never
+  skipped for a size the window has not drawn (the 4 ms spacing could swallow a step right after SDL's 60 Hz expose,
+  leaving the old frame up to 16 ms); on macOS the window's `CAMetalLayer` anchors a frame of another size at the
+  window's top-left instead of stretching it (Core Animation's default; Metal presents outside AppKit's transaction,
+  so between a step and its frame the old picture was scaled, nearest-neighbour, each step); a resizable window draws
+  at exactly its display scale times its zoom (at a fractional scale the ratio of drawable to logical size changed
+  each step, rescaling the whole picture). Each is on by default and switchable for a diagnosis
+  (`RESIZE_EVERY_STEP=0`, `RESIZE_GRAVITY=resize|top|bottom`, `RESIZE_FIXED_SCALE=0` with the product's
+  `ENV_PREFIX`), `RESIZE_TRACE=1` prints every resize event and frame, `Diagnostics::resizeFrames` and
+  `resizeSkipped` count them, and the examples take `--resize-sweep <folder>`. `src/gpu/MetalLayerSetup.mm` compiles
+  only into `FunkGui::desktop` on Apple's platforms. `fg.desktop.resize` resizes a window through the event watch and
+  checks every frame's size and corner landmarks; `fg.examples.resize` sweeps the Notes and flexbox layouts one px at
+  a time (no lag, no flicker, no history).
 
 **Verified** (README, "What was run where", keeps the table up to date). On one Linux x86-64 cloud container (Ubuntu
 24.04, Clang 18, Xvfb with openbox and Mesa's lavapipe, Emscripten 7.0.5, node 22): `nojuce` 104/104 on `acd2f11`;
