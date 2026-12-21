@@ -2,6 +2,7 @@
 
 #include <funkgui/canvas/Expand.h>
 #include <funkgui/canvas/Images.h>
+#include <funkgui/text/Fonts.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,19 +70,31 @@ namespace funkgui
 
         float mixf(float a, float b, float t) noexcept { return a + (b - a) * t; }
 
-        // texture2DLod(s_texColor, uv, 0).x: bilinear over texel centres, clamped to the edge texels.
-        float sampleAtlas(const std::vector<uint8_t>& px, float u, float v) noexcept
+        // The R8 texture fs_ui.sc's s_texColor samples: the bundled atlas (kAtlasW x kAtlasH), or (v0.29.0) the dynamic
+        // glyph atlas of text/Fonts.h for a text run's glyphs.
+        struct AtlasView
         {
-            constexpr int W = FontAtlasSdf::kAtlasW, H = FontAtlasSdf::kAtlasH;
-            if (px.size() < static_cast<size_t>(W) * static_cast<size_t>(H))
+            const std::vector<uint8_t>* px = nullptr;
+            int w = 0, h = 0;
+        };
+
+        // texture2DLod(s_texColor, uv, 0).x: bilinear over texel centres, clamped to the edge texels.
+        float sampleAtlas(const AtlasView& view, float u, float v) noexcept
+        {
+            const int W = view.w, H = view.h;
+            if (view.px == nullptr || W <= 0 || H <= 0 || view.px->size() < static_cast<size_t>(W) * static_cast<size_t>(H))
                 return 0.0f;
+            if (!std::isfinite(u) || !std::isfinite(v))
+                return 0.0f;                                  // v0.29.0: a hand-built list's NaN (no int of it)
+            const std::vector<uint8_t>& px = *view.px;
             const float fx = std::clamp(u * static_cast<float>(W) - 0.5f, 0.0f, static_cast<float>(W - 1));
             const float fy = std::clamp(v * static_cast<float>(H) - 0.5f, 0.0f, static_cast<float>(H - 1));
             const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
             const int x1 = std::min(x0 + 1, W - 1), y1 = std::min(y0 + 1, H - 1);
             const float tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
-            const auto at = [&px](int x, int y) noexcept {
-                return static_cast<float>(px[static_cast<size_t>(y) * W + static_cast<size_t>(x)]) / 255.0f;
+            const auto at = [&px, W](int x, int y) noexcept {
+                return static_cast<float>(px[static_cast<size_t>(y) * static_cast<size_t>(W) + static_cast<size_t>(x)])
+                     / 255.0f;
             };
             return mixf(mixf(at(x0, y0), at(x1, y0), tx), mixf(at(x0, y1), at(x1, y1), tx), ty);
         }
@@ -90,6 +103,8 @@ namespace funkgui
         // texel centres, clamped to the edge texels (as sampleAtlas; the sampling rectangle is clamped before).
         Rgba sampleTexels(const uint8_t* px, int w, int h, float u, float v) noexcept
         {
+            if (!std::isfinite(u) || !std::isfinite(v))
+                return {};                                    // v0.29.0: a hand-built list's NaN (no int of it)
             const float fx = std::clamp(u * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
             const float fy = std::clamp(v * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
             const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
@@ -114,7 +129,7 @@ namespace funkgui
 
         // One primitive's fs_ui.sc output at local position (lx, ly), straight alpha.
         Rgba shade(const Prim& p, const Rgba& c0, const Rgba& c1, float lx, float ly, float aa,
-                   const std::vector<uint8_t>& atlas) noexcept
+                   const AtlasView& atlas) noexcept
         {
             const float kind = p.d2[2];
             if (kind < 0.5f)
@@ -185,6 +200,72 @@ namespace funkgui
                      (c1.b * sa + c0.b * fa * (1.0f - sa)) * k, oA };
         }
 
+        // v0.29.0: shaders/fs_gradient.sc's main() at v_px = (px, py), line for line: straight colour and alpha.
+        Rgba shadeGradient(const GradientShading& g, float px, float py, float aa) noexcept
+        {
+            // The mask: rrect4's signed distance, the radius of the sample's quadrant, centre-relative.
+            const float bx = g.rect[2] * 0.5f, by = g.rect[3] * 0.5f;
+            const float lx = px - bx, ly = py - by;
+            const float rTop = lx > 0.0f ? g.radii[1] : g.radii[0];
+            const float rBot = lx > 0.0f ? g.radii[2] : g.radii[3];
+            const float r = std::min(ly > 0.0f ? rBot : rTop, std::min(bx, by));
+            const float qx = std::abs(lx) - bx + r, qy = std::abs(ly) - by + r;
+            const float mx = std::max(qx, 0.0f), my = std::max(qy, 0.0f);
+            const float d = std::sqrt(mx * mx + my * my) + std::min(std::max(qx, qy), 0.0f) - r;
+            const float cover = (1.0f - smoothstep(-aa, aa, d)) * g.params[2];
+
+            // The gradient parameter.
+            const float kind = g.params[0];
+            float t = 0.0f;
+            if (kind < 1.5f)
+                t = px * g.geom[0] + py * g.geom[1] + g.geom[2];
+            else if (kind < 2.5f)
+            {
+                const float ux = px * g.geom[0] + g.geom[2], uy = py * g.geom[1] + g.geom[3];
+                t = std::sqrt(ux * ux + uy * uy);
+            }
+            else if (kind < 3.5f)
+            {
+                t = gradientTurns(px - g.geom[0], py - g.geom[1]) - g.geom[2];
+                t = t - std::floor(t);
+            }
+            else
+            {
+                const float ux = px * g.geom[0] + g.geom[2], uy = py * g.geom[1] + g.geom[3];
+                t = std::abs(ux) + std::abs(uy);
+            }
+
+            // The spread.
+            const float period = g.range[1];
+            if (period > 0.0f)
+            {
+                float u = (t - g.range[0]) / period;
+                if (g.params[1] < 1.5f)
+                    u = u - std::floor(u);
+                else
+                {
+                    u = u - 2.0f * std::floor(u * 0.5f);
+                    u = u > 1.0f ? 2.0f - u : u;
+                }
+                t = g.range[0] + u * period;
+            }
+
+            // The stops, premultiplied.
+            float c[4] = { g.col[0][0], g.col[0][1], g.col[0][2], g.col[0][3] };
+            for (int i = 1; i < Gradient::kMaxStops; ++i)
+            {
+                if (!(static_cast<float>(i) < g.params[3]))
+                    continue;
+                const float p0 = g.pos[i - 1][0], p1 = g.pos[i][0];
+                const float w = p1 > p0 ? clamp01((t - p0) / (p1 - p0)) : (t >= p1 ? 1.0f : 0.0f);
+                for (int k = 0; k < 4; ++k)
+                    c[k] = mixf(c[k], g.col[i][k], w);
+            }
+            const float a = clamp01(c[3] * cover);
+            const float inv = 1.0f / std::max(c[3], 1e-5f);
+            return { std::min(c[0] * inv, 1.0f), std::min(c[1] * inv, 1.0f), std::min(c[2] * inv, 1.0f), a };
+        }
+
         // The first sample index whose centre (i + 0.5) / scale is >= edge.
         int firstAtOrAfter(float edge, float scale) noexcept
         {
@@ -213,7 +294,7 @@ namespace funkgui
         std::vector<Rgba> fb(static_cast<size_t>(W) * static_cast<size_t>(H),
                              Rgba{ static_cast<float>(clear.r) / 255.0f, static_cast<float>(clear.g) / 255.0f,
                                    static_cast<float>(clear.b) / 255.0f, static_cast<float>(clear.a) / 255.0f });
-        const std::vector<uint8_t>& field = atlas.pixels();
+        const AtlasView field{ &atlas.pixels(), FontAtlasSdf::kAtlasW, FontAtlasSdf::kAtlasH };
 
         // v0.19.0: a shader draw's placeholder (SoftRaster.h shaderPlaceholder), opaque, over rect ∩ clip.
         const auto placeholder = [&fb, W, H, scale, dpi](const ShaderDraw& s)
@@ -322,8 +403,52 @@ namespace funkgui
             }
         };
 
-        // One primitive: fs_ui.sc per sample (the file comment).
-        const auto primitive = [&fb, W, H, scale, aa, &field](const Prim& p)
+        // v0.29.0: a gradient draw (canvas/PrimList.h GradientDraw has the rule; shaders/fs_gradient.sc is its GPU twin,
+        // and this follows it step for step in float).
+        const auto gradient = [&fb, W, H, scale, aa](const GradientDraw& g)
+        {
+            if (!(g.rect.w > 0.0f) || !(g.rect.h > 0.0f))
+                return;
+            float x0 = g.rect.x - kImageApron, y0 = g.rect.y - kImageApron;
+            float x1 = g.rect.x + g.rect.w + kImageApron, y1 = g.rect.y + g.rect.h + kImageApron;
+            if (g.clipped)
+            {
+                x0 = std::max(x0, g.clip.x);
+                y0 = std::max(y0, g.clip.y);
+                x1 = std::min(x1, g.clip.x + g.clip.w);
+                y1 = std::min(y1, g.clip.y + g.clip.h);
+            }
+            if (!(x1 > x0) || !(y1 > y0))
+                return;
+            const int sx0 = std::max(0, firstAtOrAfter(x0, scale)), sx1 = std::min(W, firstAtOrAfter(x1, scale));
+            const int sy0 = std::max(0, firstAtOrAfter(y0, scale)), sy1 = std::min(H, firstAtOrAfter(y1, scale));
+            const GradientShading sh = gradientShading(g);
+            for (int y = sy0; y < sy1; ++y)
+            {
+                const float fy = (static_cast<float>(y) + 0.5f) / scale;
+                if (fy < y0 || !(fy < y1))
+                    continue;                                 // the half-open rule, as for a primitive
+                Rgba* row = &fb[static_cast<size_t>(y) * static_cast<size_t>(W)];
+                for (int x = sx0; x < sx1; ++x)
+                {
+                    const float fx = (static_cast<float>(x) + 0.5f) / scale;
+                    if (fx < x0 || !(fx < x1))
+                        continue;
+                    const Rgba s = shadeGradient(sh, fx - g.rect.x, fy - g.rect.y, aa);
+                    const float a = clamp01(s.a);
+                    if (!(a > 0.0f))
+                        continue;
+                    Rgba& o = row[x];
+                    o.r = s.r * a + o.r * (1.0f - a);
+                    o.g = s.g * a + o.g * (1.0f - a);
+                    o.b = s.b * a + o.b * (1.0f - a);
+                    o.a = a + o.a * (1.0f - a);
+                }
+            }
+        };
+
+        // One primitive: fs_ui.sc per sample (the file comment), with `tex` as s_texColor.
+        const auto primitiveWith = [&fb, W, H, scale, aa](const Prim& p, const AtlasView& tex)
         {
             if (!(p.x1 > p.x0) || !(p.y1 > p.y0))
                 return;                                       // empty or not finite: the GPU draws nothing either
@@ -349,7 +474,7 @@ namespace funkgui
                     if (fx < p.x0 || !(fx < p.x1))
                         continue;
                     const float lx = mixf(p.d0[0], p.e0[0], (fx - p.x0) / qw);
-                    const Rgba s = shade(p, c0, c1, lx, ly, aa, field);
+                    const Rgba s = shade(p, c0, c1, lx, ly, aa, tex);
                     const float a = clamp01(s.a);
                     if (!(a > 0.0f))
                         continue;
@@ -362,6 +487,26 @@ namespace funkgui
             }
         };
 
+        const auto primitive = [&primitiveWith, &field](const Prim& p) { primitiveWith(p, field); };
+
+        // v0.29.0: the text runs' glyphs, as the text primitives glyphPrim() makes, over the dynamic atlas as it is
+        // while this runs (a copy, taken at the first run); a run of another generation draws nothing.
+        fonts::AtlasUpload dynamic;
+        bool haveDynamic = false;
+        const auto textRun = [&](const TextRun& r)
+        {
+            if (!haveDynamic)
+            {
+                fonts::syncAtlas(dynamic);
+                haveDynamic = true;
+            }
+            if (r.atlas != dynamic.generation || dynamic.side <= 0)
+                return;
+            const AtlasView view{ &dynamic.pixels, dynamic.side, dynamic.side };
+            for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
+                primitiveWith(glyphPrim(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i], dynamic.side), view);
+        };
+
         // In drawing order (canvas/Expand.h drawSteps): runs of primitives, and each shader draw (v0.19.0) and image
         // draw (v0.20.0) between them at its place. Without either, one run of every primitive.
         std::vector<DrawStep> steps;
@@ -372,6 +517,11 @@ namespace funkgui
                 placeholder(list.shaders[step.first]);
             else if (step.kind == DrawStep::Kind::image)
                 image(list.images[step.first]);
+            else if (step.kind == DrawStep::Kind::gradient)
+                gradient(list.gradients[step.first]);            // v0.29.0
+            else if (step.kind == DrawStep::Kind::text)
+                for (uint32_t k = step.first; k < step.first + step.count && k < list.textRuns.size(); ++k)
+                    textRun(list.textRuns[k]);                   // v0.29.0
             else
                 for (std::size_t i = step.first; i < static_cast<std::size_t>(step.first) + step.count; ++i)
                     primitive(list.prims[i]);

@@ -9,8 +9,14 @@
 # with openbox as its window manager) and Mesa's software Vulkan (lavapipe): the real GPU path, drawn by a software
 # driver. On macOS and Windows they run on the runner's own session: Metal in a virtual machine, and Direct3D 11's
 # software adapter. `funkgui_gallery_desktop --frames 120 --shot` writes the frame read back from the GPU as a PNG,
-# kept as funkgui-gallery-desktop-pictures-<platform>. What no runner shows (a real GPU, a real screen, a person
+# kept as funkgui-gallery-desktop-pictures-<platform>; each example of examples/ likewise, as
+# funkgui-examples-pictures-<platform> (v0.29.0). What no runner shows (a real GPU, a real screen, a person
 # dragging a window's edge) is proven by a person running the artifact.
+#
+# The examples themselves are kept too (v0.29.0), as funkgui-examples-<platform>: every funkgui_example_* executable
+# with the assets it reads, the licences of what it holds and a README.txt, staged by the build's own
+# funkgui_examples_package target (examples/Package.cmake), not here, so the folder is the same wherever it is made
+# and a new example is in it with no edit. One download a platform runs every example on a machine of one's own.
 #
 # The order is for a person waiting on an artifact: the gallery is built and kept first, then the desktop host's own
 # tests (fg.desktop.*) are built and run, then the rest of the preset and all its tests. Each fails the job on every
@@ -29,9 +35,17 @@
 #   compiler  the compilers' objects, through CMake's compiler launchers, in a folder outside the checkout of at most
 #             2 GB: ccache on macOS and Linux, sccache on Windows (ccache refuses clang-cl's /clang: options, which
 #             FunkGui's own targets pass; sccache's release is pinned by its SHA-256 below). Key
-#             <tool>-<platform>-<hash of cmake/FunkGuiDeps.cmake>-<commit>, restored from the newest with the same
-#             pins, else the newest of the platform. Saved once the gallery is built, on main, or when nothing was
-#             restored (a branch's first run), so the repository's 10 GB of caches stay main's.
+#             <tool>-<platform>-<hash of cmake/FunkGuiDeps.cmake>-<commit>, restored from the branch's newest with the
+#             same pins, else its newest, else main's. Saved once the build is done: on main, when nothing was restored
+#             (a branch's first run), and (v0.29.0) on a branch's later pushes too whenever the build missed the cache
+#             20 times or more, so that the next push finds what this one compiled: a branch under development changes
+#             headers that nearly every source includes, and against its first run's cache alone every later run
+#             compiled all of FunkGui again. The `caches` job then deletes the branch's older compiler caches, keeping
+#             each platform's newest, so a branch holds three and the repository's 10 GB are not spent on history.
+#
+# GitHub drops a cache that nothing has read for seven days, and a run without them builds the shader compiler on
+# every platform (half an hour, not five minutes). So (v0.29.0) main is also built on a schedule, every five days:
+# that run reads main's caches, which every branch falls back to, and says when a runner's new image breaks the build.
 #
 # A claude/** branch of this repository is built by its push; its pull request's run would be the same build twice and
 # is skipped. Each action is pinned to its release's full commit SHA, with the tag in a comment.
@@ -42,6 +56,9 @@ on:
     branches: [main, 'claude/**']
   pull_request:
   workflow_dispatch:
+  # main, every five days at 04:23 UTC: its caches stay alive (the header comment says why)
+  schedule:
+    - cron: '23 4 */5 * *'
 
 # nothing by default; each job asks for what it needs
 permissions: {}
@@ -79,7 +96,10 @@ jobs:
       - name: Packages (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # The runner's image also lists repositories this job installs nothing from (Microsoft's, for one). One of
+          # them refusing (a 403 on its InRelease made `apt-get update` exit 100) must not fail the job: an update
+          # error is a warning, and the install below decides whether Ubuntu's own lists were fetched.
+          sudo apt-get update || echo "::warning::apt-get update reported an error; installing from the lists that were fetched"
           sudo apt-get install -y --no-install-recommends \
             clang ninja-build ccache pkg-config \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev \
@@ -357,11 +377,16 @@ jobs:
 
       # the desktop host's own tests next, on every platform: fg.desktop.host opens a real (hidden) window on the
       # platform's GPU path
+      # every fg.desktop.* test the configure defined, by its target's name (fg_desktop_<x>), so that a new one is
+      # built here without being listed (v0.29.0: fg.desktop.app was "Not Run" in the step below)
       - name: Build the desktop tests
         id: desktop-tests
-        run: >-
-          cmake --build "$BUILD" --parallel ${{ matrix.jobs }} --target
-          fg_desktop_files fg_desktop_host fg_desktop_input fg_desktop_menu fg_desktop_png fg_desktop_prefs
+        run: |
+          targets=$(cmake --build "$BUILD" --target help | sed -nE 's/^(fg_desktop_[a-z0-9_]+):.*/\1/p' | sort -u | tr '\n' ' ')
+          echo "targets: $targets"
+          [ -n "$targets" ] || { echo "no fg_desktop_* target in $BUILD"; exit 1; }
+          # shellcheck disable=SC2086
+          cmake --build "$BUILD" --parallel ${{ matrix.jobs }} --target $targets
 
       - name: Test the desktop host
         id: desktop-test
@@ -375,21 +400,33 @@ jobs:
         if: ${{ !cancelled() && steps.gallery.outcome == 'success' }}
         run: cmake --build "$BUILD" --target all funkgui_tools funkgui_tests --parallel ${{ matrix.jobs }}
 
+      # misses: how many compiles the cache did not have (what the next run would find if this one's cache is saved);
+      # 0 when the tool's report cannot be read, which saves nothing more than before
       - name: The compiler cache's statistics
+        id: stats
         if: always()
         run: |
+          misses=0
           if [ "$RUNNER_OS" = Windows ]; then
-            "$FG_SCCACHE" --show-stats || true
+            "$FG_SCCACHE" --show-stats | tee "$RUNNER_TEMP/cache-stats.txt" || true
+            misses=$(awk '/^Cache misses/ { print $3; exit }' "$RUNNER_TEMP/cache-stats.txt" || true)
             "$FG_SCCACHE" --stop-server > /dev/null || true
             du -sh "$SCCACHE_DIR" || true
           else
             ccache -s || true
+            misses=$(ccache --print-stats | awk '$1 == "cache_miss" { print $2; exit }' || true)
+            du -sh "$CCACHE_DIR" || true
           fi
+          case "$misses" in ''|*[!0-9]*) misses=0 ;; esac
+          echo "misses: $misses"
+          echo "misses=$misses" >> "$GITHUB_OUTPUT"
 
       - name: Save the compiler's cache
         if: >-
           always() && steps.gallery.outcome == 'success' &&
-          (github.ref == 'refs/heads/main' || steps.cache.outputs.cache-matched-key == '')
+          (github.ref == 'refs/heads/main' || steps.cache.outputs.cache-matched-key == '' ||
+           (github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true' &&
+            fromJSON(steps.stats.outputs.misses || '0') >= 20))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.FG_CI_CACHE }}
@@ -428,6 +465,81 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+      # every example (examples/), each run hidden for 60 frames on the platform's GPU path, its last frame read back
+      # and kept as a PNG, so a person sees each one as macOS, Windows and Linux draw it; an example that does not open,
+      # draws a blank frame or writes no picture fails the job. They are found by their names, so a new example is run
+      # without being listed; `Build the rest` built them (funkgui_tools holds funkgui_examples).
+      - name: Run the examples
+        id: examples
+        if: ${{ !cancelled() && steps.rest.outcome == 'success' }}
+        env:
+          FG_PLATFORM: ${{ matrix.platform }}
+        run: |
+          out="$RUNNER_TEMP/example-pictures"
+          mkdir -p "$out"
+          ext=""; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          rc=0; n=0
+          for exe in "$BUILD"/examples/funkgui_example_*"$ext"; do
+            [ -f "$exe" ] || continue
+            name=$(basename "$exe" "$ext"); name=${name#funkgui_example_}
+            n=$((n + 1))
+            if ! "$exe" --hidden --frames 60 --shot "$out/$name-$FG_PLATFORM.png"; then
+              echo "::error::example $name failed"
+              rc=1
+            fi
+          done
+          [ "$n" -gt 0 ] || { echo "no example executable in $BUILD/examples"; rc=1; }
+          ls -l "$out" || true
+          exit $rc
+
+      - name: Keep the examples' pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: funkgui-examples-pictures-${{ matrix.platform }}
+          path: ${{ runner.temp }}/example-pictures/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      # every example as a person runs it, staged by the build (examples/Package.cmake: the executables, their assets,
+      # the licences and a README.txt), so a new example is packaged without being listed. Whatever the examples' run
+      # said (one that failed there is still worth downloading), but never an empty package.
+      - name: The examples' package
+        id: examples-package
+        if: ${{ !cancelled() && steps.rest.outcome == 'success' }}
+        env:
+          FG_PLATFORM: ${{ matrix.platform }}
+        run: |
+          cmake --build "$BUILD" --target funkgui_examples_package
+          name="funkgui-examples-$FG_PLATFORM"
+          dir="$BUILD/examples-package/$name"
+          [ -d "$dir" ] || { echo "no $dir: the build named its platform otherwise (FUNKGUI_EXAMPLES_PLATFORM)"; exit 1; }
+          n=0
+          for exe in "$dir"/funkgui_example_*; do [ -f "$exe" ] && n=$((n + 1)); done
+          [ "$n" -gt 0 ] || { echo "no example executable in $dir"; exit 1; }
+          ls -lR "$dir"
+          cat "$dir/README.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "path=$(cygpath -m "$dir")" >> "$GITHUB_OUTPUT"
+          else
+            # as the gallery's: a tar inside the artifact's zip keeps the executable bit
+            out="$RUNNER_TEMP/examples-artifact"
+            mkdir -p "$out"
+            tar -czf "$out/$name.tar.gz" -C "$BUILD/examples-package" "$name"
+            ls -l "$out"
+            echo "path=$out/$name.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the examples
+        if: ${{ !cancelled() && steps.examples-package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.examples-package.outputs.name }}
+          path: ${{ steps.examples-package.outputs.path }}
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Keep the test log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -436,3 +548,32 @@ jobs:
           path: ${{ env.BUILD }}/Testing/Temporary/LastTest*.log
           retention-days: 7
           if-no-files-found: ignore
+
+  # A branch keeps each platform's newest compiler cache and no older one (the header comment, "compiler"). The one
+  # job that may delete caches: it checks nothing out and runs nothing of the repository's.
+  caches:
+    name: caches
+    needs: build
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete this branch's older compiler caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          for prefix in ccache-macos-arm64- ccache-linux-x64- sccache-windows-x64-; do
+            # this ref's caches under the prefix, the newest first; all but the first go
+            gh api -X GET "repos/$REPO/actions/caches" -f ref="$REF" -f key="$prefix" -f sort=created_at \
+                -f direction=desc -F per_page=100 --jq '.actions_caches[] | "\(.id) \(.key) \(.size_in_bytes)"' \
+              > list.txt || { echo "::warning::could not list the caches under $prefix"; continue; }
+            echo "$prefix: $(wc -l < list.txt) on $REF"
+            tail -n +2 list.txt | while read -r id key size; do
+              echo "  deleting $key ($size bytes)"
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" > /dev/null || echo "::warning::could not delete $key"
+            done
+          done

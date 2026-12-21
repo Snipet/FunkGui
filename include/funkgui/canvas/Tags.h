@@ -29,7 +29,7 @@ namespace funkgui
         inline constexpr Tag focusRing    = 12;   // FOCUS_RING    the keyboard focus ring
         inline constexpr Tag hint         = 13;   // HINT          the first-run hint / spec line
 
-        // ---- FSynth G2 additions: the Dial and the modulation overlay (widgets/Dial.h, ModOverlay.h) ----------------
+        // ---- v0.16.0 additions: the Dial and the modulation overlay (widgets/Dial.h, ModOverlay.h) ------------------
         inline constexpr Tag dialTrack    = 14;   // DIAL_TRACK    a dial's 270-degree track (dotted when locked), its
                                                   //               hover fill and a derived dial's LINKED box
         inline constexpr Tag dialArc      = 15;   // DIAL_ARC      a dial's value arc
@@ -67,7 +67,7 @@ namespace funkgui
         { tags::detentTick, "DETENT_TICK" }, { tags::detentLabel, "DETENT_LABEL" }, { tags::word, "WORD" },
         { tags::latch, "LATCH" },            { tags::cell, "CELL" },                { tags::focusRing, "FOCUS_RING" },
         { tags::hint, "HINT" },
-        // FSynth G2
+        // v0.16.0
         { tags::dialTrack, "DIAL_TRACK" },   { tags::dialArc, "DIAL_ARC" },     { tags::dialPointer, "DIAL_POINTER" },
         { tags::dialNotch, "DIAL_NOTCH" },   { tags::modBand, "MOD_BAND" },     { tags::modDot, "MOD_DOT" },
         // TextEditor
@@ -78,11 +78,11 @@ namespace funkgui
 
     // A product's tag names (tags >= tags::firstProduct), registered once before the first dump is written or parsed;
     // the names must outlive every dump. Registering a tag again replaces its name. Message thread. Implemented with
-    // the dump (G3).
+    // the dump (v0.3.0).
     void registerTagNames(std::span<const TagName> names);
 
     // The dump name of a tag: FunkGui's own for 1..255, the registered product name for >= 256; nullptr for 0 and for
-    // an unknown tag (the dump then writes the number). Implemented with the dump (G3).
+    // an unknown tag (the dump then writes the number). Implemented with the dump (v0.3.0).
     const char* tagName(Tag);
 
     // The inverse, for the dump parser: the tag named `name`, or 0 when no FunkGui or registered name matches.

@@ -1,6 +1,6 @@
 #pragma once
 
-// A web host's frame clock and UI zoom arithmetic (v0.13.0; FCompressor ADR-93, web Sprint C): the pure parts of
+// A web host's frame clock and UI zoom arithmetic (v0.13.0; FCompressor ADR-93): the pure parts of
 // WebHost, the counterparts of FramePump (src/gpu/FramePump.cpp) and of EditorHost's zoom (src/gpu/EditorHost.cpp
 // "Zoom"). Plain C++, header-only, no Emscripten and no DOM, so both are tested natively and under node
 // (fg.web.clock); WebHost (src/web/WebHost.cpp) does the requestAnimationFrame calls and the canvas sizing.

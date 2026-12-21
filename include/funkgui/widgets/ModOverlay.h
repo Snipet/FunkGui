@@ -6,7 +6,7 @@
 // product's business. Drawn in the theme's `signal` token, which a product names as its modulation hue; `editing`
 // swaps the edited band to `accent` (the thing under the hand).
 //
-// FSynth G2 (FSynth docs/design/02-funkgui-and-ui.md §4.1, §14.1, §14.3). Read by Dial::setMod and RuleSlider::setMod:
+// v0.16.0 (FSynth docs/design/02-funkgui-and-ui.md §4.1, §14.1, §14.3). Read by Dial::setMod and RuleSlider::setMod:
 // - The widget keeps a pointer and a copy: it copies the overlay at setMod() and again whenever `key` differs from the
 //   copy's, in tick() and at the start of every input call, as it re-reads its ValueModel's view; draw(), the a11y item
 //   and the hit tests use the copy. settled() is false while the pointed-to key differs from the copy's, so a product

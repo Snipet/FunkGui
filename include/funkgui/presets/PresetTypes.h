@@ -5,7 +5,7 @@
 //
 // Shared types for the preset system. This header is the contract between the store (PresetStore, SQLite), the
 // product's factory bank, the per-instance manager (PresetManager), the file format (PresetFile) and the product's
-// browser — change it only by adding. (HardwareReverb Source/presets/PresetTypes.h; G8 added Attribute and
+// browser — change it only by adding. (HardwareReverb Source/presets/PresetTypes.h; v0.8.0 added Attribute and
 // ProductConfig.)
 //
 // Values are stored in PLAIN units (milliseconds, hertz, 0..1 where the parameter itself is 0..1), keyed by parameter
@@ -72,7 +72,7 @@ namespace funkgui::presets
         float value = 0.0f;          // plain units
     };
 
-    // A product-defined string attribute of a preset (01 §9.2; G8). FCompressor: { "modeId", "fet-76" },
+    // A product-defined string attribute of a preset (01 §9.2; v0.8.0). FCompressor: { "modeId", "fet-76" },
     // { "modeRev", "1" }. Keys are non-empty and unique per preset (the first of a repeated key wins, as for params);
     // a value is any text, the empty string included. Stored, exported, imported and restored with the preset;
     // FunkPresets never interprets one.
@@ -93,7 +93,7 @@ namespace funkgui::presets
         std::vector<ParamValue> params;
         juce::int64 createdMs = 0, modifiedMs = 0, lastUsedMs = 0;
         TagMask tags = 0;            // personal: never in a factory definition, never exported
-        std::vector<Attribute> attributes;   // G8: product-defined (Attribute)
+        std::vector<Attribute> attributes;   // v0.8.0: product-defined (Attribute)
 
         const ParamValue* find(const juce::String& id) const noexcept
         {
@@ -102,14 +102,14 @@ namespace funkgui::presets
         }
         bool isValid() const noexcept { return uuid.isNotEmpty() && name.isNotEmpty(); }
 
-        // The attribute named `key` (the first, if the key repeats), or nullptr. (G8.)
+        // The attribute named `key` (the first, if the key repeats), or nullptr. (v0.8.0.)
         const Attribute* attr(const juce::String& key) const noexcept
         {
             for (const auto& a : attributes) if (a.key == key) return &a;
             return nullptr;
         }
 
-        // Sets the first attribute named `key` to `value`, or appends one. An empty key is ignored. (G8.)
+        // Sets the first attribute named `key` to `value`, or appends one. An empty key is ignored. (v0.8.0.)
         void setAttr(const juce::String& key, const juce::String& value)
         {
             if (key.isEmpty()) return;

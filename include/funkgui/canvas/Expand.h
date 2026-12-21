@@ -6,7 +6,7 @@
 // d1 and d2. The tag stays on the CPU. A pure function with no bgfx, so it is testable headless: BgfxSink (Gpu)
 // uploads exactly this stream, whose layout matches BgfxContext's vertex layout (A §2.2).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G3 with BgfxSink (the recorder-parity spike).
+// Declared in v0.2.0 (frozen since); implemented in v0.3.0 with BgfxSink (the recorder-parity spike).
 
 #include <funkgui/canvas/Prim.h>
 #include <funkgui/canvas/PrimList.h>
@@ -51,11 +51,12 @@ namespace funkgui
     // (v0.20.0) one image draw with the image program.
     struct DrawStep
     {
-        enum class Kind : uint8_t { prims, shader, image };
+        enum class Kind : uint8_t { prims, shader, image, gradient, text };   // v0.29.0: gradient, text
         Kind     kind = Kind::prims;
         uint32_t first = 0;                      // prims: the run's first primitive; shader: its index in list.shaders;
-                                                 // image: its index in list.images
-        uint32_t count = 0;                      // prims: how many (>= 1); shader, image: 1
+                                                 // image: its index in list.images; gradient: in list.gradients;
+                                                 // text: the first text run's index in list.textRuns
+        uint32_t count = 0;                      // prims: how many (>= 1); shader, image, gradient: 1; text: runs (>= 1)
     };
 
     // The frame's draw calls in drawing order, into out (cleared, capacity kept): the primitives split into runs at
@@ -65,6 +66,12 @@ namespace funkgui
     // i < its shaderAt and before the others). A draw whose `at` is past the end draws after every primitive; one whose
     // `at` is below an earlier draw's (out of order: Canvas never records that) draws right after that earlier one.
     // The dump and SoftRaster follow these steps too.
+    // v0.29.0: gradient draws join the same order: one comes after the shader and image draws recorded before it
+    // (shaders[0 .. shaderAt), images[0 .. imageAt)) and before the others; a list without them gives the steps it
+    // always gave.
+    // v0.29.0: text runs join the same order: one comes after the shader, image and gradient draws recorded before it
+    // and before the others, and runs recorded one after another with nothing between them are one step (count runs),
+    // so a sink draws them with one draw call. A list without text runs gives the steps it always gave.
     void drawSteps(const PrimList&, std::vector<DrawStep>& out);
 
     // A rectangle of physical pixels (BgfxSink's scissor): x, y from the top-left, w x h of them.
@@ -166,4 +173,63 @@ namespace funkgui
     // bit on Metal by fg.gpu.instancing). BgfxSink passes the 256 values to the shader as the uniform u_unorm8 (64
     // vec4): a table, so the value never depends on how a shader compiler divides.
     const float* unorm8Values() noexcept;
+
+    // ---- v0.29.0 additions: gradient draws (Canvas::gradient, PrimList::gradients) -------------------------------------
+    // The gradient program's half of the work as pure functions, shared by SoftRaster, BgfxSink and WebGlSink.
+
+    // The six vertices of one gradient draw's quad, as expandImage's over rect grown by kImageApron: d0 = (u, v, px, py)
+    // with px, py logical px from rect's top-left corner. The vertex shader is shaders/vs_custom.sc.
+    void expandGradient(const GradientDraw&, Vtx* out) noexcept;
+
+    // The pixels a gradient draw may write (imagePixels' rule: rect grown by kImageApron, ∩ the clip when clipped).
+    PixelRect gradientPixels(const GradientDraw&, const FrameInfo&, int physW, int physH) noexcept;
+
+    // What every sink evaluates a gradient draw with (shaders/fs_gradient.sc's uniforms, in its order), computed once
+    // here in double and rounded to float:
+    // - geom: linear (A, B, C, 0) with t = A px + B py + C; radial and diamond (Sx, Sy, Ox, Oy) with the point
+    //   q = (px Sx + Ox, py Sy + Oy) (t = |q|, or |q.x| + |q.y|); conic (centre x, centre y in px from rect's top-left,
+    //   the start in turns 0..1, 0);
+    // - params: (kind 1..4 as Gradient::Kind, spread 0..2 as Gradient::Spread, opacity, stop count 1..8);
+    // - range: (the first stop's position, the period last - first; 0 when the spread is pad or the period is below
+    //   1e-6: no tiling), 0, 0;
+    // - pos[i].x: stop i's position (the unused ones repeat the last); col[i]: its colour premultiplied, channels / 255
+    //   (the unused ones repeat the last);
+    // - radii: tl, tr, br, bl.
+    struct GradientShading
+    {
+        float rect[4] = {};
+        float radii[4] = {};
+        float geom[4] = {};
+        float params[4] = {};
+        float range[4] = {};
+        float pos[Gradient::kMaxStops][4] = {};
+        float col[Gradient::kMaxStops][4] = {};
+    };
+    GradientShading gradientShading(const GradientDraw&) noexcept;
+
+    // The conic angle every sink takes, in turns 0..1 clockwise from up, of the vector (x, y) (y down): a polynomial
+    // arctangent (Abramowitz and Stegun 4.4.49, within about 1e-6 radians in float), the expression fs_gradient.sc
+    // evaluates; 0 for (0, 0).
+    float gradientTurns(float x, float y) noexcept;
+
+    // ---- v0.29.0 additions: text runs (Canvas::text with font != 0, PrimList::textRuns) ------------------------------
+    // Every sink draws a run's glyphs as text primitives of fs_ui.sc's TEXT branch (and SoftRaster's mirror of it), with
+    // the dynamic glyph atlas (text/Fonts.h) bound in place of the bundled one: no shader of its own.
+
+    // The text primitive a sink draws for glyph g of run r when the atlas is atlasSide texels square: the quad g.x0..y1,
+    // uv = g's texels / atlasSide (exact: the side is a power of two), c0 = c1 = r.colour, d1 = (weight, aa, gamma, 0),
+    // d2 = (0, 0, kind text, the live flag when r.live), r's tag; everything else 0. A Canvas records the very same
+    // numbers for a bundled glyph (Canvas::text), so the expansion, the instance and the shader treat both alike.
+    Prim glyphPrim(const TextRun& r, const RunGlyph& g, int atlasSide) noexcept;
+
+    // The GPU sinks' draw plan (BgfxSink, WebGlSink): steps (drawSteps' order) with each text step moved later, past
+    // the runs of primitives after it, while none of their primitives' quads overlaps any of its runs' bounds (so no
+    // pixel can tell the two orders apart: blending one over the other happens only where both cover a pixel centre),
+    // joining the text steps it meets on the way into one step and the runs of primitives into one; it stops before
+    // any shader, image or gradient draw and before an overlapping primitive. A frame of labels over their own boxes
+    // becomes two draw calls (every box, then every label) where drawSteps gives two per label. At most `budget`
+    // quad-against-bounds tests are made in a frame; past that, a text step stays where drawSteps put it. Without text
+    // runs, out == steps. SoftRaster and the dump follow drawSteps itself.
+    void coalesceText(const PrimList&, const std::vector<DrawStep>& steps, std::vector<DrawStep>& out,
+                      uint32_t budget = 1u << 20);
 }

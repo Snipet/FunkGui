@@ -3,6 +3,9 @@
 #include <funkgui/canvas/Images.h>
 #include <funkgui/text/TextFit.h>
 
+#include "../text/FontsDetail.h"
+#include "Finite.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -54,12 +57,17 @@ namespace funkgui
 
     void Canvas::begin(const FrameInfo& info)
     {
+        fonts::detail::frameBegin();                     // v0.29.0: the dynamic atlas is rebuilt here when full
         list_.clear();
         list_.info = info;
         clipDepth_ = 0;                                  // a clip left open by the last frame is dropped
         // HR begin(): a scale that is not a usable positive number draws at 1x instead of dividing by ~0.
-        if (!(list_.info.dpi > 0.05f))
+        if (!(list_.info.dpi > 0.05f) || !std::isfinite(list_.info.dpi))   // v0.29.0: an infinite one too
             list_.info.dpi = 1.0f;
+        if (!std::isfinite(list_.info.textGamma))
+            list_.info.textGamma = 1.0f;                 // v0.29.0: else every glyph's gamma would be NaN
+        callDepth_ = 0;
+        refused_ = false;
     }
 
     const PrimList& Canvas::end()
@@ -79,6 +87,11 @@ namespace funkgui
             return;
         }
         Rect c = r;
+        if (!detail::finiteRect(r))
+        {
+            c = Rect{};                                  // v0.29.0: an empty clip (what a NaN clip always did)
+            reject();
+        }
         if (clipDepth_ > 0)
         {
             // Intersect with the enclosing clip, so a pop never has to look outwards.
@@ -122,6 +135,16 @@ namespace funkgui
         std::size_t m = images.size();
         while (m > 0 && images[m - 1].at > clip.first)
             --m;
+        // v0.29.0: the gradient draws likewise.
+        std::vector<GradientDraw>& gradients = list_.gradients;
+        std::size_t g = gradients.size();
+        while (g > 0 && gradients[g - 1].at > clip.first)
+            --g;
+        // v0.29.0: the text runs likewise (their glyphs were cut when recorded).
+        std::vector<TextRun>& runs = list_.textRuns;
+        std::size_t t = runs.size();
+        while (t > 0 && runs[t - 1].at > clip.first)
+            --t;
 
         std::vector<Prim>& prims = list_.prims;
         std::size_t keep = clip.first;
@@ -131,6 +154,10 @@ namespace funkgui
                 shaders[s].at = static_cast<uint32_t>(keep);
             for (; m < images.size() && images[m].at <= i; ++m)
                 images[m].at = static_cast<uint32_t>(keep);
+            for (; g < gradients.size() && gradients[g].at <= i; ++g)
+                gradients[g].at = static_cast<uint32_t>(keep);
+            for (; t < runs.size() && runs[t].at <= i; ++t)
+                runs[t].at = static_cast<uint32_t>(keep);
             Prim p = prims[i];
             const bool outside = !(p.x1 > cx0) || !(p.x0 < cx1) || !(p.y1 > cy0) || !(p.y0 < cy1);
             if (outside || clip.r.isEmpty())
@@ -161,6 +188,10 @@ namespace funkgui
             shaders[s].at = static_cast<uint32_t>(keep); // recorded after the clip's last primitive
         for (; m < images.size(); ++m)
             images[m].at = static_cast<uint32_t>(keep);
+        for (; g < gradients.size(); ++g)
+            gradients[g].at = static_cast<uint32_t>(keep);
+        for (; t < runs.size(); ++t)
+            runs[t].at = static_cast<uint32_t>(keep);
         prims.resize(keep);                              // shrinking keeps the capacity
     }
 
@@ -187,8 +218,20 @@ namespace funkgui
 
     void Canvas::shader(uint32_t id, const Rect& r, const float* params, int nParams)
     {
-        if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h) || r.isEmpty())
+        if (!detail::finiteRect(r))
+        {
+            reject();                                    // v0.29.0: counted (canvas/Canvas.h)
             return;
+        }
+        if (r.isEmpty())
+            return;
+        const int n = params == nullptr ? 0 : std::clamp(nParams, 0, ShaderDraw::kMaxParams);
+        for (int i = 0; i < n; ++i)
+            if (!std::isfinite(params[i]))
+            {
+                reject();                                // v0.29.0: a parameter that is not finite
+                return;
+            }
         ShaderDraw d;
         if (!clipFor(r, d.clip, d.clipped))
             return;                                      // clipped away: nothing to draw, nothing recorded
@@ -197,7 +240,6 @@ namespace funkgui
         d.rect = r;
         d.live = live_;
         d.tag = tag_;
-        const int n = params == nullptr ? 0 : std::clamp(nParams, 0, ShaderDraw::kMaxParams);
         for (int i = 0; i < n; ++i)
             d.params[i] = params[i];
         list_.shaders.push_back(d);
@@ -207,8 +249,12 @@ namespace funkgui
 
     void Canvas::image(uint32_t id, const Rect& dst, float radius, float opacity, const Rect& uv)
     {
-        if (!std::isfinite(dst.x) || !std::isfinite(dst.y) || !std::isfinite(dst.w) || !std::isfinite(dst.h)
-            || dst.isEmpty())
+        if (!detail::finiteRect(dst))
+        {
+            reject();                                    // v0.29.0: counted (canvas/Canvas.h)
+            return;
+        }
+        if (dst.isEmpty())
             return;
         // uv inside 0..1; a coordinate that is not finite makes it the whole picture.
         Rect u{ 0.0f, 0.0f, 1.0f, 1.0f };
@@ -246,6 +292,43 @@ namespace funkgui
 
     Canvas::ClipScope::~ClipScope() { c.popClip(); }
 
+    // ---- v0.29.0: refused calls (canvas/Canvas.h, "values that are not finite") -------------------------------------
+
+    Canvas::Call::Call(Canvas& canvas) noexcept
+        : c(canvas), first(canvas.list_.prims.size()), outer(canvas.callDepth_ == 0)
+    {
+        if (outer)
+            c.refused_ = false;
+        ++c.callDepth_;
+    }
+
+    Canvas::Call::~Call()
+    {
+        --c.callDepth_;
+        if (!outer)
+            return;
+        std::vector<Prim>& prims = c.list_.prims;
+        bool bad = c.refused_;
+        for (std::size_t i = first; i < prims.size() && !bad; ++i)
+            bad = !detail::finitePrim(prims[i]);
+        c.refused_ = false;
+        if (!bad)
+            return;
+        if (prims.size() > first)
+            prims.resize(first);                         // shrinking keeps the capacity
+        ++c.list_.rejected;
+    }
+
+    void Canvas::reject() noexcept
+    {
+        if (callDepth_ > 0)
+            refused_ = true;
+        else
+            ++list_.rejected;
+    }
+
+    uint32_t Canvas::rejected() const noexcept { return list_.rejected; }
+
     Prim& Canvas::emit(PrimKind kind)
     {
         Prim& p = list_.prims.emplace_back();            // value-initialised: every field 0
@@ -260,12 +343,19 @@ namespace funkgui
     void Canvas::rrect(float x, float y, float w, float h, float radius, Col fill, float borderW, Col border,
                        float softness)
     {
+        const Call call(*this);
         rrect4(x, y, w, h, radius, radius, radius, radius, fill, borderW, border, softness);
     }
 
     void Canvas::rrect4(float x, float y, float w, float h, float rTL, float rTR, float rBR, float rBL, Col fill,
                         float borderW, Col border, float softness)
     {
+        const Call call(*this);
+        if (!detail::allFinite(x, y, w, h, rTL, rTR, rBR, rBL, borderW, softness))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (!(w > 0.0f) || !(h > 0.0f))
             return;
 
@@ -297,6 +387,7 @@ namespace funkgui
 
     void Canvas::hairlineH(float x, float y, float w, Col c)
     {
+        const Call call(*this);
         const float dpi = list_.info.dpi;
         const float t = 1.0f / dpi;                      // one device px
         rrect(x, std::floor(y * dpi) / dpi, w, t, 0.0f, c);
@@ -304,6 +395,7 @@ namespace funkgui
 
     void Canvas::hairlineV(float x, float y, float h, Col c)
     {
+        const Call call(*this);
         const float dpi = list_.info.dpi;
         const float t = 1.0f / dpi;
         rrect(std::floor(x * dpi) / dpi, y, t, h, 0.0f, c);
@@ -311,6 +403,12 @@ namespace funkgui
 
     void Canvas::segment(float x0, float y0, float x1, float y1, float width, Col c, float softness)
     {
+        const Call call(*this);
+        if (!detail::allFinite(x0, y0, x1, y1, width, softness))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (!(width > 0.0f))
             return;
         const float r = width * 0.5f;
@@ -362,6 +460,11 @@ namespace funkgui
 
     float Canvas::capCentreTop(float centreY, const TextStyle& st) const
     {
+        if (st.font != 0)
+        {
+            const text::TextMetrics m = text::metrics(atlas_, st);   // v0.29.0: the style's face
+            return centreY - (m.ascent - m.capHeight * 0.5f);
+        }
         const float scale = st.px / FontAtlasSdf::kBasePx;
         // Top of the em box such that the cap band straddles centreY.
         return centreY - (atlas_.ascent() - atlas_.capHeight() * 0.5f) * scale;
@@ -369,11 +472,24 @@ namespace funkgui
 
     float Canvas::sharedBaselineTop(float otherTop, const TextStyle& other, const TextStyle& mine) const
     {
+        if (other.font != 0 || mine.font != 0)
+            return otherTop + text::metrics(atlas_, other).ascent - text::metrics(atlas_, mine).ascent;   // v0.29.0
         return otherTop + (other.px - mine.px) * (atlas_.ascent() / FontAtlasSdf::kBasePx);
     }
 
     void Canvas::text(const char* s, float x, float y, const TextStyle& st, Col c, Align align)
     {
+        const Call call(*this);
+        if (s != nullptr && !detail::allFinite(x, y, st.px, st.tracking, st.weight))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h), before anything is counted
+            return;
+        }
+        if (st.font != 0)
+        {
+            textRun(s, x, y, st, c, align);              // v0.29.0: a loaded face (src/canvas/CanvasText.cpp)
+            return;
+        }
         if (s == nullptr || !atlas_.baked())
             return;                                      // HR: no font, no text (and nothing counted)
 

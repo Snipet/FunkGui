@@ -8,7 +8,8 @@
 #                             executable on every platform (on macOS too: no bundle), with the licences of what it
 #                             holds in licences/ beside it. EXCLUDE_FROM_ALL, built by `funkgui_tools`.
 #                               funkgui_gallery_desktop [--section <name>] [--theme <0|1>] [--frames <n>]
-#                                                       [--shot <file.png>] [--info] [--list]
+#                                                       [--shot <file.png>] [--info] [--list] [--resize]
+#                                                       [--windows <n>]   (v0.29.0: n sections, n windows, one App)
 if(NOT TARGET FunkGuiDesktop)
   return()
 endif()
@@ -23,8 +24,9 @@ funkgui_compile_shaders(funkgui_gallery_desktop)
 _funkgui_internal_target(funkgui_gallery_desktop ${_fg_gallery_desktop_sources})
 set_property(GLOBAL APPEND PROPERTY FUNKGUI_TOOL_TARGETS funkgui_gallery_desktop)   # built by funkgui_tools
 
-# The licences of what the executable holds, beside it: the bundled face's, bgfx's, bx's, bimg's and bgfx.cmake's
-# (funkgui_add_font's files; it puts them in an app bundle on macOS, and this is none), and SDL's when FunkGui fetched it.
+# The licences of what the executable holds, beside it: the bundled face's, bgfx's, bx's, bimg's and bgfx.cmake's, and
+# (v0.29.0) stb's and nanosvg's, the vendored decoders FunkGui::core compiles in (funkgui_add_font's files:
+# FUNKGUI_LICENCE_FILES; it puts them in an app bundle on macOS, and this is none), and SDL's when FunkGui fetched it.
 get_property(_fg_gallery_desktop_licences GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
 list(APPEND _fg_gallery_desktop_licences ${PROJECT_SOURCE_DIR}/fonts/JetBrainsMono-LICENSE.txt)
 set(_fg_gallery_desktop_copy

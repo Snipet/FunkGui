@@ -13,6 +13,7 @@
 #include <funkgui/params/ParamPort.h>
 #include <funkgui/prefs/UiPreferences.h>
 #include <funkgui/text/FontService.h>
+#include <funkgui/text/Fonts.h>
 
 #include <algorithm>
 #include <cmath>
@@ -57,7 +58,7 @@
 // - File drags: enter, move and exit reach the Panel like the drop, as its plain types (paths as UTF-8, positions as
 //   float logical px), each followed by a full-rate nudge.
 //
-// G7c (v0.8.0), additive (the UI zoom, EditorHost.h "Zoom"; FCompressor ADR-68). Choices where the card is silent:
+// v0.8.0, additive (the UI zoom, EditorHost.h "Zoom"; FCompressor ADR-68). Choices the design leaves open:
 // - Steps outside 25..400 % are dropped, the rest sorted and de-duplicated (a Debug assertion flags a config that
 //   needed it). A default that is not listed becomes the nearest listed step (the smaller on a tie).
 // - The preference is read with UiPreferences::getInt over the whole int range and taken only when it is a listed
@@ -78,9 +79,9 @@
 //   editor's actual size).
 // - The fallback screen draws at the logical size, scaled by the zoom. GPU_LOG logs every zoom change.
 //
-// Web Sprint B (v0.12.0), additive (the services of HostServices.h; FCompressor ADR-93): the menu, the file chooser and
+// v0.12.0, additive (the services of HostServices.h; FCompressor ADR-93): the menu, the file chooser and
 // the clipboard are HostServicesJuce's (src/gpu/HostServicesJuce.cpp), which does them as FCompressor's views did with
-// ownerComponent(). Choices where the card is silent:
+// ownerComponent(). Choices the design leaves open:
 // - The anchor's scale is the views' own: the editor's width over the Panel's (the applied zoom, as the editor is
 //   sized), not zoomPercent(), which answers a zoom the next frame has yet to apply.
 // - "The host lets go of the Panel" (HostServices' rule) is ~EditorHost, first thing, and an editor that has left its
@@ -114,7 +115,8 @@
 // - needsDraw() is asked every frame the Panel is ticked, after tick(), whether or not the editor has a reason of its
 //   own to draw, so a Panel sees one call per tick.
 // - The state a picture is drawn for (detail::SurfaceState) is compared whole: the surface's revision, the drawable's
-//   device size, the Panel's size, the theme index and the two registries' generations. A zoom or backing scale
+//   device size, the Panel's size, the theme index and the two registries' generations (v0.29.0: and
+//   fonts::generation(), so a kept frame whose text runs went stale is recorded again). A zoom or backing scale
 //   change shows as a new device size; a context rebuilt under the editor (the primary closed) as a new revision.
 // - Occlusion counts only where bgfx itself skips the present (macOS): a frame drawn while the window reads occluded
 //   is drawn again on the first frame it does not, and nothing is drawn meanwhile unless the Panel asks. The skip
@@ -161,6 +163,13 @@ namespace funkgui
 
         juce::Colour colour(Col c) { return juce::Colour::fromRGB(c.r, c.g, c.b); }
 
+        // FrameInfo::dpi as step 8 computes it: physical height / logical height, 1 when that is not > 0.05.
+        float dpiOfHeight(int physH, int logicalH)
+        {
+            const float d = logicalH > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH) : 1.0f;
+            return d > 0.05f ? d : 1.0f;
+        }
+
         Mods modsFrom(const juce::ModifierKeys& m)
         {
             Mods out;
@@ -171,7 +180,31 @@ namespace funkgui
             return out;
         }
 
-        // F1: the button of a press, its drags and its release (JUCE's mouseUp carries the buttons as they were just
+        // v0.29.0: F1..F12 as Key::f1..f12. JUCE's F-key codes are consecutive on every platform (macOS NSF1FunctionKey
+        // .., Windows VK_F1 .., Linux XK_F1 .., each with JUCE's own flag), so the offset from F1Key is the key.
+        bool isFunctionKey(int code)
+        {
+            return code >= juce::KeyPress::F1Key && code <= juce::KeyPress::F12Key;
+        }
+        Key functionKey(int code)
+        {
+            return static_cast<Key>(static_cast<int>(Key::f1) + (code - juce::KeyPress::F1Key));
+        }
+
+        // v0.29.0 ("Keys" in EditorHost.h): whether a key's release reaches Panel::keyUp. Keys do; typed text does not:
+        // a character is a key only in a chord (cmd or ctrl held), and ctrl with alt is AltGr's text off macOS.
+        bool sendsKeyUp(const KeyEvent& ev)
+        {
+            if (ev.key != Key::character)
+                return true;
+           #if JUCE_MAC
+            return ev.mods.cmd || ev.mods.ctrl;
+           #else
+            return (ev.mods.cmd || ev.mods.ctrl) && !(ev.mods.ctrl && ev.mods.alt);
+           #endif
+        }
+
+        // The button of a press, its drags and its release (JUCE's mouseUp carries the buttons as they were just
         // before the release). Left when none is down (a move) and when several are: the left one first, then the
         // right, then the middle.
         Button buttonFrom(const juce::ModifierKeys& m)
@@ -297,6 +330,7 @@ namespace funkgui
     EditorHost::~EditorHost()
     {
         parentWatcher_.reset();                      // no placement callback while the surface goes away
+        heldKeys_.clear();                           // v0.29.0: no keyUp reaches a Panel that is going ("Keys")
         services_->letGo();                          // no menu or chooser calls back into a Panel that is going
         stopTimer();
         // A host can close the editor with the mouse still down, in which case mouseUp never arrives; leaving the
@@ -446,6 +480,7 @@ namespace funkgui
         if (peer == nullptr)
         {
             services_->letGo();                      // the editor left its window: its menu and chooser go with it
+            heldKeys_.clear();                       // v0.29.0: and its held keys, with no keyUp ("Keys")
             detachSurface();
             return;
         }
@@ -595,6 +630,13 @@ namespace funkgui
 
         // 4. Follow the window between displays of different backing scale.
         refreshDrawableScale();
+        // From here to the end of the frame, dpi() is this frame's (HostServices.h).
+        struct FramingDpi
+        {
+            float& value;
+            ~FramingDpi() { value = 0.0f; }
+        } framing{ framingDpi_ };
+        framingDpi_ = dpiOfHeight(physH_, logicalH_);
 
         // 5. First frame only: the key replay, then the accessibility tree it produced (its dump follows this frame,
         //    step 12). Here and not in the constructor: JUCE creates accessibility handlers only for a component that
@@ -632,6 +674,7 @@ namespace funkgui
         state.theme = themeIdx_;
         state.images = images::generation();
         state.shaders = shaders::detail::generation();
+        state.fonts = fonts::generation();
         const bool forced = always || gate_->mustDraw(state, reachesScreen);
         if (!forced && !panelWants)
         {
@@ -663,6 +706,7 @@ namespace funkgui
         info.fullRate = pump.wantedFullRate(this);
         info.overflows = diag_.overflows;
         canvas_.begin(info);
+        state.fonts = fonts::generation();           // the runs' own: begin() rebuilds a full atlas before recording
         panel_->draw(canvas_, theme_);
         const PrimList& list = canvas_.end();
 
@@ -829,7 +873,7 @@ namespace funkgui
         p.mods = modsFrom(e.mods);
         p.clicks = e.getNumberOfClicks();
         p.popup = e.mods.isPopupMenu();              // right-click or ctrl-click: the host menu, never a write
-        p.button = buttonFrom(e.mods);               // F1: a middle press was (and is) a press; now it says so
+        p.button = buttonFrom(e.mods);               // a middle press was (and is) a press; now it says so
         return p;
     }
 
@@ -849,6 +893,13 @@ namespace funkgui
             case Cursor::grabbing:     setMouseCursor(cursors_->shared->grabbing()); break;
             case Cursor::copy:         setMouseCursor(MC::CopyingCursor); break;
             case Cursor::notAllowed:   setMouseCursor(cursors_->shared->notAllowed()); break;
+            // v0.29.0 (panel/Input.h): JUCE's own; it has no progress cursor, so progress is wait.
+            case Cursor::text:         setMouseCursor(MC::IBeamCursor); break;
+            case Cursor::resizeNwSe:   setMouseCursor(MC::TopLeftCornerResizeCursor); break;
+            case Cursor::resizeNeSw:   setMouseCursor(MC::TopRightCornerResizeCursor); break;
+            case Cursor::resizeAll:    setMouseCursor(MC::UpDownLeftRightResizeCursor); break;
+            case Cursor::wait:         setMouseCursor(MC::WaitCursor); break;
+            case Cursor::progress:     setMouseCursor(MC::WaitCursor); break;
         }
     }
 
@@ -923,7 +974,7 @@ namespace funkgui
             juce::Component::mouseWheelMove(e, wheel);
     }
 
-    // F1: a trackpad's pinch. Like the wheel, one the Panel does not use goes to the parent.
+    // A trackpad's pinch. Like the wheel, one the Panel does not use goes to the parent.
     void EditorHost::mouseMagnify(const juce::MouseEvent& e, float scaleFactor)
     {
         MagnifyEvent g;
@@ -957,6 +1008,8 @@ namespace funkgui
         else if (code == KP::returnKey)        ev.key = Key::enter;
         else if (code == KP::backspaceKey)     ev.key = Key::backspace;
         else if (code == KP::deleteKey)        ev.key = Key::del;
+        else if (isFunctionKey(code))          ev.key = functionKey(code);          // v0.29.0
+        else if (KP::insertKey > 0 && code == KP::insertKey) ev.key = Key::insert;      // v0.29.0; none on macOS
         else if (code == KP::spaceKey)
         {
             ev.key = Key::space;
@@ -979,10 +1032,71 @@ namespace funkgui
             ev.key = Key::character;
             ev.ch = ch;
         }
+        // v0.29.0 ("Keys" in EditorHost.h): a key already held is the system's auto-repeat.
+        const auto isThisKey = [code](const HeldKey& h) { return h.code == code; };
+        if (!replaying_)
+            ev.repeat = std::any_of(heldKeys_.begin(), heldKeys_.end(), isThisKey);
         nudgeFullRate();
         const bool used = panel_->key(ev);           // true keeps Logic and Live from swallowing the key (HR :1987)
+        if (!replaying_)
+        {
+            // Looked up again after key(): the list may have changed under it (a focus change clears it).
+            auto it = std::find_if(heldKeys_.begin(), heldKeys_.end(), isThisKey);
+            if (it == heldKeys_.end())
+                it = heldKeys_.insert(heldKeys_.end(), HeldKey{});
+            it->code = code;
+            it->ev = ev;
+            it->ev.repeat = false;                   // the release is no repeat
+            it->sendsUp = sendsKeyUp(ev);
+            it->consumed = it->consumed || used;
+        }
         updateCursor();
         return used;
+    }
+
+    // v0.29.0 ("Keys" in EditorHost.h). JUCE calls this when a key goes down (before keyPressed) and when one comes
+    // up. Both look for released keys: macOS sends no key-up for a key released while cmd is held, and JUCE then
+    // forgets every key down at the next modifier change and calls this with true, which is when such a key's keyUp
+    // comes. Only a release (false) may answer true. The released keys are taken out of the list before any keyUp, so a
+    // handler that presses more keys sees them gone.
+    bool EditorHost::keyStateChanged(bool isKeyDown)
+    {
+        if (heldKeys_.empty())
+            return false;
+        std::vector<HeldKey> released;
+        for (auto it = heldKeys_.begin(); it != heldKeys_.end();)
+        {
+            if (keyCurrentlyDown(it->code))
+                ++it;
+            else
+            {
+                released.push_back(*it);
+                it = heldKeys_.erase(it);
+            }
+        }
+        bool consumed = false;
+        for (const HeldKey& h : released)
+        {
+            if (!h.sendsUp)
+                continue;
+            nudgeFullRate();
+            panel_->keyUp(h.ev);
+            consumed = consumed || h.consumed;
+        }
+        if (!released.empty())
+            updateCursor();
+        return consumed && !isKeyDown;
+    }
+
+    void EditorHost::focusLost(FocusChangeType cause)
+    {
+        heldKeys_.clear();                           // the releases go to whatever has the focus now: no keyUp
+        juce::AudioProcessorEditor::focusLost(cause);
+    }
+
+    bool EditorHost::keyCurrentlyDown(int juceKeyCode) const
+    {
+        return juce::KeyPress::isKeyCurrentlyDown(juceKeyCode);
     }
 
     // UI_KEYS: HeadlessHost::keys's grammar (HR replayKeys :1993-2036 plus home, end, pageup, pagedown and ctrl+),
@@ -1036,7 +1150,9 @@ namespace funkgui
             }
             else
                 continue;                            // unknown tokens are skipped, as HR skipped them
+            replaying_ = true;                       // v0.29.0: a replayed key is never held ("Keys")
             keyPressed(KP(code, juce::ModifierKeys(mods), text));
+            replaying_ = false;
         }
     }
 
@@ -1194,6 +1310,24 @@ namespace funkgui
         // Does nothing when no assistive client runs, and nothing at all on Linux (JUCE 8.0.4 defines it empty there).
         juce::AccessibilityHandler::postAnnouncement(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())),
                                                      p);
+    }
+
+    float EditorHost::dpi() const
+    {
+        if (framingDpi_ > 0.0f)
+            return framingDpi_;
+        if (surfaceOk_ && physH_ > 0 && zoomTarget_ == zoomApplied_)
+            return dpiOfHeight(physH_, logicalH_);   // the drawable as it stands: the next frame's unless it moves
+        // A zoom step to apply, or no surface yet: the editor's next size in device px at the scale it will be drawn.
+        double s = surfaceOk_ ? backingScaleFor(renderView_) : 0.0;
+        if (!(s > 0.0) && capture_.uiScale > 0.0f && diag_.frames >= static_cast<uint32_t>(capture_.uiScaleAfter))
+            s = static_cast<double>(capture_.uiScale);
+        if (!(s > 0.0))
+            if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds()))
+                s = display->scale;
+        if (!(s > 0.0))
+            s = 1.0;
+        return dpiOfHeight(juce::roundToInt(zoomedSize(logicalH_, zoomTarget_) * s), logicalH_);
     }
 
     void EditorHost::a11yFocus(uint32_t itemId)

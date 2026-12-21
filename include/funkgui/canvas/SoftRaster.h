@@ -4,7 +4,7 @@
 // an agent can look at a frame with no GPU (HeadlessHost::writePng, `fcmp_probe_plugin ui.dump --png`). The shader and
 // this mirror change together (02 §4.3, A §2.6 #4).
 //
-// Declared in G2 (v0.2.0, frozen at FZ1); implemented by G4 (src/canvas/SoftRaster.cpp).
+// Declared in v0.2.0 (frozen since); implemented in v0.4.0 (src/canvas/SoftRaster.cpp).
 
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/text/FontAtlasSdf.h>
@@ -39,7 +39,12 @@ namespace funkgui
     // The frame at its physical size (logical size * info.dpi), supersampled per axis and box-filtered down.
     // v0.20.0: image draws (Canvas::image) are drawn, not a placeholder: the pictures of the registry
     // (canvas/Images.h) as it holds them while this runs, by the rule of canvas/PrimList.h ImageDraw, which
-    // shaders/fs_image.sc follows on the GPU.
+    // shaders/fs_image.sc follows on the GPU. v0.29.0: gradient draws (Canvas::gradient) likewise, by the rule of
+    // canvas/PrimList.h GradientDraw, which shaders/fs_gradient.sc follows on the GPU (with supersample 1 the two
+    // evaluate at the same pixel centres; above 1 this box-filters the gradient's hard edges as the GPU does not).
+    // v0.29.0: text runs (Canvas::text in a loaded face) are drawn by the rule of canvas/PrimList.h TextRun: each glyph
+    // as the text primitive canvas/Expand.h glyphPrim() makes, sampling the dynamic glyph atlas of text/Fonts.h as it
+    // is while this runs (a run of an older atlas generation draws nothing).
     Image rasterise(const PrimList&, const FontAtlasSdf&, int supersample = 2);
 
     // An RGBA PNG; false when the file cannot be written.

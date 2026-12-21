@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "Finite.h"
+
 // The recorder's new shapes (02 §4.1, §4.2; G4). Canvas.cpp (G3) holds HR's primitives; these append through the same
 // emit(), which stamps the current tag and live flag. Only area() is a new kind (PrimKind::area, fs_ui.sc's fourth
 // branch, mirrored by SoftRaster); polyline, disc and dotted are HR primitives underneath, and axis() draws nothing.
@@ -59,6 +61,12 @@ namespace funkgui
     void Canvas::area(float x0, float x1, float yTop0, float yTop1, float yBot0, float yBot1, Col fill, float strokeW,
                       Col stroke, AreaEdge edge)
     {
+        const Call call(*this);
+        if (!detail::allFinite(x0, x1, yTop0, yTop1, yBot0, yBot1))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h); a NaN strokeW is no stroke
+            return;
+        }
         if (!(x1 > x0))
             return;                                      // empty or inverted column (or a NaN end): nothing
 
@@ -95,6 +103,7 @@ namespace funkgui
     void Canvas::areaStrip(const float* xs, int n, const float* yTop, const float* yBot, float yBase, Col fill,
                            float strokeW, Col stroke, AreaEdge edge)
     {
+        const Call call(*this);                          // v0.29.0: one bad sample refuses the whole strip
         if (xs == nullptr || yTop == nullptr || n < 2)
             return;
         for (int k = 0; k + 1 < n; ++k)
@@ -109,6 +118,7 @@ namespace funkgui
     {
         // Overlapping capsule ends double-blend at any alpha below 1 (A §2.6); fades use premix(ground, c, a).
         assert(opaque.a == 255 && "polyline needs an opaque colour: premix() it over the ground");
+        const Call call(*this);                          // v0.29.0: one bad point refuses the whole line
         if (xs == nullptr || ys == nullptr || n < 2)
             return;
         for (int k = 0; k + 1 < n; ++k)
@@ -118,11 +128,23 @@ namespace funkgui
     void Canvas::disc(float cx, float cy, float r, Col fill, float ringW, Col ring)
     {
         // HR's ring trick (A §2.1): a square rrect whose radius is its half side; the shader clamps the radius.
+        const Call call(*this);
+        if (!detail::allFinite(cx, cy, r, ringW))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         rrect(cx - r, cy - r, 2.0f * r, 2.0f * r, r, fill, ringW, ring);
     }
 
     void Canvas::dotted(float x, float y, float w, float step, Col c)
     {
+        const Call call(*this);
+        if (!detail::allFinite(x, y, w, step))
+        {
+            reject();                                    // v0.29.0 (canvas/Canvas.h)
+            return;
+        }
         if (!(w > 0.0f) || !(step > 0.0f))
             return;
         const float px = 1.0f / dpi();                   // one device px

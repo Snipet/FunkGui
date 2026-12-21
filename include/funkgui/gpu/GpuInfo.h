@@ -1,6 +1,6 @@
 #pragma once
 
-// F1: what FunkGui's GPU layer runs on, for a product's debug page. Read-only: gpuInfo() changes nothing, starts
+// What FunkGui's GPU layer runs on, for a product's debug page. Read-only: gpuInfo() changes nothing, starts
 // nothing and holds nothing. Message thread (bgfx's thread in FunkGui's single-threaded bgfx), like every other call
 // that reads BgfxContext. No bgfx type appears here, so a debug page needs no bgfx include.
 

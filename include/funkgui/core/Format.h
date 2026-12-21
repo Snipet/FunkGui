@@ -2,9 +2,9 @@
 
 // Numeric formatting for readouts (02 §5.8): fixed caller buffers, no heap, no locale, and U+2212 MINUS SIGN for every
 // negative number (02 §4.6 minus policy; "-" stays only inside words). The value text never contains its unit: units
-// come back separately so the caller sets them in their own style (01 §4.6, K1 #15).
+// come back separately so the caller sets them in their own style (01 §4.6).
 //
-// Common rules for every function below (G2's choices where 02 is silent; fg.format pins them):
+// Common rules for every function below (v0.2.0's choices where 02 is silent; fg.format pins them):
 // - Rounding is to the printed precision, half away from zero, done in double on the float's exact value; the text is
 //   built digit by digit, so a host that changes the C locale cannot turn "2.5" into "2,5".
 // - A value that rounds to zero prints without a sign ("0.0", never "−0.0").

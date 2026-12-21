@@ -1,6 +1,6 @@
 #pragma once
 
-// F1: the TextEditor's wheel rule and scrollbar geometry (widgets/TextEditor.h), public, so a list or any other view
+// The TextEditor's wheel rule and scrollbar geometry (widgets/TextEditor.h), public, so a list or any other view
 // that scrolls moves and draws as the TextEditor does. src/widgets/TextEditor.cpp uses these itself: there is one
 // definition. Plain arithmetic in logical px; no JUCE, every platform.
 //

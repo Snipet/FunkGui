@@ -19,7 +19,7 @@
 // WebHost (v0.13.0; FCompressor ADR-93, docs/sprints/web/c-webhost.md): EditorHost.cpp's frame, sizing, input and
 // HostServices around a canvas element. The rules that need no browser are in web/WebInput.h and web/WebClock.h
 // (fg.web.input, fg.web.clock); this file is the DOM around them, and test/web/host.cpp runs it in a browser. Choices
-// where the card is silent:
+// the design leaves open:
 //
 // - Listeners. Html5.h's callbacks are not used for input: they give whole-pixel coordinates and no capture, and
 //   Emscripten removes a canvas's callbacks with its GL context. The listeners are the host's own, added by
@@ -38,7 +38,7 @@
 //   and when the document is hidden. Its late release, should it come, is a release without a press.
 // - Buttons. pointerdown is the first button to go down and pointerup the last to come up, so a press is one button
 //   from the Panel's side whatever else is pressed during it. A release without a press the host took is ignored.
-//   F1: its PointerEvent::button is web::buttonFromDom of the pressing button, on the press, its drags and its
+//   Its PointerEvent::button is web::buttonFromDom of the pressing button, on the press, its drags and its
 //   release; a move with no press says left. The middle button is still not taken (web::takesButton), so a browser's
 //   middle click (autoscroll, paste on Linux) is the page's as before. A pinch reaches the page as a wheel with Ctrl.
 // - Click counts are ClickCounter's, over client px and the events' timeStamp. A move with no press counts 1.
@@ -484,7 +484,7 @@ namespace funkgui
     PointerEvent WebHost::pointer(const DomPoint& at, int domMods, bool rightButton, int clicks, Button button) const
     {
         PointerEvent p;
-        p.button = button;                           // F1: the press's (web::buttonFromDom); left for a plain move
+        p.button = button;                           // the press's (web::buttonFromDom); left for a plain move
         p.x = web::toLogical(at.clientX, at.left, at.width, logicalW_);
         p.y = web::toLogical(at.clientY, at.top, at.height, logicalH_);
         p.mods = modsOf(domMods);
@@ -725,6 +725,26 @@ namespace funkgui
     bool WebHost::commandKeyIsMeta() const
     {
         return apple_;
+    }
+
+    float WebHost::dpi() const
+    {
+        const auto ofHeight = [this](double physH)
+        {
+            const float d = logicalH_ > 0 ? static_cast<float>(physH) / static_cast<float>(logicalH_) : 1.0f;
+            return d > 0.05f ? d : 1.0f;             // the frame's rule (step 5)
+        };
+        if (inFrame_ && physH_ > 0)
+            return ofHeight(physH_);                 // this frame's buffer (step 3 sized it before the tick)
+        // The next frame's, as refreshDrawable() will size it.
+        const bool pinned = capture_.uiScale > 0.0f && diag_.frames >= static_cast<uint32_t>(capture_.uiScaleAfter);
+        double scale = pinned ? static_cast<double>(capture_.uiScale) : emscripten_get_device_pixel_ratio();
+        if (!(scale > 0.0))
+            scale = 1.0;
+        if (physH_ > 0 && zoomTarget_ == zoomApplied_ && scale == scale_)
+            return ofHeight(physH_);                 // nothing changed: the buffer as the browser measured it
+        return ofHeight(static_cast<double>(std::lround(static_cast<double>(web::zoomedSize(logicalH_, zoomTarget_))
+                                                        * scale)));
     }
 
     //==================================================================================================================
