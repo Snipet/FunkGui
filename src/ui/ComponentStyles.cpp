@@ -274,6 +274,7 @@ namespace funkgui::ui
     }
 
     void registerTextAreaStyles(StyleSheet& defaults);    // TextArea.cpp: the textarea and codeeditor rules
+    void registerMarkdownStyles(StyleSheet& defaults);    // Markdown.cpp: the markdown rules
 
     void registerComponentStyles()
     {
@@ -283,6 +284,7 @@ namespace funkgui::ui
         gRegistered = true;
         add(d);
         registerTextAreaStyles(d);
+        registerMarkdownStyles(d);
     }
 
     Element tooltipElement(const std::string& text)

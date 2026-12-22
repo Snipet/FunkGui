@@ -13,10 +13,10 @@
 // (<name>.input.*: the frame drawn afterwards still has no missing glyph or image and is not blank). The images
 // example also takes a dropped picture and refuses a missing one (images.drop.*), and its assets are found in
 // examples/images/assets beside this source (its own path, __FILE__) (the animation example's GIF too); the fonts,
-// controls and animation examples' faces likewise in fonts/.
-// The ui examples (controls, animation, flexbox, the Notes view) rebuild with no deep copy (<name>.deep_copies_per_build).
-// Each example's frame at rest, theme 0, dpi 1, is written to examples-<name>.png in the sandbox: the pictures in
-// examples/pictures/.
+// controls, markdown and animation examples' faces likewise in fonts/.
+// The ui examples (controls, markdown, animation, flexbox, the Notes view) rebuild with no deep copy
+// (<name>.deep_copies_per_build). Each example's frame at rest, theme 0, dpi 1, is written to examples-<name>.png in
+// the sandbox: the pictures in examples/pictures/.
 // The Notes application (examples/app, several files) is also driven through a whole session on an in-memory model
 // with a stub Shell (app.*): create, type, the body's per-note caret and undo (one textArea with a documentKey), tag,
 // search, the arrows, delete through its dialog, a row's context menu, save/open through the scripted file dialogs,
@@ -40,6 +40,7 @@
 #include "../../examples/app/NotesCommands.cpp"
 #include "../../examples/app/NoteWindow.cpp"
 #include "../../examples/controls/controls.cpp"
+#include "../../examples/markdown/markdown.cpp"
 #include "../../examples/animation/animation.cpp"
 
 #include <funkgui/canvas/PrimList.h>
@@ -143,6 +144,8 @@ namespace
               false },
             { "controls",
               [fonts] { return std::make_unique<ControlsView>(fonts / "Inter" / "Inter-Regular-Latin.ttf"); }, false },
+            { "markdown",
+              [fonts] { return std::make_unique<MarkdownView>(fonts / "Inter" / "Inter-Regular-Latin.ttf"); }, false },
             { "animation",
               [images, fonts] {
                   return std::make_unique<AnimationView>(images / "spinner.gif",
@@ -230,7 +233,7 @@ int main(int argc, char** argv)
             }
 
         // ---- The ui examples build without deep copies (Element::deepCopies; idioms that move) ------------------
-        if (name == "controls" || name == "animation" || name == "flexbox" || name == "app")
+        if (name == "controls" || name == "markdown" || name == "animation" || name == "flexbox" || name == "app")
         {
             const std::unique_ptr<funkgui::Panel> panel = ex.make();
             funkgui::HeadlessHost host(*panel, 0, 1.0f);
