@@ -1461,7 +1461,7 @@ funkgui_configure_product(my_ui PRODUCT MyPlugin OBJC_PREFIX MyPl ENV_PREFIX MYP
 | `FUNKGUI_BUILD_EXAMPLES` | ON at top level with `FUNKGUI_WITH_DESKTOP` | `examples/` (`funkgui_examples`, built by `funkgui_tools`); needs `FunkGui::desktop` |
 | `FUNKGUI_ALLOW_OTHER_JUCE` | OFF | A JUCE version other than 8.0.4 is a warning instead of an error |
 | `FUNKGUI_SHADERC` | empty | Path to a prebuilt, stamped `shaderc` |
-| `FUNKGUI_TRANSIENT_VB_MIB` | 32 | bgfx's transient vertex buffer, in MiB, shared by every editor or window in the process |
+| `FUNKGUI_TRANSIENT_VB_MIB` | 4 | bgfx's transient vertex buffer, in MiB, shared by every editor or window in the process (bgfx keeps two of it, and the driver its own). A frame that does not fit is drawn from a buffer of its own, so this is memory against speed, not a limit |
 | `FUNKGUI_WERROR` | ON | `-Werror` on FunkGui's own sources in its tools and tests |
 | `FUNKGUI_WEB` | OFF | Top level only (the `web` preset): Emscripten's toolchain, from `em-config` if none is given |
 

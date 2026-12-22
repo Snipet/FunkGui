@@ -732,10 +732,17 @@ namespace funkgui
         //    after all open editors have submitted. Not while the window waits for its framebuffer (v0.24.0, Windows:
         //    BgfxContext::drawable()): its view would draw into the primary's backbuffer.
         bool shown = false;
+        bool held = false;
         if (canSubmit)
         {
-            if (sink_.submit(list, ctx.viewIdFor(renderView_), ctx.framebufferFor(renderView_), physW_, physH_)
-                == BgfxSink::Result::droppedOverflow)
+            const BgfxSink::Result submitted =
+                sink_.submit(list, ctx.viewIdFor(renderView_), ctx.framebufferFor(renderView_), physW_, physH_);
+            held = submitted == BgfxSink::Result::held;
+            if (held)
+            {
+                // v0.30.0: bgfx grows first (gpu/BgfxSink.h); the editor keeps its picture and draws at the next tick.
+            }
+            else if (submitted == BgfxSink::Result::droppedOverflow)
                 onOverflow();
             else
                 shown = reachesScreen;
@@ -743,13 +750,15 @@ namespace funkgui
         if (shown)
             gate_->drawn(state, true);
         else if (canSubmit)
-            gate_->drawn(state, false);              // occluded or dropped: drawn again once it can be shown
+            gate_->drawn(state, false);              // occluded, held or dropped: drawn again once it can be shown
         else
             gate_->lost();                           // nothing reached the window: drawn once it has a framebuffer
         drawnList_ = list;                           // capacity kept
-        ++diag_.frames;
+        if (!held)
+            ++diag_.frames;
         result.submitted = true;
         finishFrame(firstFrame, result);
+        result.wantsFullRate = result.wantsFullRate || held;
         return result;
     }
 

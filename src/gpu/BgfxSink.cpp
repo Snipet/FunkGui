@@ -1,5 +1,6 @@
 #include <funkgui/gpu/BgfxSink.h>
 
+#include "DrawBudget.h"
 #include "GradientGpu.h"
 #include "ImageGpu.h"
 #include "ShaderLibraryDetail.h"
@@ -26,6 +27,8 @@
 // in the same order; a frame drawn as vertices is the code below as it was.
 // v0.29.0: text runs are text primitives over the dynamic glyph atlas (src/gpu/TextGpu.h), drawn in the order
 // funkgui::coalesceText gives, which is drawSteps' for a frame without runs.
+// v0.30.0: a frame the transient buffer has no room for is drawn from buffers of its own, and one of more draw calls
+// than bgfx has room for is held until it has (gpu/BgfxSink.h "Spilled frames", Result::held).
 
 namespace funkgui
 {
@@ -68,6 +71,29 @@ namespace funkgui
 
         // v0.29.0: BgfxSink::totalSkipped(), over every sink of the process.
         std::atomic<uint32_t> gGradientsNotDrawn{ 0 }, gWithoutAtlas{ 0 }, gStaleRuns{ 0 };
+
+        bool refuseSpill = false;                    // v0.30.0: BgfxSink::setTestRefusals
+
+        // v0.30.0: a buffer for one frame, with a copy of `bytes` bytes at `data`; the caller destroys it once the
+        // frame's draw calls are made, and bgfx keeps it until it has run them.
+        bgfx::VertexBufferHandle spillBuffer(const void* data, std::size_t bytes, const bgfx::VertexLayout& layout)
+        {
+            return bgfx::createVertexBuffer(bgfx::copy(data, static_cast<uint32_t>(bytes)), layout);
+        }
+
+        // An instance record as a vertex layout: only its stride counts (the shader reads i_data0..4 by offset).
+        bgfx::VertexLayout recordLayout()
+        {
+            bgfx::VertexLayout l;
+            l.begin()
+                .add(bgfx::Attrib::TexCoord0, 4, bgfx::AttribType::Float)
+                .add(bgfx::Attrib::TexCoord1, 4, bgfx::AttribType::Float)
+                .add(bgfx::Attrib::TexCoord2, 4, bgfx::AttribType::Float)
+                .add(bgfx::Attrib::TexCoord3, 4, bgfx::AttribType::Float)
+                .add(bgfx::Attrib::TexCoord4, 4, bgfx::AttribType::Float)
+                .end();
+            return l;
+        }
     }
 
     BgfxSink::Skipped BgfxSink::totalSkipped() noexcept
@@ -86,6 +112,7 @@ namespace funkgui
         gradients::gpu::refuseForTesting(r.gradientProgram);
         fonts::gpu::refuseForTesting(r.glyphAtlas);
         gradients::gpu::refuseBatchForTesting(r.gradientBatch, r.gradientTable);
+        refuseSpill = r.spill;
     }
 
     bool BgfxSink::gradientBatchReady() noexcept { return gradients::gpu::batchReady(); }
@@ -112,14 +139,23 @@ namespace funkgui
         bgfx::setViewRect(view, 0, 0, px16(physW), px16(physH));
         bgfx::setViewClear(view, BGFX_CLEAR_COLOR, clearRgba(info.clear));
         bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
-        bgfx::touch(view);                           // the clear happens even when nothing is drawn
-
         lastVertices_ = 0;
         lastDraws_ = 0;
         lastBytes_ = 0;
+        lastSpill_ = 0;
         lastSkipped_ = Skipped{};
         lastGradientCalls_ = GradientCalls{};
         images::gpu::sweep();                        // v0.20.0: textures of removed or replaced pictures go
+
+        // v0.30.0: room for this frame's draw calls, or it is held before anything of it reaches bgfx, the touch
+        // included, which would clear the window (gpu/BgfxSink.h Result::held). At most one call a step, a batched
+        // gradient run's counted as if it were not, and the touch.
+        drawSteps(list, steps_);
+        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
+        if (!draws::gpu::reserve(static_cast<uint32_t>(plan_.size()) + 1u) && ++heldInARow_ <= kMaxHeld)
+            return Result::held;
+        heldInARow_ = 0;
+        bgfx::touch(view);                           // the clear happens even when nothing is drawn
         if (list.prims.empty() && list.shaders.empty() && list.images.empty() && list.gradients.empty()
             && list.textRuns.empty())
             return Result::empty;
@@ -156,8 +192,6 @@ namespace funkgui
                 for (uint32_t i = 0; i < r.count && static_cast<std::size_t>(r.first) + i < list.runGlyphs.size(); ++i)
                     instances_.push_back(instance(glyphOf(r, list.runGlyphs[static_cast<std::size_t>(r.first) + i])));
         const auto primInstances = asInstances ? static_cast<uint32_t>(instances_.size()) : 0u;
-        drawSteps(list, steps_);
-        coalesceText(list, steps_, plan_);           // v0.29.0: labels join one draw call (canvas/Expand.h)
 
         // v0.29.0: the gradient runs (gpu/BgfxSink.h "Gradient runs"): which gradient steps of the plan draw in a
         // batched call, each with its record after the primitives' and its table row. Nothing without gradients.
@@ -316,26 +350,67 @@ namespace funkgui
                     slot = -1;
             fits = room();
         }
+        // v0.30.0: the buffers of a frame that does not fit, its own (gpu/BgfxSink.h "Spilled frames").
+        bgfx::VertexBufferHandle spilledRecords = BGFX_INVALID_HANDLE, spilledVertices = BGFX_INVALID_HANDLE;
+        const auto dropSpill = [&]
+        {
+            if (bgfx::isValid(spilledRecords))
+                bgfx::destroy(spilledRecords);       // bgfx frees them after the frame that reads them
+            if (bgfx::isValid(spilledVertices))
+                bgfx::destroy(spilledVertices);
+        };
         if (!fits)
         {
-            // The whole frame is one batch, so an exhausted buffer drops everything rather than one class of
-            // widget. Counted, never silent (02 §4.5).
-            ++overflows_;
-            return Result::droppedOverflow;
+            const uint64_t recordBytes = uint64_t{ nInstances } * sizeof(Inst);
+            const uint64_t vertexBytes = uint64_t{ n } * sizeof(Vtx);
+            bool spilled = !refuseSpill && recordBytes + vertexBytes <= kMaxSpillBytes;
+            if (spilled && nInstances > 0)
+            {
+                spilledRecords = spillBuffer(instances_.data(), static_cast<std::size_t>(recordBytes), recordLayout());
+                spilled = bgfx::isValid(spilledRecords);
+            }
+            if (spilled && n > 0)
+            {
+                spilledVertices = spillBuffer(scratch_.data(), static_cast<std::size_t>(vertexBytes), ctx.layout());
+                spilled = bgfx::isValid(spilledVertices);
+            }
+            if (!spilled)
+            {
+                // The whole frame is one batch, so a frame without its buffers drops everything rather than one class
+                // of widget. Counted, never silent (02 §4.5).
+                dropSpill();
+                ++overflows_;
+                return Result::droppedOverflow;
+            }
+            lastSpill_ = static_cast<uint32_t>(recordBytes + vertexBytes);
         }
 
         bgfx::InstanceDataBuffer idb{};
-        if (nInstances > 0)
+        if (fits && nInstances > 0)
         {
             bgfx::allocInstanceDataBuffer(&idb, nInstances, static_cast<uint16_t>(kInstanceBytes));
             std::memcpy(idb.data, instances_.data(), static_cast<size_t>(nInstances) * sizeof(Inst));
         }
         bgfx::TransientVertexBuffer tvb{};
-        if (n > 0)
+        if (fits && n > 0)
         {
             bgfx::allocTransientVertexBuffer(&tvb, n, ctx.layout());
             std::memcpy(tvb.data, scratch_.data(), static_cast<size_t>(n) * sizeof(Vtx));
         }
+        const auto setVertices = [&](uint32_t first, uint32_t count)
+        {
+            if (fits)
+                bgfx::setVertexBuffer(0, &tvb, first, count);
+            else
+                bgfx::setVertexBuffer(0, spilledVertices, first, count);
+        };
+        const auto setRecords = [&](uint32_t first, uint32_t count)
+        {
+            if (fits)
+                bgfx::setInstanceDataBuffer(&idb, first, count);
+            else
+                bgfx::setInstanceDataBuffer(spilledRecords, first, count);
+        };
         const float* unorm8 = unorm8Values();
 
         const float viewSize[4] = { static_cast<float>(info.logicalW), static_cast<float>(info.logicalH), 1.0f / dpi,
@@ -365,8 +440,8 @@ namespace funkgui
             bgfx::setUniform(u.pos, sh.pos, static_cast<uint16_t>(Gradient::kMaxStops));
             bgfx::setUniform(u.col, sh.col, static_cast<uint16_t>(Gradient::kMaxStops));
             bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
-            bgfx::setVertexBuffer(0, &tvb, gradientVertices + index * static_cast<uint32_t>(kVerticesPerPrim),
-                                  static_cast<uint32_t>(kVerticesPerPrim));
+            setVertices(gradientVertices + index * static_cast<uint32_t>(kVerticesPerPrim),
+                        static_cast<uint32_t>(kVerticesPerPrim));
             bgfx::setState(kState);
             bgfx::submit(view, program);
             ++lastDraws_;
@@ -418,7 +493,7 @@ namespace funkgui
                     bgfx::setTexture(0, gradients::gpu::tableSampler(), texture);
                     bgfx::setVertexBuffer(0, ctx.quad());
                     bgfx::setIndexBuffer(ctx.quadIndices());
-                    bgfx::setInstanceDataBuffer(&idb, primInstances + first, end - first + 1u);
+                    setRecords(primInstances + first, end - first + 1u);
                     bgfx::setState(kState);
                     bgfx::submit(view, batchProgram);
                     ++lastDraws_;
@@ -450,14 +525,14 @@ namespace funkgui
                     bgfx::setUniform(ctx.uUnorm8(), unorm8, kUnorm8Vec4s);
                     bgfx::setVertexBuffer(0, ctx.quad());
                     bgfx::setIndexBuffer(ctx.quadIndices());
-                    bgfx::setInstanceDataBuffer(&idb, glyphInstances + g0, glyphs);
+                    setRecords(glyphInstances + g0, glyphs);
                     bgfx::setState(kState);
                     bgfx::submit(view, ctx.progUiInstanced());
                 }
                 else
                 {
-                    bgfx::setVertexBuffer(0, &tvb, textVertices + g0 * static_cast<uint32_t>(kVerticesPerPrim),
-                                          glyphs * static_cast<uint32_t>(kVerticesPerPrim));
+                    setVertices(textVertices + g0 * static_cast<uint32_t>(kVerticesPerPrim),
+                                glyphs * static_cast<uint32_t>(kVerticesPerPrim));
                     bgfx::setState(kState);
                     bgfx::submit(view, ctx.progUi());
                 }
@@ -472,7 +547,7 @@ namespace funkgui
                 bgfx::setTexture(0, ctx.sTexColor(), ctx.fontTex());
                 bgfx::setVertexBuffer(0, ctx.quad());
                 bgfx::setIndexBuffer(ctx.quadIndices());
-                bgfx::setInstanceDataBuffer(&idb, step.first, step.count);
+                setRecords(step.first, step.count);
                 bgfx::setState(kState);
                 bgfx::submit(view, ctx.progUiInstanced());
                 ++lastDraws_;
@@ -483,8 +558,8 @@ namespace funkgui
                 // HR's call for call; without shader draws this is the frame's one draw call over every vertex.
                 bgfx::setUniform(ctx.uViewSize(), viewSize);
                 bgfx::setTexture(0, ctx.sTexColor(), ctx.fontTex());
-                bgfx::setVertexBuffer(0, &tvb, step.first * static_cast<uint32_t>(kVerticesPerPrim),
-                                      step.count * static_cast<uint32_t>(kVerticesPerPrim));
+                setVertices(step.first * static_cast<uint32_t>(kVerticesPerPrim),
+                            step.count * static_cast<uint32_t>(kVerticesPerPrim));
                 bgfx::setState(kState);
                 bgfx::submit(view, ctx.progUi());
                 ++lastDraws_;
@@ -514,8 +589,8 @@ namespace funkgui
                 bgfx::setUniform(u.mask, mask);
                 bgfx::setTexture(0, u.sImage, texture);
                 bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
-                bgfx::setVertexBuffer(0, &tvb, imageVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
-                                      static_cast<uint32_t>(kVerticesPerPrim));
+                setVertices(imageVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
+                            static_cast<uint32_t>(kVerticesPerPrim));
                 bgfx::setState(kState);
                 bgfx::submit(view, program);
                 ++lastDraws_;
@@ -554,8 +629,8 @@ namespace funkgui
             bgfx::setUniform(shaders::detail::uParams(), s.params, 4);
             shaders::detail::bindTextures(s.id);     // 0.25.0: its samplers' textures; none without samplers
             bgfx::setScissor(px16(px.x), px16(px.y), px16(px.w), px16(px.h));
-            bgfx::setVertexBuffer(0, &tvb, primVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
-                                  static_cast<uint32_t>(kVerticesPerPrim));
+            setVertices(primVertices + step.first * static_cast<uint32_t>(kVerticesPerPrim),
+                        static_cast<uint32_t>(kVerticesPerPrim));
             bgfx::setState(kState);
             bgfx::submit(view, program);
             ++lastDraws_;
@@ -563,6 +638,7 @@ namespace funkgui
         for (uint32_t t = 0; t < tableCount; ++t)
             if (bgfx::isValid(table[t]))
                 bgfx::destroy(table[t]);             // bgfx frees it after the frame that reads it
+        dropSpill();
         lastVertices_ = n + primInstances * static_cast<uint32_t>(kVerticesPerPrim);
         lastBytes_ = n * static_cast<uint32_t>(sizeof(Vtx)) + nInstances * static_cast<uint32_t>(kInstanceBytes);
         lastGeometry_ = asInstances ? Geometry::instances : Geometry::vertices;

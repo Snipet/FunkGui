@@ -179,7 +179,13 @@ namespace funkgui
             // The frame, exactly as an editor submits it (its clear, its draw calls), then the copy and the read. An
             // overflow still touched the view (its clear), so the frames run whatever submit() said.
             BgfxSink sink;
-            const BgfxSink::Result submitted = sink.submit(list, drawView, fb, w, h);
+            BgfxSink::Result submitted = sink.submit(list, drawView, fb, w, h);
+            while (submitted == BgfxSink::Result::held)   // v0.30.0: at most BgfxSink::kMaxHeld times
+            {
+                bgfx::frame();
+                ctx.afterFrame();
+                submitted = sink.submit(list, drawView, fb, w, h);
+            }
             bgfx::setViewFrameBuffer(blitView, fb);  // never the default backbuffer: the primary editor's drawable
             bgfx::touch(blitView);
             bgfx::blit(blitView, readback, 0, 0, colour);

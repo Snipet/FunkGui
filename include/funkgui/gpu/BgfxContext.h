@@ -27,7 +27,16 @@
 //
 // The font texture is FontService's CPU atlas uploaded once (the same bake every Canvas and HeadlessHost reads, so
 // a live frame and a headless frame share glyph metrics and UVs), and the transient vertex buffer is sized from
-// configure() (default FUNKGUI_TRANSIENT_VB_BYTES = 32 MiB, 02 §4.5) instead of bgfx's compiled 6 MiB.
+// configure() (default FUNKGUI_TRANSIENT_VB_BYTES, 02 §4.5: 32 MiB before v0.30.0, 4 MiB since) instead of bgfx's
+// compiled 6 MiB.
+//
+// v0.30.0, bgfx's memory: bgfx allocates for the frame it could be asked for, twice (it keeps two copies of a frame),
+// and its compiled limits are a game's: room for 65,535 draw calls, 8 encoders of 1 MiB of uniforms, a 2 MiB transient
+// index buffer FunkGui never uses. It is started with room for 4,096 draw calls, one encoder (everything is on one
+// thread) of 256 KiB, which bgfx grows as needed, 64 KiB of transient indices and 4 MiB of transient vertices. Nothing
+// is drawn less for it: a frame of more draw calls is held until bgfx has grown (gpu/BgfxSink.h Result::held), and one
+// of more vertices is drawn from a buffer of its own (gpu/BgfxSink.h "Spilled frames"). A consumer that calls bgfx
+// itself beside FunkGui has these limits too: no bgfx::begin() on another thread.
 //
 // v0.26.0: the UI program's instanced twin. With the UI program it makes progUiInstanced() (shaders/vs_ui_inst.sc
 // with fs_ui.sc), the unit quad its instances share (quad(): the corners (0, 0), (1, 0), (1, 1), (0, 1) as Position,
@@ -43,7 +52,7 @@
 #include <cstdint>
 
 #ifndef FUNKGUI_TRANSIENT_VB_BYTES                   // FunkGui::gpu defines it from FUNKGUI_TRANSIENT_VB_MIB (02 §1.7)
-  #define FUNKGUI_TRANSIENT_VB_BYTES (32 << 20)
+  #define FUNKGUI_TRANSIENT_VB_BYTES (4 << 20)
 #endif
 
 namespace funkgui
@@ -55,7 +64,8 @@ namespace funkgui
 
         // Budgets (A §6.4.7). transientVbBytes is bgfx::Init::limits.maxTransientVbSize: shared by every editor in
         // the process for one bgfx::frame(), 80 B per primitive drawn as an instance (v0.26.0) and 384 B per one drawn
-        // as vertices (02 §4.5), plus 384 B per shader or image draw. maxWindows is clamped to 1..kMaxWindows; it
+        // as vertices (02 §4.5), plus 384 B per shader or image draw; a frame it has no room for is drawn from a
+        // buffer of its own (v0.30.0, gpu/BgfxSink.h). maxWindows is clamped to 1..kMaxWindows; it
         // counts windows, never the null window's registrations (v0.23.1). instancing (v0.26.0): primitives as
         // instances where bgfx can (instancing() above); false draws them as expand()'s vertices, as before v0.26.0
         // (the same pixels, more bytes). It applies at once, from the next BgfxSink::submit().

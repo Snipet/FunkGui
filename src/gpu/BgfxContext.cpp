@@ -2,6 +2,7 @@
 
 #include "BgfxContextDetail.h"
 #include "BgfxReset.h"
+#include "DrawBudget.h"
 #include "GradientGpu.h"
 #include "TextGpu.h"
 #include "ImageGpu.h"
@@ -94,6 +95,10 @@ namespace funkgui
         constexpr float kQuad[8] = { 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f };
         constexpr uint16_t kQuadIndices[6] = { 0, 1, 2, 0, 2, 3 };
         constexpr uint16_t kUnorm8Vec4s = 64;        // the 256 values of canvas/Expand.h unorm8Values, four a vec4
+
+        // v0.30.0: what bgfx starts with (the header, "bgfx's memory").
+        constexpr uint32_t kUniformBytes = 256u << 10;          // grown by bgfx when a frame needs more
+        constexpr uint32_t kTransientIndexBytes = 64u << 10;    // FunkGui allocates none
     }
 
     BgfxContext& BgfxContext::get()
@@ -168,9 +173,17 @@ namespace funkgui
         // one for a while.
         init.resolution.reset   = detail::kBgfxResetFlags;
         // One transient vertex buffer for every editor in the process per
-        // frame (02 §4.5): 32 MiB by default against bgfx's compiled 6 MiB, so
-        // a crossfading frame in each of 12 open editors still fits.
+        // frame (02 §4.5), 4 MiB by default (v0.30.0; 32 before): room for
+        // 50,000 primitives as instances. A frame that does not fit is drawn
+        // from a buffer of its own (gpu/BgfxSink.h "Spilled frames").
         init.limits.maxTransientVbSize = config_.transientVbBytes;
+        // v0.30.0: the rest of what bgfx allocates up front (the header). The draw calls' room grows when BgfxSink
+        // asks (DrawBudget.h) and, observed over 2^32 frames, never shrinks, so that DrawBudget knows it.
+        init.limits.numDrawCalls = detail::DrawBudget::kStart;
+        init.limits.numDrawCallPeakFrames = UINT32_MAX;
+        init.limits.maxEncoders = 1;
+        init.limits.minUniformBufferSize = kUniformBytes;
+        init.limits.maxTransientIbSize = kTransientIndexBytes;
         if (!bgfx::init(init))
             return false;
         // The shaders are this renderer's alone: anything else (a consumer's bgfx built otherwise, a fallback) is a
@@ -181,6 +194,7 @@ namespace funkgui
             return false;
         }
 
+        draws::gpu::start();
         activeTransientVbBytes_ = config_.transientVbBytes;
         primaryW_ = physW;
         primaryH_ = physH;
@@ -276,6 +290,7 @@ namespace funkgui
         images::gpu::releaseGpu();
         gradients::gpu::releaseGpu();                // v0.29.0: the gradient program likewise (src/gpu/GradientGpu.h)
         fonts::gpu::releaseGpu();                    // v0.29.0: the dynamic glyph atlas's texture (src/gpu/TextGpu.h)
+        draws::gpu::releaseGpu();                    // v0.30.0: the placeholders' target (DrawBudget.h)
         drop(progUiInst_);                           // v0.26.0, before the fragment shader it shares
         drop(vsUiInst_);
         drop(quad_);

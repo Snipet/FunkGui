@@ -20,6 +20,7 @@
 
 #include <funkgui/core/Env.h>
 #include <funkgui/gpu/BgfxContext.h>
+#include <funkgui/gpu/BgfxSink.h>
 #include <funkgui/gpu/EditorHost.h>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -155,6 +156,11 @@ namespace
                     funkgui::BgfxContext::Config c = funkgui::BgfxContext::get().config();
                     c.transientVbBytes = static_cast<uint32_t>(bytes);
                     funkgui::BgfxContext::get().configure(c);
+                    // v0.30.0: a frame that does not fit is drawn from buffers of its own; refused here, it is
+                    // dropped, which is what this switch is for.
+                    funkgui::BgfxSink::TestRefusals refusals;
+                    refusals.spill = true;
+                    funkgui::BgfxSink::setTestRefusals(refusals);
                 }
             }
 

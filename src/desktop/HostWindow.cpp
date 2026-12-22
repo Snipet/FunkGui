@@ -887,7 +887,7 @@ namespace funkgui::desktop::detail
         // bgfx owes frames (a resized secondary window's framebuffer on Windows, a closed window's view): the turn runs
         // them now, not an idle period later; and a size the watch coalesced is drawn by the next turn.
         const auto& ctx = BgfxContext::get();
-        if (owesSize || (ctx.valid() && (ctx.framePending() || (awaitingDrawable && ctx.drawable(nwh)))))
+        if (owesSize || heldFrame || (ctx.valid() && (ctx.framePending() || (awaitingDrawable && ctx.drawable(nwh)))))
             return 0.0;
         const double period = cadence.wantedFullRate() ? web::FrameCadence::kFullMinMs : web::FrameCadence::kIdleMinMs;
         return std::min(lastFrameMs + period - now, lastIdleMs + kIdlePeriodMs - now);
@@ -897,7 +897,7 @@ namespace funkgui::desktop::detail
     {
         if (!open_)
             return false;
-        if (pinned() || owesSize)
+        if (pinned() || owesSize || heldFrame)
             return true;
         // A window that could not draw while its framebuffer was being made draws as soon as it can.
         const auto& ctx = BgfxContext::get();
@@ -1032,6 +1032,7 @@ namespace funkgui::desktop::detail
         } guard(p.inFrame);
 
         owesSize = false;                            // a coalesced size: this frame reads the latest one
+        const bool again = std::exchange(heldFrame, false);   // drawn whatever the Panel says now (step 5)
         const float dt = cadence.advance(now);
         prevFrameMs = framed ? lastFrameMs : now;
         lastFrameMs = now;
@@ -1122,7 +1123,7 @@ namespace funkgui::desktop::detail
         state.fonts = fonts::generation();
         menu.setBounds(static_cast<float>(logicalW), static_cast<float>(logicalH));
         const bool always = firstFrame || fixedClock || !kKeepsFrame;
-        const bool forced = always || menu.revision() != menuDrawn || gate.mustDraw(state, reachesScreen);
+        const bool forced = always || again || menu.revision() != menuDrawn || gate.mustDraw(state, reachesScreen);
         const auto finish = [this]
         {
             if (open_)
@@ -1191,8 +1192,10 @@ namespace funkgui::desktop::detail
 
         // Submit into the window's view (view 0 and the default backbuffer for the primary). The loop presents.
         bool shown = false;
-        if (sink.submit(list, ctx.viewIdFor(nwh), ctx.framebufferFor(nwh), physW, physH)
-            == BgfxSink::Result::droppedOverflow)
+        const BgfxSink::Result submitted = sink.submit(list, ctx.viewIdFor(nwh), ctx.framebufferFor(nwh), physW, physH);
+        if (submitted == BgfxSink::Result::held)
+            heldFrame = true;                        // v0.30.0: bgfx grows first; the window keeps its picture so long
+        else if (submitted == BgfxSink::Result::droppedOverflow)
             ++diag.overflows;
         else
             shown = reachesScreen;
@@ -1200,7 +1203,8 @@ namespace funkgui::desktop::detail
         drawnList = list;                            // capacity kept
         drawnFonts = state.fonts;
         haveDrawn = true;
-        ++diag.frames;
+        if (!heldFrame)
+            ++diag.frames;
 
         // 7. Full rate only while something moves.
         finish();
@@ -2153,7 +2157,13 @@ namespace funkgui::desktop::detail
         // The frame as the window got it (its clear, its draw calls), then the copy and the read. No window's view is
         // touched in these frames, so bgfx presents nothing into them and their pictures stay.
         BgfxSink offscreen;
-        const BgfxSink::Result submitted = offscreen.submit(drawnList, drawView, fb, pw, ph);
+        BgfxSink::Result submitted = offscreen.submit(drawnList, drawView, fb, pw, ph);
+        while (submitted == BgfxSink::Result::held)  // v0.30.0: at most BgfxSink::kMaxHeld times
+        {
+            bgfx::frame();
+            ctx.afterFrame();
+            submitted = offscreen.submit(drawnList, drawView, fb, pw, ph);
+        }
         bgfx::setViewFrameBuffer(blitView, fb);      // never the default backbuffer, the primary window's
         bgfx::touch(blitView);
         bgfx::blit(blitView, readback, 0, 0, colour);

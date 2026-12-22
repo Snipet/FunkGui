@@ -587,6 +587,11 @@ int main(int argc, char** argv)
             P.eq("overflow.lists", one.prims.size() == 1 && eleven.prims.size() == 11 && twelve.prims.size() == 12
                                        && forty.prims.size() == 40 && quads.prims.size() == 45
                                        && quads.images.size() == 2, 1);
+            // v0.30.0: a frame that does not fit is drawn from buffers of its own (fg.desktop.limits); these rows are
+            // about the frame that cannot be, so bgfx "refuses" those buffers.
+            BgfxSink::TestRefusals refusals;
+            refusals.spill = true;
+            BgfxSink::setTestRefusals(refusals);
             using R = BgfxSink::Result;
             const auto submit = [&](const PrimList& l) { return sink.submit(l, kDrawView, t.fb, S::kW, S::kH); };
             const uint32_t before = sink.overflowCount();
@@ -617,6 +622,7 @@ int main(int argc, char** argv)
                  submit(twelve) == R::submitted && sink.lastUploadBytes() == 12u * 80u
                      && sink.overflowCount() == before + 3, 1);
             bgfx::frame();
+            BgfxSink::setTestRefusals({});
         }
         t.drop();
         if (acquired)

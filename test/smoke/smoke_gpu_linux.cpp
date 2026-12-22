@@ -130,7 +130,7 @@ int main(int argc, char** argv)
 
     // ---- build seams ------------------------------------------------------------------------------------------------
     P.eq("build.has_bgfx", FUNKGUI_HAS_BGFX, 1);
-    P.eq("build.transient_vb_bytes", static_cast<int64_t>(FUNKGUI_TRANSIENT_VB_BYTES), int64_t{ 32 } << 20);
+    P.eq("build.transient_vb_bytes", static_cast<int64_t>(FUNKGUI_TRANSIENT_VB_BYTES), int64_t{ 4 } << 20);
 
     // ---- linux/NativeSurface.cpp and linux/DisplayLink.cpp without a window -----------------------------------------
     P.eq("surface.refuses_null_parent", funkgui::createRenderView(nullptr, 0, 0, 10, 10) == nullptr, 1);

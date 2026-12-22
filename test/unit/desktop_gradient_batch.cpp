@@ -24,7 +24,7 @@
 //              pixels of off (gradient runs are opt-in: gpu/BgfxSink.h)
 //   config.*   BgfxContext::Config::instancing off: no gradient drawn instanced either
 //   overflow.* the transient buffer filled until a frame's vertices fit and its records do not: drawn one call each
-//              (not dropped); 1 KiB fuller, dropped
+//              (not dropped); 1 KiB fuller, drawn from buffers of its own (v0.30.0), dropped when those are refused
 //   open.batched_program  required where the renderer is Metal, Direct3D 11 or Vulkan with instancing, a sampled
 //              RGBA32F 2D texture and the context's quad; elsewhere a note names what is missing
 
@@ -658,7 +658,13 @@ int main(int argc, char** argv)
             };
         };
         const Shot tight = shoot(batched, list, 1.0f, fill(vertexBytes + 1024u));
-        const Shot full = shoot(batched, list, 1.0f, fill(vertexBytes > 1024u ? vertexBytes - 1024u : 0u));
+        const auto tooFull = fill(vertexBytes > 1024u ? vertexBytes - 1024u : 0u);
+        BgfxSink::TestRefusals refusals;
+        refusals.spill = true;                       // v0.30.0: else drawn from a buffer of its own (below)
+        BgfxSink::setTestRefusals(refusals);
+        const Shot full = shoot(batched, list, 1.0f, tooFull);
+        BgfxSink::setTestRefusals({});
+        const Shot spilled = shoot(batched, list, 1.0f, tooFull);
         std::printf("NOTE     overflow: %u bytes of vertices; with room for them and 1 KiB more: %s, %u gradient calls "
                     "(%u batched); with 1 KiB less: %s\n",
                     static_cast<unsigned>(vertexBytes),
@@ -670,7 +676,12 @@ int main(int argc, char** argv)
                   && tight.calls.drawCalls == 60 && tight.calls.tables == 0 && compare(tight, b).most == 0,
               "a frame whose runs' records do not fit draws its gradients one call each, the reference's pixels");
         claim(P, "overflow.too_full_dropped", full.result == BgfxSink::Result::droppedOverflow,
-              "a frame whose vertices do not fit is still dropped (the fill is where the row says)");
+              "a frame whose vertices do not fit is dropped when bgfx refuses its own buffers (the fill is where the "
+              "row says)");
+        claim(P, "overflow.too_full_spilled",
+              spilled.result == BgfxSink::Result::submitted && spilled.calls.batchedCalls == 0
+                  && spilled.calls.drawCalls == 60 && compare(spilled, b).most == 0,
+              "and drawn from them otherwise, one call each, the reference's pixels");
     }
 
     host.close();

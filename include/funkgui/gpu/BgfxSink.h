@@ -104,9 +104,22 @@
 // instancing is off or unavailable, or when one of its primitives is not instanceable (canvas/Expand.h: a kind that
 // is not an integer 0..255, which no Canvas records). lastGeometry() says which, lastUploadBytes() what it copied.
 //
-// The transient buffer is shared by every editor in the process for one bgfx::frame(). When this frame does not fit,
-// nothing is drawn, nothing is taken from the buffer (v0.26.0: room for the records and the vertices together is
-// checked before either is allocated, so a later editor's frame may still fit) and submit() returns droppedOverflow
+// v0.30.0, "Spilled frames": the transient buffer is shared by every editor in the process for one bgfx::frame(). A
+// frame that does not fit takes nothing from it (v0.26.0: room for the records and the vertices together is checked
+// before either is allocated, so a later editor's frame may still fit) and is drawn from vertex buffers of its own,
+// made for that frame and destroyed after it: the same draw calls and the same pixels (lastSpillBytes() says so).
+// Before, such a frame was dropped. Gradient runs still give up their records first (above).
+//
+// v0.30.0, Result::held: bgfx has room for a number of draw calls a frame, shared by every editor, and grows it only
+// for later frames (src/gpu/DrawBudget.h). A frame that needs more is not submitted at all: its view is not even
+// touched, so the window keeps the picture it has, and submit() returns held, having asked bgfx to grow. The caller
+// runs bgfx::frame() and submits the frame again (twice at most in practice: bgfx keeps two copies of a frame). After
+// kMaxHeld frames in a row a sink submits whatever bgfx does with it, so nobody waits for ever. FunkGui's hosts and
+// pictures do all this; only code that calls submit() itself has to handle it, and only for a frame of thousands of
+// draw calls (kStart in DrawBudget.h).
+//
+// When a frame can be neither (it is larger than kMaxSpillBytes, or bgfx refuses the buffers), nothing of it is drawn
+// but its clear, and submit() returns droppedOverflow
 // (HR dropped the frame silently, SdfCanvas.cpp:322-329); the caller makes it visible (EditorHost:
 // Diagnostics::overflows, a GPU_LOG line, a Debug assertion and the next dump's "overflow N"). Message thread; bgfx
 // must be initialised (BgfxContext::valid()).
@@ -124,7 +137,15 @@ namespace funkgui
     class BgfxSink
     {
     public:
-        enum class Result : uint8_t { submitted, empty, droppedOverflow };
+        enum class Result : uint8_t
+        {
+            submitted,
+            empty,
+            droppedOverflow,
+            held,                                    // v0.30.0: submit it again after the next bgfx::frame()
+        };
+        static constexpr uint64_t kMaxSpillBytes = uint64_t{ 64 } << 20;   // v0.30.0: a spilled frame's buffers
+        static constexpr int kMaxHeld = 8;                                 // v0.30.0: frames in a row a sink holds
 
         // v0.26.0: how a frame's primitives reached the GPU (the header): one instance each, or six vertices each.
         enum class Geometry : uint8_t { instances, vertices };
@@ -153,6 +174,9 @@ namespace funkgui
         // (v0.29.0: and gradient draw, plus 80 per gradient draw of a batched run; its table is not counted).
         Geometry lastGeometry() const noexcept { return lastGeometry_; }
         uint32_t lastUploadBytes() const noexcept { return lastBytes_; }
+        // v0.30.0: those of them that went into buffers of the frame's own instead, all or none (the header, "Spilled
+        // frames"): 0 for a frame that fitted.
+        uint32_t lastSpillBytes() const noexcept { return lastSpill_; }
 
         // ---- v0.29.0 additions: the optional resources and stale text, made visible --------------------------------
         // The gradient program and the dynamic glyph atlas's texture are optional: when bgfx refuses either (or a
@@ -182,6 +206,7 @@ namespace funkgui
             bool glyphAtlas = false;
             bool gradientBatch = false;              // v0.29.0: the batched gradient program, as bgfx refusing it
             bool gradientTable = false;              // v0.29.0: every gradient table texture, likewise
+            bool spill = false;                      // v0.30.0: a spilled frame's buffers, so that it is dropped
         };
         static void setTestRefusals(const TestRefusals&) noexcept;
 
@@ -218,6 +243,8 @@ namespace funkgui
         uint32_t lastVertices_ = 0;
         uint32_t lastDraws_ = 0;
         uint32_t lastBytes_ = 0;
+        uint32_t lastSpill_ = 0;                     // v0.30.0
+        int      heldInARow_ = 0;                    // v0.30.0
         Geometry lastGeometry_ = Geometry::instances;
         Skipped  lastSkipped_{};
         // v0.29.0: gradient runs (the header).

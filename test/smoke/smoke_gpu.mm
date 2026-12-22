@@ -35,7 +35,7 @@ int main(int argc, char** argv)
 
     // ---- build seams ------------------------------------------------------------------------------------------------
     P.eq("build.has_bgfx", FUNKGUI_HAS_BGFX, 1);
-    P.eq("build.transient_vb_bytes", static_cast<int64_t>(FUNKGUI_TRANSIENT_VB_BYTES), int64_t{ 32 } << 20);
+    P.eq("build.transient_vb_bytes", static_cast<int64_t>(FUNKGUI_TRANSIENT_VB_BYTES), int64_t{ 4 } << 20);
 
     // ---- NativeSurface.mm / DisplayLink.mm without a window ---------------------------------------------------------
     @autoreleasepool

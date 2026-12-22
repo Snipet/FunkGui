@@ -74,7 +74,7 @@ option(FUNKGUI_BUILD_TOOLS      "Tool targets (EXCLUDE_FROM_ALL; FCompressor set
 option(FUNKGUI_BUILD_TESTS      "FunkGui's own fg.* CTest suite (02 §3.11)"                        ${PROJECT_IS_TOP_LEVEL})
 option(FUNKGUI_ALLOW_OTHER_JUCE "Downgrade the JUCE 8.0.4 check to a warning"                                OFF)
 option(FUNKGUI_WERROR           "-Werror on FunkGui's own sources in FunkGui's own tools and tests"          ON)
-set(FUNKGUI_TRANSIENT_VB_MIB 32 CACHE STRING "bgfx transient vertex buffer, MiB (FUNKGUI_TRANSIENT_VB_BYTES, 02 §4.5)")
+set(FUNKGUI_TRANSIENT_VB_MIB 4 CACHE STRING "bgfx transient vertex buffer, MiB (FUNKGUI_TRANSIENT_VB_BYTES, 02 §4.5)")
 # FUNKGUI_SHADERC (02 §1.7): path to a prebuilt shaderc; a consumer sets it as a normal variable (03 §2.5).
 
 if(NOT FUNKGUI_TRANSIENT_VB_MIB MATCHES "^[1-9][0-9]*$")
