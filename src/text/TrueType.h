@@ -94,8 +94,10 @@ namespace funkgui::detail
         // pad texels inside the bitmap: w = ceil(x1 - x0) + 2 pad, h likewise (FontAtlasSdf's bake places the outline
         // so). 1 when drawn; 0 when the glyph has no outline (a space); -1 when its outline was refused (malformed, or a
         // side would exceed kMaxGlyphSide).
+        // `slant` (v0.30.0) leans the outline to the right by that many units a unit of height, about the baseline,
+        // before anything is measured (fonts::oblique()); 0 is the outline as it is.
         int coverage(uint32_t glyph, float scale, int pad, std::vector<float>& cov, int& w, int& h, float& x0,
-                      float& y0) const;
+                      float& y0, float slant = 0.0f) const;
 
     private:
         struct Impl;
