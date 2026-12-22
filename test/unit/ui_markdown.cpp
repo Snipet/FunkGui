@@ -354,6 +354,11 @@ int main(int argc, char** argv)
         Page p("intro\n\n- [ ] one\n- [X] two\n  1. [ ] three\n");
         const auto boxes = [&] { return count(p.host.accessibility(), funkgui::A11yRole::toggleButton); };
         P.eq("task.boxes", boxes(), 3);
+        std::string titles;
+        for (const funkgui::A11yItem& i : p.host.accessibility())
+            if (i.role == funkgui::A11yRole::toggleButton)
+                titles += i.title + (i.checked ? "+" : "-");
+        P.eq("task.announced", titles == "one-two+three-", 1);
         const auto press = [&](std::string_view s)
         {
             const Rect r = p.box(s);

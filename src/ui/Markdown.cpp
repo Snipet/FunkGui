@@ -1662,8 +1662,13 @@ namespace funkgui::ui
                         lead_.resize(from);
                     if (lead_.find_first_not_of(' ') == std::string::npos)
                         lead_.clear();
-                    e.child(div().type("mditem").role(A11yRole::listItem)
-                                .child(mark(std::move(shownNumber), depth, item, longest)).child(std::move(body)));
+                    Element marker = mark(std::move(shownNumber), depth, item, longest);
+                    if (item.task >= 0)              // a box is announced with its item's text
+                    {
+                        const std::string& s = c_.flat.size() > had ? c_.flat[had]->text : lead_;
+                        marker.label(s.substr(0, stopFloor(s, kMaxA11yLabel)));
+                    }
+                    e.child(div().type("mditem").role(A11yRole::listItem).child(std::move(marker)).child(std::move(body)));
                     ++number;
                 }
                 indent_ = indent;
@@ -1689,7 +1694,7 @@ namespace funkgui::ui
                 });
                 if (task < 0)
                     return e;
-                e.checked(task > 0).role(A11yRole::toggleButton).label("Done");
+                e.checked(task > 0).role(A11yRole::toggleButton);
                 if (c_.opt.onTask)
                 {
                     const size_t at = entry_->begin + item.taskAt;
