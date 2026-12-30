@@ -112,6 +112,14 @@ namespace funkgui::fonts
     void setFallbacks(uint16_t id, std::span<const uint16_t> fallbacks);
     void setGlobalFallbacks(std::span<const uint16_t> fallbacks);
 
+    // v0.30.0: a slanted version of a face, for text that must lean when no italic face was loaded: the same outlines
+    // sheared about the baseline (0.2 to the right a unit of height) before they are rasterised, with the face's
+    // advances, kerning, metrics and fallbacks (setFallbacks on the face sets them for both; a fallback's glyphs stand
+    // upright). `id` may be kBundled. The same id every time it is asked for one face; an oblique face is its own
+    // oblique. It is a face like any other, unnamed; unloading the face it was made of unloads it too. 0 when `id` is not
+    // loaded. A real italic, when there is one, is the better choice.
+    uint16_t oblique(uint16_t id);
+
     // A face's numbers in its font units (FontInfo::unitsPerEm per em).
     struct FontInfo
     {

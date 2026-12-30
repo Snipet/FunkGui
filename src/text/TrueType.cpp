@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 // The one translation unit that compiles stb_truetype (third_party/stb, unmodified; third_party/README.md), and the
@@ -1458,7 +1459,7 @@ namespace funkgui::detail
     }
 
     int TrueTypeFace::coverage(uint32_t glyph, float scale, int pad, std::vector<float>& cov, int& w, int& h,
-                                float& x0, float& y0) const
+                                float& x0, float& y0, float slant) const
     {
         stbtt::stbtt_vertex* v = nullptr;
         const int n = impl_->shape(glyph, &v);
@@ -1469,6 +1470,20 @@ namespace funkgui::detail
         } release{ v };
         if (n < 0)
             return -1;                                       // refused before stb_truetype saw it
+        if (slant != 0.0f)
+            for (int i = 0; i < n; ++i)
+            {
+                const auto lean = [slant](auto& x, int y) {
+                    const float to = static_cast<float>(x) + slant * static_cast<float>(y);
+                    x = static_cast<std::remove_reference_t<decltype(x)>>(
+                        std::lround(std::clamp(to, -32768.0f, 32767.0f)));
+                };
+                lean(v[i].x, v[i].y);
+                if (v[i].type == stbtt::STBTT_vcurve || v[i].type == stbtt::STBTT_vcubic)
+                    lean(v[i].cx, v[i].cy);
+                if (v[i].type == stbtt::STBTT_vcubic)
+                    lean(v[i].cx1, v[i].cy1);
+            }
         float a = 0, b = 0, c = 0, d = 0;
         if (!vertexBounds(v, n, a, b, c, d))
             return 0;

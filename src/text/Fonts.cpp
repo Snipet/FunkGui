@@ -5,6 +5,7 @@
 #include "TrueType.h"
 
 #include <funkgui/media/Bitmap.h>
+#include <funkgui/text/BundledFont.h>
 #include <funkgui/text/FontAtlasSdf.h>
 #include <funkgui/text/TextFit.h>
 
@@ -90,6 +91,8 @@ namespace funkgui::fonts
             std::string name;
             std::shared_ptr<const FaceData> d;
             std::vector<uint16_t> fallbacks;
+            float slant = 0.0f;                              // v0.30.0: oblique()'s lean; 0 for every other face
+            uint16_t oblique = 0;                            // v0.30.0: the leaning face made of this one
             std::unordered_map<uint32_t, uint32_t> cmap;     // codepoint -> glyph (0: none); cleared past its cap
             std::unordered_map<uint32_t, Glyph> glyphs;      // at most the face's glyph count
             std::unordered_map<uint64_t, float> kern;        // (left << 32 | right) -> base px; cleared past its cap
@@ -143,6 +146,7 @@ namespace funkgui::fonts
             std::shared_ptr<const FaceData> d;
             uint16_t face = 0;
             uint32_t glyph = 0;
+            float    slant = 0.0f;                   // v0.30.0: the face's
             int      result = 0;                     // TrueTypeFace::coverage's: 1 drawn, 0 no outline, -1 refused
             int      w = 0, h = 0;
             float    x0 = 0.0f, y0 = 0.0f;
@@ -274,6 +278,7 @@ namespace funkgui::fonts
             std::vector<std::unique_ptr<Face>> faces;        // by id; [0] is always empty (the bundled face)
             uint32_t nextId = 1;
             std::vector<uint16_t> global;
+            uint16_t bundledOblique = 0;                     // v0.30.0: oblique(kBundled)
             Atlas atlas;
 
             Face* face(uint16_t id)
@@ -366,7 +371,7 @@ namespace funkgui::fonts
         {
             gRasterised.fetch_add(1, std::memory_order_relaxed);
             std::vector<float> cov;
-            j.result = j.d->tt.coverage(j.glyph, j.d->scale, kPad, cov, j.w, j.h, j.x0, j.y0);
+            j.result = j.d->tt.coverage(j.glyph, j.d->scale, kPad, cov, j.w, j.h, j.x0, j.y0, j.slant);
             if (j.result != 1)
                 return;
             const int w = j.w, h = j.h;
@@ -552,6 +557,7 @@ namespace funkgui::fonts
                 j.d = f->d;
                 j.face = f->id;
                 j.glyph = gi;
+                j.slant = f->slant;
                 out.push_back(std::move(j));
             }
         }
@@ -647,6 +653,9 @@ namespace funkgui::fonts
             r.faces[id] = std::move(f);
             return id;
         }
+
+        // Under the lock: the leaning face made of `of` (null: of the bundled face), or 0.
+        uint16_t& obliqueOf(Registry& r, Face* of) noexcept { return of != nullptr ? of->oblique : r.bundledOblique; }
 
         // add() with what it may throw (an allocation the sizes it was given cannot make) turned into a refusal. The
         // sizes are bounded before anything is allocated (text/Fonts.h), so this is the last line, not the first: a
@@ -771,15 +780,80 @@ namespace funkgui::fonts
     bool unload(uint16_t id)
     {
         Registry& r = registry();
-        std::unique_ptr<Face> gone;                          // destroyed after the lock is released
+        std::unique_ptr<Face> gone, leaning;                 // destroyed after the lock is released
         {
             const std::lock_guard<std::mutex> lock(r.m);
             if (r.face(id) == nullptr)
                 return false;
             gone = std::move(r.faces[id]);
+            if (r.face(gone->oblique) != nullptr)            // v0.30.0: the face made of it goes with it
+                leaning = std::move(r.faces[gone->oblique]);
+            if (gone->slant != 0.0f)                         // it was made of another one, which can make it again
+            {
+                if (r.bundledOblique == id)
+                    r.bundledOblique = 0;
+                for (auto& f : r.faces)
+                    if (f != nullptr && f->oblique == id)
+                        f->oblique = 0;
+            }
             stale();                                         // v0.29.0: its recorded text is now stale
         }
         return true;
+    }
+
+    uint16_t oblique(uint16_t id)
+    {
+        Registry& r = registry();
+        constexpr float kSlant = 0.2f;                       // about 11 degrees, a usual oblique's
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            {
+                const std::lock_guard<std::mutex> lock(r.m);
+                Face* of = id == kBundled ? nullptr : r.face(id);
+                if (id != kBundled && of == nullptr)
+                    return 0;
+                if (of != nullptr && of->slant != 0.0f)
+                    return id;
+                if (const uint16_t have = obliqueOf(r, of); have != 0)
+                    return have;
+                if (of != nullptr)
+                {
+                    if (r.nextId > 0xFFFFu)
+                        return 0;
+                    auto f = std::make_unique<Face>();
+                    f->d = of->d;
+                    f->slant = kSlant;
+                    f->fallbacks = of->fallbacks;
+                    const auto made = static_cast<uint16_t>(r.nextId);
+                    if (r.faces.size() <= made)
+                        r.faces.resize(static_cast<std::size_t>(made) + 1);
+                    ++r.nextId;
+                    f->id = made;
+                    r.faces[made] = std::move(f);
+                    of->oblique = made;                      // `of` is owned by its slot, which resize() moved
+                    return made;
+                }
+            }
+            // The bundled face is not in the registry: its bytes, read outside the lock, make a face of their own.
+            const auto* p = static_cast<const uint8_t*>(BundledFont::data());
+            const uint16_t made = load(std::span<const uint8_t>(p, BundledFont::size()));
+            if (made == 0)
+                return 0;
+            uint16_t extra = 0;
+            {
+                const std::lock_guard<std::mutex> lock(r.m);
+                Face* f = r.face(made);
+                if (r.bundledOblique == 0 && f != nullptr)
+                {
+                    f->slant = kSlant;                       // nothing was drawn in it yet: no one else has its id
+                    r.bundledOblique = made;
+                    return made;
+                }
+                extra = made;                                // another thread made it meanwhile
+            }
+            unload(extra);
+        }
+        return 0;
     }
 
     bool has(uint16_t id)
@@ -808,6 +882,8 @@ namespace funkgui::fonts
         if (Face* f = r.face(id))
         {
             f->fallbacks.assign(fallbacks.begin(), fallbacks.end());
+            if (Face* o = r.face(f->oblique))
+                o->fallbacks = f->fallbacks;                 // v0.30.0
             stale();                                         // v0.29.0
         }
     }

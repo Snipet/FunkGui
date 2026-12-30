@@ -122,6 +122,7 @@ add_custom_command(TARGET funkgui_example_fonts POST_BUILD    # and the bundled 
 funkgui_add_example(app ASSETS ../fonts/Inter SOURCES app/main.cpp app/NotesView.cpp app/NotesCommands.cpp
                     app/NoteWindow.cpp)
 funkgui_add_example(controls ASSETS ../fonts/Inter)    # Inter and its licence, in assets/controls/
+funkgui_add_example(markdown ASSETS ../fonts/Inter)    # Inter and its licence, in assets/markdown/
 funkgui_add_example(animation ASSETS images/assets)    # spinner.gif, and Inter beside it:
 add_custom_command(TARGET funkgui_example_animation POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PROJECT_SOURCE_DIR}/fonts/Inter/Inter-Regular-Latin.ttf

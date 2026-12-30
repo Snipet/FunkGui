@@ -3,7 +3,7 @@
 Small, complete desktop applications, one subject each. Every example is one C++ file to read top to bottom and copy
 from: a comment that says what it shows and which calls matter, then the `funkgui::Panel` that is the whole UI, then
 a `main()` that opens it in a window with `funkgui::desktop::App`. They need the `desktop` build of FunkGui (no
-JUCE; bgfx and SDL3). Fifteen of them, in the order below; two leave that shape: `app` is a whole application in
+JUCE; bgfx and SDL3). Sixteen of them, in the order below; two leave that shape: `app` is a whole application in
 seven files, and `juce_plugin` is a JUCE plug-in, built with JUCE instead.
 
 ## Building and running
@@ -201,6 +201,17 @@ field keeps its caret and undo across a switch. Look for `checkbox`, `slider` wi
 `popover`, `dialog`, `Element::tooltip` and `disabled`.
 
 ![controls](pictures/controls.png)
+
+### markdown
+
+A Markdown editor with a live preview, and the same preview fed by text that streams in. The left side is a `textArea`,
+the right one `markdown()` of its text: headings, a table, quotes, highlighted code with a Copy button, a link that
+answers in the status line, and an image that is a chart painted by a `canvas()`. A click on a task's box changes the
+text on the left. "Stream it" plays the text a few characters a frame: half-written syntax is shown as what it is about
+to be, and the end stays in view until the reader scrolls up. Select across the preview with a drag, then copy. Look for
+`MarkdownOptions` (`streaming`, `onLink`, `onTask`, `image`, `scrollId`), `View::update` and the rule on `mdquote`.
+
+![markdown](pictures/markdown.png)
 
 ### animation
 

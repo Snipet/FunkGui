@@ -159,6 +159,7 @@ with or without JUCE, and in a browser). The pieces, each with its header's comm
 | [`ui/Components.h`](include/funkgui/ui/Components.h) | buttons, checkboxes, toggles, radios, sliders, text fields, menus, tabs, lists, popovers, dialogs |
 | [`ui/Transition.h`](include/funkgui/ui/Transition.h) | easing curves and CSS-like transitions |
 | [`ui/TextArea.h`](include/funkgui/ui/TextArea.h), [`ui/CodeEditor.h`](include/funkgui/ui/CodeEditor.h) | the multi-line prose field and the code editor |
+| [`ui/Markdown.h`](include/funkgui/ui/Markdown.h), [`text/Markdown.h`](include/funkgui/text/Markdown.h) | Markdown documents, and their parser on its own |
 | [`text/Fonts.h`](include/funkgui/text/Fonts.h) | TrueType and OpenType faces loaded at run time (not `ui` only: the Canvas draws them too) |
 
 The snippets below assume `using namespace funkgui::ui;`. With `using namespace funkgui;` in force as well, a free
@@ -506,6 +507,7 @@ class Settings final : public View
 | Choices | `checkbox`, `toggle`, `radio`, `radioGroup` (one Tab stop, arrows move; an `int` or an enum) |
 | Values | `slider` (`SliderRange{ lo, hi, step }`; drag, keys, wheel), `progress`, `progressIndeterminate` |
 | Text entry | `textInput`, one line (UTF-8, caret, selection, word moves, clipboard, undo, input-method composition; `TextInputOptions{ placeholder, password, maxLength, onSubmit, label }`); `textArea` ([`ui/TextArea.h`](include/funkgui/ui/TextArea.h)), the multi-line prose field; `codeEditor` ([`ui/CodeEditor.h`](include/funkgui/ui/CodeEditor.h)), the code editor |
+| Documents | `markdown` ([`ui/Markdown.h`](include/funkgui/ui/Markdown.h)): [Markdown](#markdown) |
 | Menus | `select` (the host's menu, anchored to the element), `contextMenu` (an `onContextMenu` handler) |
 | Structure | `tabs` (one panel, or every panel kept mounted so each keeps its state across a switch), `separator`, `badge`, `virtualList` (builds only the visible rows: a rebuild costs the same at 1,000 rows and 1,000,000; rows are keyed by their index, and `appear()` on a row: [Transitions](#transitions-and-animation)) |
 | Overlays | `Element::tooltip(text)`, `popover`, `modal`, `dialog` (focus trapped and restored; Escape and a scrim click close), and `cx.overlay(element, OverlayOptions{...})` beneath them: painted above the tree, hit-tested first, placed beside an anchor and kept in the view |
@@ -562,6 +564,44 @@ class Note final : public View
   palette from the View's tokens (`codeKeyword`, `codeType`, `codeComment`, ...; `codeEditorPalette(tokens)`), line
   numbers, find, a minimap; `codeEditorWidget(cx, id)` reaches the widget. It is ASCII-only and shows no input-method
   composition today.
+
+### Markdown
+
+`markdown(cx, id, source, options)` shows a Markdown document as elements: headings, paragraphs, lists, task lists,
+quotes, tables, highlighted code with a Copy button, links and images. The parser is FunkGui's own
+([`text/Markdown.h`](include/funkgui/text/Markdown.h), usable without a View): CommonMark 0.31.2 with GitHub's tables,
+task lists, strikethrough and bare-URL links.
+
+```cpp
+class Preview final : public View
+{
+    std::string source, opened;
+
+    Element build(BuildContext& cx) override
+    {
+        return div().id("page").sizeFull().p(24).overflowYScroll()
+            .child(markdown(cx, "document", source,
+                            { .onLink = [this](const std::string& url) { opened = url; },
+                              .onTask = [this](size_t at, bool on) { source[at] = on ? 'x' : ' '; },
+                              .scrollId = "page" }));
+    }
+};
+```
+
+- **It serves three uses:** a document that does not change (nothing is parsed or laid out again), the live preview of an
+  editor (an edit parses and lays out the blocks it touched) and text that streams in (`streaming = true` until it is
+  complete: half-written syntax at the end is shown as what it is about to be).
+- **The selection crosses blocks**, as a page's in a browser: drag, double and triple press, Shift, Ctrl/Cmd+A and
+  Ctrl/Cmd+C, and it stays on its text while more arrives. `markdownSelection(view, id)` answers it.
+- **The application decides what leaves the document.** A link does nothing without `onLink`, which gets the URL as it was
+  written, whatever its scheme. Images are elements the `image` callback answers with, else their alt text. Raw HTML
+  is shown as text.
+- **Faces:** `MarkdownFonts{ bold, italic, boldItalic, mono }` takes the application's; bold and italic are made from
+  the text's face when they are left out (`fonts::oblique()`), and code is in the bundled monospaced face.
+- **Style** it by element type, like everything else: `sheet.rule("mdheading.h1").textSize(28);`,
+  `sheet.rule("mdquote").borderL(3, rgb(0x2563eb));`. The header lists the types and the two tokens (`link`, `codeBg`).
+- **Cost:** every build makes the whole document's elements, about 0.2 ms per KB of text on the container that built
+  this; show a book a chapter at a time.
 
 ### Transitions and animation
 
@@ -678,7 +718,8 @@ funkgui_add_font(my_app INTER FONTS assets/MyFace-Regular.otf assets/MyFace-OFL.
 
 ### What it is not
 
-- No markup and no CSS text: no HTML, XML or `.css` file is read; selectors are the only text parsed.
+- No markup and no CSS text for the interface: no HTML, XML or `.css` file is read; selectors are the only text parsed.
+  (A document's text can be [Markdown](#markdown), and HTML in it is shown as text.)
 - No browser engine and no JavaScript.
 - No text shaping: one codepoint is one glyph, left to right. Loaded faces give proportional advances and the face's
   kerning, but no ligatures, contextual forms, joining scripts (Arabic, Indic), combining-mark positioning,
@@ -1117,7 +1158,7 @@ into the picture registry:
 
 ## Examples
 
-[`examples/`](examples) holds fifteen complete programs to read top to bottom and copy from: fourteen small ones, one
+[`examples/`](examples) holds sixteen complete programs to read top to bottom and copy from: fifteen small ones, one
 subject and one C++ file each, and `app`, a whole application in seven files ([`examples/README.md`](examples/README.md)
 has each one's guide). They build in the `desktop` configuration (`FUNKGUI_BUILD_EXAMPLES`, ON there by default;
 `juce_plugin` in a JUCE build with bgfx instead):
@@ -1144,6 +1185,7 @@ build-desktop/examples/funkgui_example_canvas --hidden --frames 60 --shot canvas
 | `stylesheet` | a settings screen styled only by a `StyleSheet`: every selector form, specificity, the cascade's layers, token sets swapped at run time |
 | `fonts` | a type specimen: Inter loaded from a file, fallbacks, the system UI face, sizes, weights, tracking, tabular digits, kerning, metrics |
 | `controls` | every component in a project-settings window, value and callback on one plain struct: text fields, `textArea`, `codeEditor`, choices, sliders, selects, tabs, a 100,000-row `virtualList`, tooltips, a popover, a dialog |
+| `markdown` | a Markdown editor with a live preview, the same text streamed in, task boxes that edit the source, a chart as an image |
 | `animation` | transitions inline and from rules, an interrupted track, a cross-fading token swap, every `Easing`, `appear()`, tweens, a spring, `animate()`, and an idle window that builds and draws nothing |
 | `juce_plugin` | a JUCE plug-in (Standalone, VST3) whose editor is a `ui::View` on `EditorHost`, bound to parameters ([Plug-ins](#plug-ins-juce)) |
 

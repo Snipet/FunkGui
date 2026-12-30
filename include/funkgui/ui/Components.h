@@ -42,7 +42,7 @@
 // whose rules come later in the cascade: `sheet.rule("button.primary").bg(rgb(0x2563eb))`)
 // - Types: button, checkbox, radio, radiogroup, toggle, slider, progress, textinput, textarea (TextArea.h), codeeditor
 //   (CodeEditor.h), select, tabs, tabbar, tab, tabpanel, separator, badge, virtuallist, tooltip, popover, modal (the
-//   scrim), dialog.
+//   scrim), dialog; and Markdown.h's own (markdown, mdheading, mdcode, ...).
 // - Parts (classes): button-icon, checkbox-box, checkbox-mark, radio-ring, radio-dot, toggle-track, toggle-thumb,
 //   slider-track, slider-fill, slider-thumb, progress-fill, textinput-field, select-value, select-chevron,
 //   dialog-title, dialog-body, dialog-footer, virtuallist-content, virtuallist-rows, modal-content.
